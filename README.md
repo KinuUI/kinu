@@ -37,6 +37,8 @@ Styled components and theme files are copied into the application as editable so
 
 Edit the named variant and size branches in the installed `button.rs` to customize its presentation. Colors come from the application-owned `theme.toml`; per-button GPUI style methods override the component defaults. Each installation contains only the selected style.
 
+Button presentation applies common styles, variant styles, size styles, state decoration, and finally per-instance overrides, in that order.
+
 ## Build from source
 
 Use Rust 1.98.1. On macOS, install Xcode and the Metal toolchain.

@@ -637,3 +637,62 @@ fn every_button_preset_compiles_without_gallery_and_new_sizes_require_a_match_ar
         "{diagnostic}"
     );
 }
+
+#[test]
+fn generated_button_applies_variant_before_size_without_redundant_icon_padding() {
+    use quote::ToTokens;
+    for name in [
+        "nova", "vega", "maia", "lyra", "mira", "luma", "sera", "rhea",
+    ] {
+        let environment = kinu_cli::SourceEnvironment::new(name, "neutral", "theme", "ui").unwrap();
+        let sources = kinu_cli::component_sources("button", &environment).unwrap();
+        let parsed = syn::parse_file(&sources[0]).unwrap();
+        let function = parsed
+            .items
+            .into_iter()
+            .find_map(|item| match item {
+                syn::Item::Fn(function) if function.sig.ident == "presentation" => Some(function),
+                _ => None,
+            })
+            .unwrap();
+        let variant = function
+            .block
+            .stmts
+            .iter()
+            .position(|statement| match statement {
+                syn::Stmt::Expr(syn::Expr::Match(expression), _) => {
+                    expression.expr.to_token_stream().to_string() == "variant"
+                }
+                _ => false,
+            })
+            .expect("Explicit variant match");
+        let size = function
+            .block
+            .stmts
+            .iter()
+            .position(|statement| match statement {
+                syn::Stmt::Local(local) => {
+                    local.init.as_ref().is_some_and(|init| match &*init.expr {
+                        syn::Expr::Match(expression) => {
+                            expression.expr.to_token_stream().to_string() == "size"
+                        }
+                        _ => false,
+                    })
+                }
+                _ => false,
+            })
+            .expect("Explicit size match");
+        assert!(
+            variant < size,
+            "{name}: size customizations must override variant defaults"
+        );
+        for redundant in [
+            ".pl(px(0.0))",
+            ".pr(px(0.0))",
+            "theme.radius * 1.0",
+            "group_radius",
+        ] {
+            assert!(!sources[0].contains(redundant), "{name}: {redundant}");
+        }
+    }
+}

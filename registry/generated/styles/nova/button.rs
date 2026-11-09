@@ -9,7 +9,7 @@
     let theme = Theme::current(window, cx);
     let dark = ColorScheme::current(window, cx) == ColorScheme::Dark;
     let clear = gpui::transparent_black();
-    let base = StyleRefinement::default()
+    let mut base = StyleRefinement::default()
         .flex()
         .flex_none()
         .items_center()
@@ -23,135 +23,6 @@
         .font_weight(gpui::FontWeight(500.0))
         .letter_spacing(px(0.0))
         .whitespace_nowrap();
-    let (mut base, icon_size, group_radius) = match size {
-        ButtonSize::Default => {
-            let mut sized = base
-                .h(px(32.0))
-                .gap(px(6.0))
-                .px(px(10.0))
-                .text_size(px(14.0))
-                .line_height(gpui::relative(10.0 / 7.0))
-                .rounded(px(theme.radius));
-            if start_icon {
-                sized = sized.pl(px(8.0));
-            }
-            if end_icon {
-                sized = sized.pr(px(8.0));
-            }
-            (sized, 16.0, theme.radius * 1.0)
-        }
-        ButtonSize::Xs => {
-            let mut sized = base
-                .h(px(24.0))
-                .gap(px(4.0))
-                .px(px(8.0))
-                .text_size(px(12.0))
-                .line_height(gpui::relative(4.0 / 3.0))
-                .rounded(px((theme.radius * 0.8).min(10.0)));
-            if start_icon {
-                sized = sized.pl(px(6.0));
-            }
-            if end_icon {
-                sized = sized.pr(px(6.0));
-            }
-            (sized, 12.0, theme.radius * 1.0)
-        }
-        ButtonSize::Sm => {
-            let mut sized = base
-                .h(px(28.0))
-                .gap(px(4.0))
-                .px(px(10.0))
-                .text_size(px(12.8))
-                .rounded(px((theme.radius * 0.8).min(12.0)));
-            if start_icon {
-                sized = sized.pl(px(6.0));
-            }
-            if end_icon {
-                sized = sized.pr(px(6.0));
-            }
-            (sized, 14.0, theme.radius * 1.0)
-        }
-        ButtonSize::Lg => {
-            let mut sized = base
-                .h(px(36.0))
-                .gap(px(6.0))
-                .px(px(10.0))
-                .text_size(px(14.0))
-                .line_height(gpui::relative(10.0 / 7.0))
-                .rounded(px(theme.radius));
-            if start_icon {
-                sized = sized.pl(px(8.0));
-            }
-            if end_icon {
-                sized = sized.pr(px(8.0));
-            }
-            (sized, 16.0, theme.radius * 1.0)
-        }
-        ButtonSize::Icon => {
-            let mut sized = base
-                .size(px(32.0))
-                .gap(px(0.0))
-                .px(px(0.0))
-                .text_size(px(14.0))
-                .line_height(gpui::relative(10.0 / 7.0))
-                .rounded(px(theme.radius));
-            if start_icon {
-                sized = sized.pl(px(0.0));
-            }
-            if end_icon {
-                sized = sized.pr(px(0.0));
-            }
-            (sized, 16.0, theme.radius * 1.0)
-        }
-        ButtonSize::IconXs => {
-            let mut sized = base
-                .size(px(24.0))
-                .gap(px(0.0))
-                .px(px(0.0))
-                .text_size(px(14.0))
-                .line_height(gpui::relative(10.0 / 7.0))
-                .rounded(px((theme.radius * 0.8).min(10.0)));
-            if start_icon {
-                sized = sized.pl(px(0.0));
-            }
-            if end_icon {
-                sized = sized.pr(px(0.0));
-            }
-            (sized, 12.0, theme.radius * 1.0)
-        }
-        ButtonSize::IconSm => {
-            let mut sized = base
-                .size(px(28.0))
-                .gap(px(0.0))
-                .px(px(0.0))
-                .text_size(px(14.0))
-                .line_height(gpui::relative(10.0 / 7.0))
-                .rounded(px((theme.radius * 0.8).min(12.0)));
-            if start_icon {
-                sized = sized.pl(px(0.0));
-            }
-            if end_icon {
-                sized = sized.pr(px(0.0));
-            }
-            (sized, 16.0, theme.radius * 1.0)
-        }
-        ButtonSize::IconLg => {
-            let mut sized = base
-                .size(px(36.0))
-                .gap(px(0.0))
-                .px(px(0.0))
-                .text_size(px(14.0))
-                .line_height(gpui::relative(10.0 / 7.0))
-                .rounded(px(theme.radius));
-            if start_icon {
-                sized = sized.pl(px(0.0));
-            }
-            if end_icon {
-                sized = sized.pr(px(0.0));
-            }
-            (sized, 16.0, theme.radius * 1.0)
-        }
-    };
     let mut hover = StyleRefinement::default();
     let mut focus = StyleRefinement::default()
         .border_color(theme.ring)
@@ -219,8 +90,113 @@
             hover = hover.underline();
         }
     }
+    let (mut base, icon_size) = match size {
+        ButtonSize::Default => {
+            let mut sized = base
+                .h(px(32.0))
+                .gap(px(6.0))
+                .px(px(10.0))
+                .text_size(px(14.0))
+                .line_height(gpui::relative(10.0 / 7.0))
+                .rounded(px(theme.radius));
+            if start_icon {
+                sized = sized.pl(px(8.0));
+            }
+            if end_icon {
+                sized = sized.pr(px(8.0));
+            }
+            (sized, 16.0)
+        }
+        ButtonSize::Xs => {
+            let mut sized = base
+                .h(px(24.0))
+                .gap(px(4.0))
+                .px(px(8.0))
+                .text_size(px(12.0))
+                .line_height(gpui::relative(4.0 / 3.0))
+                .rounded(px((theme.radius * 0.8).min(10.0)));
+            if start_icon {
+                sized = sized.pl(px(6.0));
+            }
+            if end_icon {
+                sized = sized.pr(px(6.0));
+            }
+            (sized, 12.0)
+        }
+        ButtonSize::Sm => {
+            let mut sized = base
+                .h(px(28.0))
+                .gap(px(4.0))
+                .px(px(10.0))
+                .text_size(px(12.8))
+                .rounded(px((theme.radius * 0.8).min(12.0)));
+            if start_icon {
+                sized = sized.pl(px(6.0));
+            }
+            if end_icon {
+                sized = sized.pr(px(6.0));
+            }
+            (sized, 14.0)
+        }
+        ButtonSize::Lg => {
+            let mut sized = base
+                .h(px(36.0))
+                .gap(px(6.0))
+                .px(px(10.0))
+                .text_size(px(14.0))
+                .line_height(gpui::relative(10.0 / 7.0))
+                .rounded(px(theme.radius));
+            if start_icon {
+                sized = sized.pl(px(8.0));
+            }
+            if end_icon {
+                sized = sized.pr(px(8.0));
+            }
+            (sized, 16.0)
+        }
+        ButtonSize::Icon => {
+            let sized = base
+                .size(px(32.0))
+                .gap(px(0.0))
+                .px(px(0.0))
+                .text_size(px(14.0))
+                .line_height(gpui::relative(10.0 / 7.0))
+                .rounded(px(theme.radius));
+            (sized, 16.0)
+        }
+        ButtonSize::IconXs => {
+            let sized = base
+                .size(px(24.0))
+                .gap(px(0.0))
+                .px(px(0.0))
+                .text_size(px(14.0))
+                .line_height(gpui::relative(10.0 / 7.0))
+                .rounded(px((theme.radius * 0.8).min(10.0)));
+            (sized, 12.0)
+        }
+        ButtonSize::IconSm => {
+            let sized = base
+                .size(px(28.0))
+                .gap(px(0.0))
+                .px(px(0.0))
+                .text_size(px(14.0))
+                .line_height(gpui::relative(10.0 / 7.0))
+                .rounded(px((theme.radius * 0.8).min(12.0)));
+            (sized, 16.0)
+        }
+        ButtonSize::IconLg => {
+            let sized = base
+                .size(px(36.0))
+                .gap(px(0.0))
+                .px(px(0.0))
+                .text_size(px(14.0))
+                .line_height(gpui::relative(10.0 / 7.0))
+                .rounded(px(theme.radius));
+            (sized, 16.0)
+        }
+    };
     if let Some(group) = window.element_context::<ButtonGroupPosition>() {
-        let radius = px(group_radius);
+        let radius = px(theme.radius);
         if group.vertical {
             base = base
                 .rounded_tl(if group.first { radius } else { px(0.) })
