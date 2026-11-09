@@ -44,6 +44,13 @@ cargo check -p kinu-install-check
 cargo run -p kinu_gallery
 ```
 
+Install editable components into an existing Rust application:
+
+```sh
+cargo run -p kinu_cli -- init --project /path/to/app --sdk-version 0.1.1
+cargo run -p kinu_cli -- add button --project /path/to/app
+```
+
 ## Upstream and license
 
 [UPSTREAM](UPSTREAM) records the Zed revision used by the engine. GPUI-derived code is distributed under [Apache-2.0](LICENSE-APACHE). The primitives also contain work adapted from Base UI under its [MIT license](LICENSE-BASE-UI-MIT).

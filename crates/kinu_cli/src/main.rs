@@ -15,6 +15,8 @@ enum Command {
         project: PathBuf,
         #[arg(long)]
         kinu_path: Option<PathBuf>,
+        #[arg(long, conflicts_with_all = ["kinu_path", "sdk_git", "sdk_rev"])]
+        sdk_version: Option<String>,
         #[arg(long, conflicts_with = "kinu_path", requires = "sdk_rev")]
         sdk_git: Option<String>,
         #[arg(long, requires = "sdk_git")]
@@ -52,6 +54,7 @@ fn run() -> anyhow::Result<()> {
         Command::Init {
             project,
             kinu_path,
+            sdk_version,
             sdk_git,
             sdk_rev,
             style,
@@ -61,11 +64,14 @@ fn run() -> anyhow::Result<()> {
             theme,
         } => {
             let canonical_project = project.canonicalize()?;
-            let source = match (kinu_path, sdk_git, sdk_rev) {
-                (Some(path), None, None) => kinu_cli::SdkSource::local(&canonical_project, &path)?,
-                (None, Some(url), Some(rev)) => kinu_cli::SdkSource::Git { url, rev },
+            let source = match (kinu_path, sdk_git, sdk_rev, sdk_version) {
+                (Some(path), None, None, None) => {
+                    kinu_cli::SdkSource::local(&canonical_project, &path)?
+                }
+                (None, Some(url), Some(rev), None) => kinu_cli::SdkSource::Git { url, rev },
+                (None, None, None, Some(version)) => kinu_cli::SdkSource::Registry { version },
                 _ => anyhow::bail!(
-                    "Select the Kinu SDK explicitly with --kinu-path, or --sdk-git and --sdk-rev"
+                    "Select the Kinu SDK explicitly with --sdk-version, --kinu-path, or --sdk-git and --sdk-rev"
                 ),
             };
             kinu_cli::init(kinu_cli::InitOptions {

@@ -70,6 +70,7 @@ impl Style {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum SdkSource {
+    Registry { version: String },
     Local { path: PathBuf },
     Git { url: String, rev: String },
 }
@@ -157,6 +158,16 @@ impl SdkSource {
     }
     pub fn validate(&self, project: &Path) -> Result<()> {
         match self {
+            Self::Registry { version } => {
+                let parts: Vec<_> = version.split('.').collect();
+                ensure!(
+                    parts.len() == 3
+                        && parts.iter().all(|part| !part.is_empty()
+                            && part.bytes().all(|c| c.is_ascii_digit())
+                            && (part.len() == 1 || !part.starts_with('0'))),
+                    "SDK registry version must be a complete release version, got {version}"
+                );
+            }
             Self::Local { path } => {
                 ensure!(
                     !path.is_absolute() && !path.as_os_str().is_empty(),
@@ -229,6 +240,34 @@ impl Config {
         for name in ["gpui", "kinu_ui", "gpui_platform"] {
             let mut dependency = InlineTable::new();
             match &self.sdk {
+                SdkSource::Registry { version } => {
+                    let package = match name {
+                        "gpui" => "kinu-gpui",
+                        "gpui_platform" => "kinu-gpui-platform",
+                        _ => "kinu_ui",
+                    };
+                    let requirement = format!("={version}");
+                    if let Some(current) = manifest.get("dependencies").and_then(|d| d.get(name)) {
+                        let selected_version = current
+                            .as_str()
+                            .or_else(|| current.get("version").and_then(|v| v.as_str()));
+                        let selected_package = current
+                            .get("package")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(name);
+                        ensure!(
+                            selected_version == Some(requirement.as_str())
+                                && selected_package == package
+                                && current.get("path").is_none()
+                                && current.get("git").is_none(),
+                            "Dependency {name} is not the selected registry package {package}@{requirement}; update it explicitly before init"
+                        );
+                    }
+                    dependency.insert("version", toml_edit::Value::from(requirement));
+                    if name != package {
+                        dependency.insert("package", toml_edit::Value::from(package));
+                    }
+                }
                 SdkSource::Local { path: sdk } => {
                     let expected = project.join(sdk).join("crates").join(name).canonicalize()?;
                     if let Some(current) = manifest.get("dependencies").and_then(|d| d.get(name)) {
@@ -407,5 +446,59 @@ mod tests {
             Path::new("../sdk/crates/gpui")
         );
         assert_eq!(relative_to(&base, &base).unwrap(), Path::new("."));
+    }
+    #[test]
+    fn registry_sdk_generates_matching_packages_without_checkout_paths() {
+        let project = tempfile::tempdir().unwrap();
+        fs::write(
+            project.path().join("Cargo.toml"),
+            "[package]\nname='consumer'\nversion='0.1.0'\n",
+        )
+        .unwrap();
+        let config = Config {
+            version: 2,
+            sdk: SdkSource::Registry {
+                version: "0.1.1".into(),
+            },
+            root: "src/main.rs".into(),
+            ui: "src/ui".into(),
+            theme: "src/theme.rs".into(),
+            style: Style::Nova,
+            base_color: BaseColor::Neutral,
+        };
+        config.sdk.validate(project.path()).unwrap();
+        let generated = config.manifest_dependencies(project.path()).unwrap();
+        let manifest = generated.parse::<DocumentMut>().unwrap();
+        assert_eq!(
+            manifest["dependencies"]["gpui"]["package"].as_str(),
+            Some("kinu-gpui")
+        );
+        assert_eq!(
+            manifest["dependencies"]["gpui_platform"]["package"].as_str(),
+            Some("kinu-gpui-platform")
+        );
+        for name in ["gpui", "gpui_platform", "kinu_ui"] {
+            assert_eq!(
+                manifest["dependencies"][name]["version"].as_str(),
+                Some("=0.1.1")
+            );
+        }
+        assert!(!generated.contains("path ="));
+        assert!(!generated.contains("git ="));
+        fs::write(project.path().join("Cargo.toml"), &generated).unwrap();
+        assert!(config.manifest_dependencies(project.path()).is_ok());
+        fs::write(
+            project.path().join("Cargo.toml"),
+            generated.replace("=0.1.1", "=0.1.0"),
+        )
+        .unwrap();
+        assert!(config.manifest_dependencies(project.path()).is_err());
+        assert!(
+            SdkSource::Registry {
+                version: "latest".into()
+            }
+            .validate(project.path())
+            .is_err()
+        );
     }
 }
