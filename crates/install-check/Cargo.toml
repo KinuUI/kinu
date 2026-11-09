@@ -1,0 +1,12 @@
+[package]
+name = "kinu-install-check"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Checks that an application can name Kinu's three distribution crates."
+
+[dependencies]
+gpui = { package = "kinu-gpui", path = "../kinu-gpui" }
+gpui_platform = { package = "kinu-gpui-platform", path = "../kinu-gpui-platform" }
+kinu_ui = { path = "../../../kinu/crates/kinu_ui" }

@@ -1,0 +1,13 @@
+[package]
+name = "kinu-gpui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Kinu's GPUI fork under the crates.io package name kinu-gpui."
+
+[lib]
+name = "gpui"
+
+[dependencies]
+gpui_engine = { package = "gpui", path = "../../../kinu/crates/gpui" }

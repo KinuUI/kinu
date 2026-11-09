@@ -1,0 +1,17 @@
+[package]
+name = "kinu-gpui-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Platform crate for Kinu's GPUI fork."
+
+[lib]
+name = "gpui_platform"
+
+[dependencies]
+gpui_platform_engine = { package = "gpui_platform", path = "../../../kinu/crates/gpui_platform", features = [
+    "font-kit",
+    "x11",
+    "wayland",
+] }
