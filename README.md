@@ -13,12 +13,12 @@ The workspace contains the rendering engine, platform backends, unstyled primiti
 
 ## Dependencies
 
-Applications can use the source repository directly:
+Add the published Kinu packages to your application:
 
 ```toml
-gpui = { package = "kinu-gpui", git = "https://github.com/KinuUI/kinu" }
-gpui_platform = { package = "kinu-gpui-platform", git = "https://github.com/KinuUI/kinu", features = ["font-kit"] }
-kinu_ui = { git = "https://github.com/KinuUI/kinu" }
+gpui = { package = "kinu-gpui", version = "=0.1.1" }
+gpui_platform = { package = "kinu-gpui-platform", version = "=0.1.1", features = ["font-kit"] }
+kinu_ui = "=0.1.1"
 ```
 
 Enable `x11` and/or `wayland` on `gpui_platform` when selecting Linux backends.
