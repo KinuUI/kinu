@@ -236,6 +236,19 @@ def main():
         shutil.copyfile(ROOT / "LICENSE-APACHE", dirs[name] / "LICENSE-APACHE")
         if name == "kinu_ui":
             shutil.copyfile(ROOT / "LICENSE-BASE-UI-MIT", dirs[name] / "LICENSE-BASE-UI-MIT")
+        (dirs[name] / "README.md").write_text(
+            f'# {PACKAGES[name]}\n\n'
+            + f'Part of [Kinu]({REPOSITORY}), a desktop UI foundation built on Zed\'s GPUI.\n\n'
+            + '## Application dependencies\n\n```toml\n'
+            + f'gpui = {{ package = "kinu-gpui", version = "={VERSION}" }}\n'
+            + f'gpui_platform = {{ package = "kinu-gpui-platform", version = "={VERSION}", features = ["font-kit"] }}\n'
+            + f'kinu_ui = "={VERSION}"\n```\n\n'
+            + 'The Rust import names are `gpui`, `gpui_platform`, and `kinu_ui`.\n'
+            + 'On Linux, enable `x11` and/or `wayland` on `gpui_platform`.\n'
+            + f'Use Rust {CONFIG["rust_version"]}. On macOS, install Xcode and its Metal toolchain.\n\n'
+            + '## License\n\nSee LICENSE-APACHE and NOTICE.\n'
+            + ('Base UI attribution is provided in LICENSE-BASE-UI-MIT.\n' if name == "kinu_ui" else '')
+        )
         notice = ROOT / "NOTICE"
         if notice.is_file():
             shutil.copyfile(notice, dirs[name] / "NOTICE")
