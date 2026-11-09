@@ -9,9 +9,16 @@ description = "Platform crate for Kinu's GPUI fork."
 [lib]
 name = "gpui_platform"
 
+[features]
+default = []
+bench-support = ["gpui_platform_engine/bench-support"]
+font-kit = ["gpui_platform_engine/font-kit"]
+inspector = ["gpui_platform_engine/inspector"]
+test-support = ["gpui_platform_engine/test-support"]
+screen-capture = ["gpui_platform_engine/screen-capture"]
+runtime_shaders = ["gpui_platform_engine/runtime_shaders"]
+wayland = ["gpui_platform_engine/wayland"]
+x11 = ["gpui_platform_engine/x11"]
+
 [dependencies]
-gpui_platform_engine = { package = "gpui_platform", path = "../../../kinu/crates/gpui_platform", features = [
-    "font-kit",
-    "x11",
-    "wayland",
-] }
+gpui_platform_engine = { package = "gpui_platform", path = "../gpui_platform", default-features = false }

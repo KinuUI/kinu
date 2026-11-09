@@ -1,0 +1,34 @@
+[package]
+name = "kinu_gallery"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+
+[features]
+test-support = ["gpui/test-support"]
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+toml = "=0.9.8"
+kinu_cli = { path = "../kinu_cli" }
+url.workspace = true
+gpui.workspace = true
+kinu_ui = { path = "../kinu_ui" }
+gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
+
+[dev-dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+anyhow.workspace = true
+kinu-button-consumer = { path = "tests/fixtures/button_consumer" }
+gpui = { workspace = true, features = ["test-support"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_apple = { workspace = true, features = ["font-kit", "test-support"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gpui_wgpu = { workspace = true, features = ["test-support"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+reqwest_client.workspace = true

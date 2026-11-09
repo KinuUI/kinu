@@ -1,0 +1,48 @@
+{
+  "repository": "https://github.com/lucide-icons/lucide",
+  "commit": "53fab88ff9d1b48f4704b5b5b560d6b4d560bf4c",
+  "files": [
+    {
+      "source": "icons/arrow-up-right.svg",
+      "file": "arrow-up-right.svg",
+      "sha256": "50b2503b9d11881142255466b7e3461d022b919735841c321d72003ac9959fe1",
+      "git_blob": "93bdeea23865b4b238dd3038414160949a10f925"
+    },
+    {
+      "source": "icons/arrow-up.svg",
+      "file": "arrow-up.svg",
+      "sha256": "8c22c25874c80bb062bef985d207d8f1d4a4d7847237d0a8cf720a3235968518",
+      "git_blob": "50a81cb370d77bccdab4e91c1aeff36b763cdfbf"
+    },
+    {
+      "source": "icons/circle-fading-arrow-up.svg",
+      "file": "circle-fading-arrow-up.svg",
+      "sha256": "43c20884d879dec87c8e2b41389b86c97d9357775c70e312e1cb52354af29394",
+      "git_blob": "ac791049785d1a72292a05ef23e45860ab78ff43"
+    },
+    {
+      "source": "icons/git-branch.svg",
+      "file": "git-branch.svg",
+      "sha256": "041f04acc8f92657b849540f0440e2e85d0df0b8da2365611e81b9bebfafc4eb",
+      "git_blob": "06398f448481cb8276a9afa449b81ca13bae39d2"
+    },
+    {
+      "source": "icons/git-fork.svg",
+      "file": "git-fork.svg",
+      "sha256": "51716f93bafd37ae56e9e054fa7c0a158d3de061cf15f5b383447b8c3f70c432",
+      "git_blob": "e04fd62bcf3bc4b9c4afaf6b5cdcb002365ed5ed"
+    },
+    {
+      "source": "icons/loader-circle.svg",
+      "file": "loader-circle.svg",
+      "sha256": "043021bb903919668804bdb6fee0342072e4ffea5f03fbd857774c440179ad3b",
+      "git_blob": "cc065ca41b26aadf640ed2bbd9828f72796a9332"
+    },
+    {
+      "source": "LICENSE",
+      "file": "LICENSE",
+      "sha256": "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",
+      "git_blob": "718bb3f0e44153809972abed31839375804bf652"
+    }
+  ]
+}

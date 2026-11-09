@@ -8,5 +8,5 @@ description = "Checks that an application can name Kinu's three distribution cra
 
 [dependencies]
 gpui = { package = "kinu-gpui", path = "../kinu-gpui" }
-gpui_platform = { package = "kinu-gpui-platform", path = "../kinu-gpui-platform" }
-kinu_ui = { path = "../../../kinu/crates/kinu_ui" }
+gpui_platform = { package = "kinu-gpui-platform", path = "../kinu-gpui-platform", features = ["font-kit"] }
+kinu_ui = { path = "../kinu_ui" }

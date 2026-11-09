@@ -1,0 +1,256 @@
+{
+  "fonttools_version": "4.62.1",
+  "generator": "generate.py",
+  "generator_sha256": "490e306bf56ca9634a75b8d088253b871f5bf651c1fc55a5c511c15d3c3cc6c2",
+  "upstream_manifest_sha256": "43e1172df282ba16221f1b8ccd3b1019dd42f8aefe06614a1364911d91764df8",
+  "faces": [
+    {
+      "path": "geist/static/Geist-400.ttf",
+      "family": "Geist",
+      "weight": 400,
+      "source": "geist/Geist[wght].ttf",
+      "source_sha256": "73894e0448cae90a92b6c2f8732b7bb9acb7b94c418bff559dad4a18e1de9659",
+      "axes": {
+        "wght": 400
+      },
+      "sha256": "58a4bac9a7b901313822aada65bb1469b3c873874e11b3fc88ba75ed9576d98a",
+      "bytes": 90344
+    },
+    {
+      "path": "geist/static/Geist-500.ttf",
+      "family": "Geist",
+      "weight": 500,
+      "source": "geist/Geist[wght].ttf",
+      "source_sha256": "73894e0448cae90a92b6c2f8732b7bb9acb7b94c418bff559dad4a18e1de9659",
+      "axes": {
+        "wght": 500
+      },
+      "sha256": "58b466459b6ed6700b417d9d166d9f99a3f40aa7e100bc6dadb8941222eddc4c",
+      "bytes": 90352
+    },
+    {
+      "path": "geist/static/Geist-600.ttf",
+      "family": "Geist",
+      "weight": 600,
+      "source": "geist/Geist[wght].ttf",
+      "source_sha256": "73894e0448cae90a92b6c2f8732b7bb9acb7b94c418bff559dad4a18e1de9659",
+      "axes": {
+        "wght": 600
+      },
+      "sha256": "54c1c71d02f592b28d720242f97fea877bc00df27ece0834a934e7c1ae5cc437",
+      "bytes": 90420
+    },
+    {
+      "path": "geist/static/Geist-700.ttf",
+      "family": "Geist",
+      "weight": 700,
+      "source": "geist/Geist[wght].ttf",
+      "source_sha256": "73894e0448cae90a92b6c2f8732b7bb9acb7b94c418bff559dad4a18e1de9659",
+      "axes": {
+        "wght": 700
+      },
+      "sha256": "0a24f001718511aa4972dc3b07895b87fde7fb9f1544ee323b9a59e212cbe64e",
+      "bytes": 90388
+    },
+    {
+      "path": "inter/static/Inter-400.ttf",
+      "family": "Inter",
+      "weight": 400,
+      "source": "inter/Inter[opsz,wght].ttf",
+      "source_sha256": "29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031",
+      "axes": {
+        "opsz": 14.0,
+        "wght": 400
+      },
+      "sha256": "0b59f6b6fc9e8a9ad8032802d1797c4237d9288a3e7b7661517070627b577060",
+      "bytes": 341396
+    },
+    {
+      "path": "inter/static/Inter-500.ttf",
+      "family": "Inter",
+      "weight": 500,
+      "source": "inter/Inter[opsz,wght].ttf",
+      "source_sha256": "29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031",
+      "axes": {
+        "opsz": 14.0,
+        "wght": 500
+      },
+      "sha256": "343d1f0c3fe700909023d37373d974061581ecfba9b42becfa8b587c4f949301",
+      "bytes": 341968
+    },
+    {
+      "path": "inter/static/Inter-600.ttf",
+      "family": "Inter",
+      "weight": 600,
+      "source": "inter/Inter[opsz,wght].ttf",
+      "source_sha256": "29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031",
+      "axes": {
+        "opsz": 14.0,
+        "wght": 600
+      },
+      "sha256": "f94d1f1f23d5a8b151e50ab11bf29b9d9dfc5099a7e0a9bc4ec47590b81c26c4",
+      "bytes": 342648
+    },
+    {
+      "path": "inter/static/Inter-700.ttf",
+      "family": "Inter",
+      "weight": 700,
+      "source": "inter/Inter[opsz,wght].ttf",
+      "source_sha256": "29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031",
+      "axes": {
+        "opsz": 14.0,
+        "wght": 700
+      },
+      "sha256": "d85b9af959ad4c9bf4222d524b4a066ad5d02b96a1a37ed95735f4e6b30c3370",
+      "bytes": 343076
+    },
+    {
+      "path": "figtree/static/Figtree-400.ttf",
+      "family": "Figtree",
+      "weight": 400,
+      "source": "figtree/Figtree[wght].ttf",
+      "source_sha256": "26ad3db9b31ff7dde67a91ff515d022d2f495cd506590699cf264f0bfe6fb714",
+      "axes": {
+        "wght": 400
+      },
+      "sha256": "e2c511c4216dedc37ecde1f387c928524eb18400762a31b9ff7ecff238c0b19c",
+      "bytes": 40116
+    },
+    {
+      "path": "figtree/static/Figtree-500.ttf",
+      "family": "Figtree",
+      "weight": 500,
+      "source": "figtree/Figtree[wght].ttf",
+      "source_sha256": "26ad3db9b31ff7dde67a91ff515d022d2f495cd506590699cf264f0bfe6fb714",
+      "axes": {
+        "wght": 500
+      },
+      "sha256": "86bf22aca140b9338125ba33fe5c57f6cd9fe02bae3685c7ac2494f2c9905a0e",
+      "bytes": 40104
+    },
+    {
+      "path": "figtree/static/Figtree-600.ttf",
+      "family": "Figtree",
+      "weight": 600,
+      "source": "figtree/Figtree[wght].ttf",
+      "source_sha256": "26ad3db9b31ff7dde67a91ff515d022d2f495cd506590699cf264f0bfe6fb714",
+      "axes": {
+        "wght": 600
+      },
+      "sha256": "4901e33388d7e5849e71ef3fe71f3be30517d9a4877711ce9e773f0e5490b6fe",
+      "bytes": 40124
+    },
+    {
+      "path": "figtree/static/Figtree-700.ttf",
+      "family": "Figtree",
+      "weight": 700,
+      "source": "figtree/Figtree[wght].ttf",
+      "source_sha256": "26ad3db9b31ff7dde67a91ff515d022d2f495cd506590699cf264f0bfe6fb714",
+      "axes": {
+        "wght": 700
+      },
+      "sha256": "c39d68588447621ae4023d348e4c3af812a173155381a818e6e24f45d7d66483",
+      "bytes": 40100
+    },
+    {
+      "path": "jetbrainsmono/static/JetBrainsMono-400.ttf",
+      "family": "JetBrains Mono",
+      "weight": 400,
+      "source": "jetbrainsmono/JetBrainsMono[wght].ttf",
+      "source_sha256": "48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda",
+      "axes": {
+        "wght": 400
+      },
+      "sha256": "fa06c878c0010c5010f626f83f5a53e37a644c484c612fbd626524186806b78b",
+      "bytes": 115152
+    },
+    {
+      "path": "jetbrainsmono/static/JetBrainsMono-500.ttf",
+      "family": "JetBrains Mono",
+      "weight": 500,
+      "source": "jetbrainsmono/JetBrainsMono[wght].ttf",
+      "source_sha256": "48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda",
+      "axes": {
+        "wght": 500
+      },
+      "sha256": "aa648a8b9d15b0d817fc1d3bd0a8af27caaa207d7df82fad30adfad0234d37e4",
+      "bytes": 115156
+    },
+    {
+      "path": "jetbrainsmono/static/JetBrainsMono-600.ttf",
+      "family": "JetBrains Mono",
+      "weight": 600,
+      "source": "jetbrainsmono/JetBrainsMono[wght].ttf",
+      "source_sha256": "48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda",
+      "axes": {
+        "wght": 600
+      },
+      "sha256": "327f5ccbf1223df431ffdc229f3cdf6fd768deac5c98b13fc71de3b3991adc20",
+      "bytes": 115088
+    },
+    {
+      "path": "jetbrainsmono/static/JetBrainsMono-700.ttf",
+      "family": "JetBrains Mono",
+      "weight": 700,
+      "source": "jetbrainsmono/JetBrainsMono[wght].ttf",
+      "source_sha256": "48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda",
+      "axes": {
+        "wght": 700
+      },
+      "sha256": "32269c5b2d91bcd96e060a17be6e2a9338d36deee0250371e3167389644cd5b5",
+      "bytes": 115080
+    },
+    {
+      "path": "notosans/static/NotoSans-400.ttf",
+      "family": "Noto Sans",
+      "weight": 400,
+      "source": "notosans/NotoSans[wdth,wght].ttf",
+      "source_sha256": "bfb7bb691513f12e734dc346c03a03f784912432d7e3fa8e56efcf906fe86b3d",
+      "axes": {
+        "wght": 400,
+        "wdth": 100.0
+      },
+      "sha256": "16a1ee5229882c1ba577d265014a85d8a4ddbcf5e45bd30bcfbabfdaf89cabf3",
+      "bytes": 646160
+    },
+    {
+      "path": "notosans/static/NotoSans-500.ttf",
+      "family": "Noto Sans",
+      "weight": 500,
+      "source": "notosans/NotoSans[wdth,wght].ttf",
+      "source_sha256": "bfb7bb691513f12e734dc346c03a03f784912432d7e3fa8e56efcf906fe86b3d",
+      "axes": {
+        "wght": 500,
+        "wdth": 100.0
+      },
+      "sha256": "aa09807624d709ff49085bb52067ebc17a9ac0895af1df213a223365b02495d1",
+      "bytes": 648292
+    },
+    {
+      "path": "notosans/static/NotoSans-600.ttf",
+      "family": "Noto Sans",
+      "weight": 600,
+      "source": "notosans/NotoSans[wdth,wght].ttf",
+      "source_sha256": "bfb7bb691513f12e734dc346c03a03f784912432d7e3fa8e56efcf906fe86b3d",
+      "axes": {
+        "wght": 600,
+        "wdth": 100.0
+      },
+      "sha256": "dfc4f9be0b1fa327e3721df3a27dc3dc48deb7518e33765c48beb1d9acbbd81b",
+      "bytes": 648608
+    },
+    {
+      "path": "notosans/static/NotoSans-700.ttf",
+      "family": "Noto Sans",
+      "weight": 700,
+      "source": "notosans/NotoSans[wdth,wght].ttf",
+      "source_sha256": "bfb7bb691513f12e734dc346c03a03f784912432d7e3fa8e56efcf906fe86b3d",
+      "axes": {
+        "wght": 700,
+        "wdth": 100.0
+      },
+      "sha256": "b62ccac33909ad78576840d3fe25bf79f239f14ad7dd29dee13621d0aec6744e",
+      "bytes": 648288
+    }
+  ]
+}

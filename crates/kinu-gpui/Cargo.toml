@@ -9,5 +9,22 @@ description = "Kinu's GPUI fork under the crates.io package name kinu-gpui."
 [lib]
 name = "gpui"
 
+[features]
+cef-probe = ["gpui_engine/cef-probe"]
+default = ["font-kit", "wayland", "x11", "windows-manifest"]
+test-support = ["gpui_engine/test-support"]
+bench-support = ["gpui_engine/bench-support"]
+bench = ["gpui_engine/bench"]
+inspector = ["gpui_engine/inspector"]
+leak-detection = ["gpui_engine/leak-detection"]
+font-kit = ["gpui_engine/font-kit"]
+wayland = ["gpui_engine/wayland"]
+x11 = ["gpui_engine/x11"]
+screen-capture = ["gpui_engine/screen-capture"]
+windows-manifest = ["gpui_engine/windows-manifest"]
+profiler = ["gpui_engine/profiler"]
+stacker = ["gpui_engine/stacker"]
+hot-reload = ["gpui_engine/hot-reload"]
+
 [dependencies]
-gpui_engine = { package = "gpui", path = "../../../kinu/crates/gpui" }
+gpui_engine = { package = "gpui", path = "../gpui", default-features = false }

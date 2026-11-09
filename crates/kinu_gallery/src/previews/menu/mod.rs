@@ -1,0 +1,12 @@
+pub mod anatomy;
+pub mod basic;
+pub mod checkbox;
+pub mod long_list;
+pub mod radio;
+pub mod submenu;
+pub const BASIC_SOURCE: &str = include_str!("basic.rs");
+pub const ANATOMY_SOURCE: &str = include_str!("anatomy.rs");
+pub const SUBMENU_SOURCE: &str = include_str!("submenu.rs");
+pub const CHECKBOX_SOURCE: &str = include_str!("checkbox.rs");
+pub const LONG_LIST_SOURCE: &str = include_str!("long_list.rs");
+pub const RADIO_SOURCE: &str = include_str!("radio.rs");

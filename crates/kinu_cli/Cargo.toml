@@ -1,0 +1,31 @@
+[package]
+name = "kinu_cli"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+[[bin]]
+name = "cargo-kinu"
+path = "src/main.rs"
+[dependencies]
+anyhow.workspace = true
+clap = { version = "=4.5.49", features = ["derive"] }
+serde = { workspace = true, features = ["derive"] }
+syn = { workspace = true, default-features = true, features = ["full"] }
+toml = "=0.9.8"
+toml_edit = "=0.22.27"
+tempfile.workspace = true
+
+sha2.workspace = true
+serde_json.workspace = true
+proc-macro2 = { workspace = true, features = ["span-locations"] }
+quote.workspace = true
+url.workspace = true
+
+[build-dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+toml = "=0.9.8"
+
+[dev-dependencies]
+include_dir = "=0.7.4"

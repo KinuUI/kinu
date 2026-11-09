@@ -1,0 +1,229 @@
+version = 2
+
+[[items]]
+name = "theme"
+required_theme_tokens = []
+registry_dependencies = []
+[[items.files]]
+source = "theme.rs"
+target = "theme"
+destination = "theme.rs"
+imports = []
+kind = "rust"
+bindings = []
+
+[[items.files]]
+source = "theme.toml"
+target = "theme_data"
+destination = "theme.toml"
+imports = []
+kind = "toml"
+bindings = [{ kind = "toml_table", table = "light", source = "generated/colors/{base_color}/light.toml" }, { kind = "toml_table", table = "dark", source = "generated/colors/{base_color}/dark.toml" }, { kind = "toml_value", key = "font-sans", source = "generated/styles/{style}/font.toml" }]
+
+[[items.files]]
+source = "assets/fonts/{font_folder}/static/{font}-400.ttf"
+target = "theme_asset"
+destination = "fonts/Sans-400.ttf"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/fonts/{font_folder}/static/{font}-500.ttf"
+target = "theme_asset"
+destination = "fonts/Sans-500.ttf"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/fonts/{font_folder}/static/{font}-600.ttf"
+target = "theme_asset"
+destination = "fonts/Sans-600.ttf"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/fonts/{font_folder}/static/{font}-700.ttf"
+target = "theme_asset"
+destination = "fonts/Sans-700.ttf"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/fonts/{font_folder}/OFL.txt"
+target = "theme_asset"
+destination = "fonts/Sans-OFL.txt"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/fonts/jetbrainsmono/static/JetBrainsMono-400.ttf"
+target = "theme_asset"
+destination = "fonts/Mono-400.ttf"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/fonts/jetbrainsmono/static/JetBrainsMono-500.ttf"
+target = "theme_asset"
+destination = "fonts/Mono-500.ttf"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/fonts/jetbrainsmono/static/JetBrainsMono-600.ttf"
+target = "theme_asset"
+destination = "fonts/Mono-600.ttf"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/fonts/jetbrainsmono/static/JetBrainsMono-700.ttf"
+target = "theme_asset"
+destination = "fonts/Mono-700.ttf"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/fonts/jetbrainsmono/OFL.txt"
+target = "theme_asset"
+destination = "fonts/Mono-OFL.txt"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items]]
+name = "button"
+required_theme_tokens = ["background", "foreground", "primary", "primary-foreground", "secondary", "secondary-foreground", "muted", "destructive", "border", "input", "ring"]
+registry_dependencies = ["theme"]
+[[items.files]]
+source = "button.rs"
+target = "ui"
+destination = "button.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::theme::IconSize;", target = "theme" }]
+kind = "rust"
+bindings = [{ kind = "rust_function", function = "default_style", source = "generated/styles/{style}/button.rs" }]
+
+[[items]]
+name = "icon"
+required_theme_tokens = []
+registry_dependencies = ["theme"]
+[[items.files]]
+source = "icon.rs"
+target = "ui"
+destination = "icon.rs"
+kind = "rust"
+imports = [{ statement = "use crate::theme::IconSize;", target = "theme" }]
+bindings = []
+
+[[items.files]]
+source = "assets/icons/arrow-up.svg"
+target = "ui"
+destination = "assets/icons/arrow-up.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/arrow-up-right.svg"
+target = "ui"
+destination = "assets/icons/arrow-up-right.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/circle-fading-arrow-up.svg"
+target = "ui"
+destination = "assets/icons/circle-fading-arrow-up.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/git-branch.svg"
+target = "ui"
+destination = "assets/icons/git-branch.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/git-fork.svg"
+target = "ui"
+destination = "assets/icons/git-fork.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/loader-circle.svg"
+target = "ui"
+destination = "assets/icons/loader-circle.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/LICENSE"
+target = "ui"
+destination = "assets/icons/LICENSE"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items]]
+name = "spinner"
+required_theme_tokens = []
+registry_dependencies = ["icon"]
+[[items.files]]
+source = "spinner.rs"
+target = "ui"
+destination = "spinner.rs"
+kind = "rust"
+imports = []
+bindings = []
+
+[[items]]
+name = "button_group"
+required_theme_tokens = []
+registry_dependencies = ["button"]
+[[items.files]]
+source = "button_group.rs"
+target = "ui"
+destination = "button_group.rs"
+kind = "rust"
+imports = []
+bindings = []
+
+[[items]]
+name = "separator"
+required_theme_tokens = ["border"]
+registry_dependencies = ["theme"]
+[[items.files]]
+source = "separator.rs"
+target = "ui"
+destination = "separator.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "input"
+required_theme_tokens = ["foreground", "muted-foreground", "input", "ring", "destructive"]
+registry_dependencies = ["theme"]
+[[items.files]]
+source = "input.rs"
+target = "ui"
+destination = "input.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }]
+kind = "rust"
+bindings = [{ kind = "rust_function", function = "default_style", source = "generated/styles/{style}/input.rs" }]

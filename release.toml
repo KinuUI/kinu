@@ -1,0 +1,41 @@
+version = "0.1.0"
+snapshot_version = "0.3.10"
+snapshot_source_revision = "c4273271092b0287f7d181f616bd5171e0a2f70c"
+repository = "https://github.com/KinuUI/kinu"
+rust_version = "1.98.1"
+wgpu_version = "=30.0.1"
+windows_capture_version = "=1.4.2"
+
+[packages]
+gpui = "kinu-gpui"
+gpui_apple = "kinu-gpui-apple"
+gpui_wgpu = "kinu-gpui-wgpu"
+gpui_macos = "kinu-gpui-macos"
+gpui_linux = "kinu-gpui-linux"
+gpui_windows = "kinu-gpui-windows"
+gpui_platform = "kinu-gpui-platform"
+kinu_ui = "kinu_ui"
+
+[existing_dependencies.gpui_macros]
+package = "kinu-gpui-macros"
+version = "=0.1.0"
+
+[snapshot_dependencies]
+bench_metrics = "gpui-pre-bench-metrics"
+collections = "gpui-pre-collections"
+gpui_shared_string = "gpui-pre-shared-string"
+gpui_util = "gpui-pre-util"
+http_client = "gpui-pre-http-client"
+refineable = "gpui-pre-refineable"
+scheduler = "gpui-pre-scheduler"
+sum_tree = "gpui-pre-sum-tree"
+
+[snapshot_source_hashes]
+bench_metrics = "aebc805e931c60290035b97bb8c6e1ba743509838bdd37631aa128f78e446d40"
+collections = "c2561241fbdfb151085c2c775acb9c2f3b8cf5ade80b740f3076d3b92cdf65ad"
+gpui_shared_string = "26721d568c9c7319c06bc624164ea9f3c2d9a5339bea450c938e4c0904ed0a22"
+gpui_util = "f2790769df4c66e76b25adb8fc9e84cb7ea30ff459b072455f0131bebe6fddeb"
+http_client = "6e3967a47042139d03f6564a04966100b45b80be5fbd74dd222c7406dbade01f"
+refineable = "c7db34bc26bca76dd715dc2eff6b930660e3b117b9d60dc86d15d1a7c1b2fa91"
+scheduler = "d6b904f202ef34a08b74cf038edcb267ade5b7f384a670de26f276a8d7565099"
+sum_tree = "56e24fec1e4e39afcb9d77919d46af11550bc6d545582cf39fa6b0e5e9dca7df"

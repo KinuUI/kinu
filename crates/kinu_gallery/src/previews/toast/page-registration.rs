@@ -1,0 +1,27 @@
+Self::Toast => Some(&ComponentDocs {
+    example: None,
+    installation: None,
+    manual: None,
+    previews: &[PreviewDefinition {
+        id: "main-preview",
+        title: "Default",
+        description: "",
+        source: crate::previews::toast::BASIC_SOURCE,
+        max_width: 360.0,
+        create: |window, cx| preview_view("toast-basic", |_| crate::previews::toast::basic::BasicToast::new(), window, cx),
+    }],
+    summary: "Generates toast notifications.",
+    guidelines: &[
+        "Store the open value in application state and accept requests in on_open_change.",
+        "Provide a title and description so the notification can be announced.",
+    ],
+    anatomy: crate::previews::toast::ANATOMY_SOURCE,
+    api: &[
+        ApiEntry { name: "new(id, open)", value_type: "ElementId, bool", default: "Required", description: "Creates a controlled notification." },
+        ApiEntry { name: "content", value_type: "Div", default: "Required", description: "Provides the notification content." },
+        ApiEntry { name: "title / description", value_type: "SharedString", default: "None", description: "Sets the accessible title and description." },
+        ApiEntry { name: "timeout", value_type: "ToastTimeout", default: "After(5 seconds)", description: "Sets the automatic dismissal delay or keeps the notification open." },
+        ApiEntry { name: "actions", value_type: "ToastActions", default: "None", description: "Connects application controls to dismissal requests." },
+        ApiEntry { name: "on_open_change", value_type: "callback(bool, ToastOpenChangeReason)", default: "None", description: "Receives dismissal requests." },
+    ],
+}),

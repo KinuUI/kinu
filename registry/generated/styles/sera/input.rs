@@ -1,0 +1,21 @@
+InputStyle {
+    height: 40.0,
+    padding_x: 0.0,
+    padding_y: 4.0,
+    font_size: 14.0,
+    line_height: 1.4285714285714286,
+    radius_factor: 0.0,
+    ring_width: 0.0,
+    ring_alpha: 0.0,
+    shadow: false,
+    fill_light: 0.0,
+    fill_dark: 0.0,
+    disabled_fill_light: None,
+    disabled_fill_dark: None,
+    invalid_ring_light: 0.0,
+    invalid_ring_dark: 0.0,
+    invalid_border_light: 1.0,
+    invalid_border_dark: 0.5,
+    border: InputBorder::Transparent,
+    chrome: InputChrome::Underline
+}

@@ -1,0 +1,8 @@
+[package]
+name = "kinu-button-consumer"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+gpui = { path = "../../../../gpui" }
+kinu_ui = { path = "../../../../kinu_ui" }
+gpui_platform = { path = "../../../../gpui_platform", features = ["font-kit", "x11", "wayland"] }

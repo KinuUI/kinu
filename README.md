@@ -7,34 +7,39 @@
 
 # Kinu
 
-Kinu is a UI foundation for desktop applications in Rust. It is built on [GPUI](https://github.com/zed-industries/zed), the GPU-accelerated UI framework from Zed.
+Kinu is a UI foundation for desktop applications in Rust, built on [GPUI](https://github.com/zed-industries/zed) from Zed Industries.
 
-This repository fixes the crate names an application depends on. The engine stays in the Kinu checkout. These packages are not on crates.io yet.
+The workspace contains the rendering engine, platform backends, unstyled primitives, a component registry, a CLI, and a gallery.
 
 ## Dependencies
 
+Applications can use the source repository directly:
+
 ```toml
-gpui = { package = "kinu-gpui", version = "0.1.0" }
-gpui_platform = { package = "kinu-gpui-platform", version = "0.1.0", features = ["font-kit", "x11", "wayland"] }
-kinu_ui = "0.1.0"
+gpui = { package = "kinu-gpui", git = "https://github.com/KinuUI/kinu" }
+gpui_platform = { package = "kinu-gpui-platform", git = "https://github.com/KinuUI/kinu", features = ["font-kit"] }
+kinu_ui = { git = "https://github.com/KinuUI/kinu" }
 ```
 
-The Rust import names stay `gpui`, `gpui_platform`, and `kinu_ui`.
+Enable `x11` and/or `wayland` on `gpui_platform` when selecting Linux backends.
 
-| Package | Import | Role |
+| Package | Rust import | Role |
 | --- | --- | --- |
-| `kinu-gpui` | `gpui` | GPU UI engine |
+| `kinu-gpui` | `gpui` | Rendering and UI engine |
 | `kinu-gpui-platform` | `gpui_platform` | Platform entry points |
-| `kinu_ui` | `kinu_ui` | Unstyled primitives |
+| `kinu_ui` | `kinu_ui` | Unstyled behavior primitives |
 
-Styled components are copied into the application as source. They are not a fourth crate.
+Styled components and theme files are copied into the application as editable source. Their behavior is provided by `kinu_ui`.
 
-## This repository
+## Build from source
 
-`kinu-gpui` and `kinu-gpui-platform` re-export the engine from a sibling checkout at `../kinu`. `install-check` depends on those two facades and on `kinu_ui` in the same checkout, and checks that the three names resolve.
+Use Rust 1.98.1. On macOS, install Xcode and the Metal toolchain.
 
-Cloning this repository by itself does not build. The engine source is not in this tree.
+```sh
+cargo check -p kinu-install-check
+cargo run -p kinu_gallery
+```
 
-## License
+## Upstream and license
 
-Apache-2.0. The engine keeps the Apache-2.0 terms from Zed.
+[UPSTREAM](UPSTREAM) records the Zed revision used by the engine. GPUI-derived code is distributed under [Apache-2.0](LICENSE-APACHE). The primitives also contain work adapted from Base UI under its [MIT license](LICENSE-BASE-UI-MIT).

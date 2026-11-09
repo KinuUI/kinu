@@ -1,2 +1,10 @@
 /target
 Cargo.lock
+
+/target/
+.DS_Store
+*.proptest-regressions
+.perf-runs/
+.env
+.env.secret.toml
+/.local/

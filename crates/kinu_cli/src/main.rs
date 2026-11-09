@@ -1,0 +1,97 @@
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(name = "cargo kinu", about = "Install editable Kinu components")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+#[derive(Subcommand)]
+enum Command {
+    /// Install an application-owned Rust theme and Kinu dependencies.
+    Init {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        kinu_path: Option<PathBuf>,
+        #[arg(long, conflicts_with = "kinu_path", requires = "sdk_rev")]
+        sdk_git: Option<String>,
+        #[arg(long, requires = "sdk_git")]
+        sdk_rev: Option<String>,
+        #[arg(long, value_enum, default_value = "nova")]
+        style: kinu_cli::Style,
+        #[arg(long, value_enum)]
+        base_color: Option<kinu_cli::BaseColor>,
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long, default_value = "src/ui")]
+        ui: PathBuf,
+        #[arg(long, default_value = "src/theme.rs")]
+        theme: PathBuf,
+    },
+    /// Copy a component and wire its Rust modules.
+    Add {
+        name: String,
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
+    /// Show local changes relative to the bundled registry source.
+    Diff {
+        name: String,
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
+}
+fn run() -> anyhow::Result<()> {
+    let mut args: Vec<_> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|arg| arg == "kinu") {
+        args.remove(1);
+    }
+    let files = match Cli::parse_from(args).command {
+        Command::Init {
+            project,
+            kinu_path,
+            sdk_git,
+            sdk_rev,
+            style,
+            base_color,
+            root,
+            ui,
+            theme,
+        } => {
+            let canonical_project = project.canonicalize()?;
+            let source = match (kinu_path, sdk_git, sdk_rev) {
+                (Some(path), None, None) => kinu_cli::SdkSource::local(&canonical_project, &path)?,
+                (None, Some(url), Some(rev)) => kinu_cli::SdkSource::Git { url, rev },
+                _ => anyhow::bail!(
+                    "Select the Kinu SDK explicitly with --kinu-path, or --sdk-git and --sdk-rev"
+                ),
+            };
+            kinu_cli::init(kinu_cli::InitOptions {
+                project,
+                sdk: source,
+                style,
+                base_color: base_color.unwrap_or_else(|| style.default_color()),
+                root,
+                ui,
+                theme,
+            })?
+        }
+        Command::Add { name, project } => kinu_cli::add(&project, &name)?,
+        Command::Diff { name, project } => {
+            print!("{}", kinu_cli::diff(&project, &name)?);
+            return Ok(());
+        }
+    };
+    for file in files {
+        println!("Updated {}", file.display());
+    }
+    Ok(())
+}
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("error: {error:#}");
+        std::process::exit(1);
+    }
+}
