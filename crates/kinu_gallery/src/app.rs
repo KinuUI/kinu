@@ -4353,7 +4353,6 @@ impl Gallery {
     }
     fn apply_component_presentation(&self, cx: &mut gpui::App) {
         crate::component_catalog::select_style(self.component_style, cx);
-        crate::component_catalog::input_style(self.component_style).apply(cx);
         crate::component_catalog::palette(self.component_color)
             .with_font_sans(crate::component_catalog::font(self.component_style))
             .apply(cx);
@@ -5543,185 +5542,128 @@ mod gallery_tests {
             }
         }
     }
-    #[test]
-    fn input_styles_keep_their_field_metrics() {
-        use crate::styled_input::{InputBorder, InputChrome, InputStyle};
-        let styles: Vec<InputStyle> = (0..8).map(crate::component_catalog::input_style).collect();
-        assert_eq!(
-            crate::component_catalog::STYLE_NAMES,
-            ["nova", "vega", "maia", "lyra", "mira", "luma", "sera", "rhea"]
-        );
-        let expected = [
-            InputStyle {
-                height: 32.0,
-                padding_x: 10.0,
-                padding_y: 4.0,
-                font_size: 14.0,
-                line_height: 1.4285714285714286,
-                radius_factor: 1.0,
-                ring_width: 3.0,
-                ring_alpha: 0.5,
-                shadow: false,
-                fill_light: 0.0,
-                fill_dark: 0.3,
-                disabled_fill_light: Some(0.5),
-                disabled_fill_dark: Some(0.8),
-                invalid_ring_light: 0.2,
-                invalid_ring_dark: 0.4,
-                invalid_border_light: 1.0,
-                invalid_border_dark: 0.5,
-                border: InputBorder::Input,
-                chrome: InputChrome::Field,
-            },
-            InputStyle {
-                height: 36.0,
-                padding_x: 10.0,
-                padding_y: 4.0,
-                font_size: 14.0,
-                line_height: 1.4285714285714286,
-                radius_factor: 0.8,
-                ring_width: 3.0,
-                ring_alpha: 0.5,
-                shadow: true,
-                fill_light: 0.0,
-                fill_dark: 0.3,
-                disabled_fill_light: None,
-                disabled_fill_dark: None,
-                invalid_ring_light: 0.2,
-                invalid_ring_dark: 0.4,
-                invalid_border_light: 1.0,
-                invalid_border_dark: 0.5,
-                border: InputBorder::Input,
-                chrome: InputChrome::Field,
-            },
-            InputStyle {
-                height: 36.0,
-                padding_x: 12.0,
-                padding_y: 4.0,
-                font_size: 14.0,
-                line_height: 1.4285714285714286,
-                radius_factor: 2.6,
-                ring_width: 3.0,
-                ring_alpha: 0.5,
-                shadow: false,
-                fill_light: 0.3,
-                fill_dark: 0.3,
-                disabled_fill_light: None,
-                disabled_fill_dark: None,
-                invalid_ring_light: 0.2,
-                invalid_ring_dark: 0.4,
-                invalid_border_light: 1.0,
-                invalid_border_dark: 0.5,
-                border: InputBorder::Input,
-                chrome: InputChrome::Field,
-            },
-            InputStyle {
-                height: 32.0,
-                padding_x: 10.0,
-                padding_y: 4.0,
-                font_size: 12.0,
-                line_height: 1.3333333333333333,
-                radius_factor: 0.0,
-                ring_width: 1.0,
-                ring_alpha: 0.5,
-                shadow: false,
-                fill_light: 0.0,
-                fill_dark: 0.3,
-                disabled_fill_light: Some(0.5),
-                disabled_fill_dark: Some(0.8),
-                invalid_ring_light: 0.2,
-                invalid_ring_dark: 0.4,
-                invalid_border_light: 1.0,
-                invalid_border_dark: 0.5,
-                border: InputBorder::Input,
-                chrome: InputChrome::Field,
-            },
-            InputStyle {
-                height: 28.0,
-                padding_x: 8.0,
-                padding_y: 2.0,
-                font_size: 12.0,
-                line_height: 1.625,
-                radius_factor: 0.8,
-                ring_width: 2.0,
-                ring_alpha: 0.3,
-                shadow: false,
-                fill_light: 0.2,
-                fill_dark: 0.3,
-                disabled_fill_light: None,
-                disabled_fill_dark: None,
-                invalid_ring_light: 0.2,
-                invalid_ring_dark: 0.4,
-                invalid_border_light: 1.0,
-                invalid_border_dark: 0.5,
-                border: InputBorder::Input,
-                chrome: InputChrome::Field,
-            },
-            InputStyle {
-                height: 36.0,
-                padding_x: 12.0,
-                padding_y: 4.0,
-                font_size: 14.0,
-                line_height: 1.4285714285714286,
-                radius_factor: 2.2,
-                ring_width: 3.0,
-                ring_alpha: 0.3,
-                shadow: false,
-                fill_light: 0.5,
-                fill_dark: 0.5,
-                disabled_fill_light: None,
-                disabled_fill_dark: None,
-                invalid_ring_light: 0.2,
-                invalid_ring_dark: 0.4,
-                invalid_border_light: 1.0,
-                invalid_border_dark: 0.5,
-                border: InputBorder::Transparent,
-                chrome: InputChrome::Field,
-            },
-            InputStyle {
-                height: 40.0,
-                padding_x: 0.0,
-                padding_y: 4.0,
-                font_size: 14.0,
-                line_height: 1.4285714285714286,
-                radius_factor: 0.0,
-                ring_width: 0.0,
-                ring_alpha: 0.0,
-                shadow: false,
-                fill_light: 0.0,
-                fill_dark: 0.0,
-                disabled_fill_light: None,
-                disabled_fill_dark: None,
-                invalid_ring_light: 0.0,
-                invalid_ring_dark: 0.0,
-                invalid_border_light: 1.0,
-                invalid_border_dark: 0.5,
-                border: InputBorder::Transparent,
-                chrome: InputChrome::Underline,
-            },
-            InputStyle {
-                height: 32.0,
-                padding_x: 10.0,
-                padding_y: 4.0,
-                font_size: 14.0,
-                line_height: 1.4285714285714286,
-                radius_factor: 1.8,
-                ring_width: 3.0,
-                ring_alpha: 0.3,
-                shadow: false,
-                fill_light: 0.5,
-                fill_dark: 0.5,
-                disabled_fill_light: None,
-                disabled_fill_dark: None,
-                invalid_ring_light: 0.2,
-                invalid_ring_dark: 0.4,
-                invalid_border_light: 1.0,
-                invalid_border_dark: 0.5,
-                border: InputBorder::Transparent,
-                chrome: InputChrome::Field,
-            },
-        ];
-        assert_eq!(styles.as_slice(), &expected);
+    #[gpui::test]
+    fn input_styles_keep_their_field_metrics(cx: &mut gpui::TestAppContext) {
+        #[derive(serde::Deserialize)]
+        struct Reference {
+            height: f32,
+            shadow: bool,
+            padding_x: f32,
+            padding_y: f32,
+            font_size: f32,
+            line_height: f32,
+            radius_factor: f32,
+            ring_width: f32,
+            ring_alpha: f32,
+            fill_light: f32,
+            fill_dark: f32,
+            disabled_fill_light: Option<f32>,
+            disabled_fill_dark: Option<f32>,
+            invalid_border_light: f32,
+            invalid_border_dark: f32,
+            invalid_ring_light: f32,
+            invalid_ring_dark: f32,
+            border: String,
+            chrome: String,
+        }
+        let reference: std::collections::BTreeMap<String, Reference> =
+            serde_json::from_str(include_str!("../tests/fixtures/input-style-baseline.json"))
+                .unwrap();
+        cx.update(|cx| crate::theme::install(cx).unwrap());
+        let (_, cx) = cx.add_window_view(|_, _| Gallery::new());
+        for (index, name) in crate::component_catalog::STYLE_NAMES.iter().enumerate() {
+            let r = &reference[*name];
+            for scheme in [kinu_ui::ColorScheme::Light, kinu_ui::ColorScheme::Dark] {
+                for invalid in [false, true] {
+                    for disabled in [false, true] {
+                        cx.update(|window, cx| {
+                            crate::component_catalog::select_style(index, cx);
+                            kinu_ui::ColorScheme::set_override(Some(scheme), cx);
+                            let theme = crate::theme::Theme::current(window, cx);
+                            let dark = scheme == kinu_ui::ColorScheme::Dark;
+                            let p =
+                                crate::styled_input::presentation(invalid, disabled, window, cx);
+                            let mut expected = gpui::StyleRefinement::default()
+                                .w_full()
+                                .h(px(r.height))
+                                .rounded(px(theme.radius * r.radius_factor))
+                                .text_size(px(r.font_size))
+                                .line_height(gpui::relative(r.line_height));
+                            if r.chrome == "Underline" {
+                                expected = expected
+                                    .pt(px(r.padding_y + 1.))
+                                    .pb(px(r.padding_y))
+                                    .pl(px(r.padding_x + 1.))
+                                    .pr(px(r.padding_x + 1.))
+                                    .border_b(px(1.));
+                            } else {
+                                expected =
+                                    expected.px(px(r.padding_x)).py(px(r.padding_y)).border_1();
+                            }
+                            let normal_fill = if dark { r.fill_dark } else { r.fill_light };
+                            let fill = if disabled {
+                                if dark {
+                                    r.disabled_fill_dark
+                                } else {
+                                    r.disabled_fill_light
+                                }
+                            } else {
+                                None
+                            }
+                            .unwrap_or(normal_fill);
+                            expected = expected.bg(if fill == 0. {
+                                gpui::transparent_black()
+                            } else {
+                                theme.input.opacity(fill)
+                            });
+                            let edge = if invalid {
+                                theme.destructive.opacity(if dark {
+                                    r.invalid_border_dark
+                                } else {
+                                    r.invalid_border_light
+                                })
+                            } else if r.chrome == "Underline" || r.border == "Input" {
+                                theme.input.into()
+                            } else {
+                                gpui::transparent_black()
+                            };
+                            expected = expected.border_color(edge);
+                            if r.shadow {
+                                expected = expected.shadow(vec![gpui::BoxShadow::new(px(0.), px(1.), gpui::black().opacity(0.05)).blur_radius(px(2.))]);
+                            }
+                            assert_eq!(p.base.box_shadow, expected.box_shadow, "{name}");
+                            assert_eq!(p.base.size, expected.size, "{name}");
+                            assert_eq!(p.base.padding, expected.padding, "{name}");
+                            assert_eq!(p.base.border_widths, expected.border_widths, "{name}");
+                            assert_eq!(p.base.corner_radii, expected.corner_radii, "{name}");
+                            assert_eq!(p.base.background, expected.background, "{name}");
+                            assert_eq!(p.base.border_color, expected.border_color, "{name}");
+                            assert_eq!(p.base.text.font_size, expected.text.font_size, "{name}");
+                            assert_eq!(
+                                p.base.text.line_height, expected.text.line_height,
+                                "{name}"
+                            );
+                            let ring_color = if invalid {
+                                theme.destructive.opacity(if dark {
+                                    r.invalid_ring_dark
+                                } else {
+                                    r.invalid_ring_light
+                                })
+                            } else {
+                                theme.ring.opacity(r.ring_alpha)
+                            };
+                            if r.ring_width > 0. {
+                                let expected = gpui::StyleRefinement::default()
+                                    .outline_width(px(r.ring_width))
+                                    .outline_color(ring_color);
+                                assert_eq!(p.focus.outline_width, expected.outline_width, "{name}");
+                                assert_eq!(p.focus.outline_color, expected.outline_color, "{name}");
+                            }
+                        });
+                    }
+                }
+            }
+        }
     }
     #[test]
     fn styled_input_examples_are_complete_copyable_view_files() {
@@ -5731,9 +5673,9 @@ mod gallery_tests {
         let source = kinu_cli::component_sources("input", &environment)
             .unwrap()
             .remove(0);
-        assert!(source.contains("fn default_style()"));
-        assert!(source.contains("InputChrome::Underline"));
-        assert!(source.contains("height: 40.0"));
+        assert!(source.contains("fn presentation("));
+        assert!(source.contains(".border_b(px(1.))"));
+        assert!(source.contains(".h(px(40.0))"));
         assert!(!source.contains("include!("));
         for preview in docs.previews {
             assert!(preview.source.contains("impl Render for"));

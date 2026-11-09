@@ -599,6 +599,11 @@ fn every_button_preset_compiles_without_gallery_and_new_sizes_require_a_match_ar
         }
         fs::write(directory.join(format!("{name}.rs")), &sources[0]).unwrap();
         modules.push_str(&format!("pub mod {name};\n"));
+        let input = kinu_cli::component_sources("input", &environment).unwrap();
+        assert_eq!(input.len(), 1);
+        assert!(!input[0].contains("InputStyle"));
+        fs::write(directory.join(format!("{name}_input.rs")), &input[0]).unwrap();
+        modules.push_str(&format!("pub mod {name}_input;\n"));
     }
     modules.push_str("}\n");
     fs::write(p.path().join("src/lib.rs"), modules).unwrap();
@@ -694,5 +699,28 @@ fn generated_button_applies_variant_before_size_without_redundant_icon_padding()
         ] {
             assert!(!sources[0].contains(redundant), "{name}: {redundant}");
         }
+    }
+}
+
+#[test]
+fn copied_input_has_no_global_style_registry_or_gallery_dependency() {
+    for name in [
+        "nova", "vega", "maia", "lyra", "mira", "luma", "sera", "rhea",
+    ] {
+        let environment = kinu_cli::SourceEnvironment::new(name, "neutral", "theme", "ui").unwrap();
+        let sources = kinu_cli::component_sources("input", &environment).unwrap();
+        assert_eq!(sources.len(), 1);
+        for removed in [
+            "InputStyle",
+            "InputChrome",
+            "InputBorder",
+            "default_style",
+            "component_catalog",
+            "try_global",
+            "set_global",
+        ] {
+            assert!(!sources[0].contains(removed), "{name}: {removed}");
+        }
+        assert!(sources[0].contains("fn presentation("));
     }
 }

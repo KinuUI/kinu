@@ -226,4 +226,4 @@ target = "ui"
 destination = "input.rs"
 imports = [{ statement = "use crate::theme::Theme;", target = "theme" }]
 kind = "rust"
-bindings = [{ kind = "rust_function", function = "default_style", source = "generated/styles/{style}/input.rs" }]
+bindings = [{ kind = "rust_function", function = "presentation", source = "generated/styles/{style}/input.rs" }]

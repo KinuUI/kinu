@@ -20,8 +20,9 @@ pub mod spinner;
 pub mod styled_button {
     include!(concat!(env!("OUT_DIR"), "/styled_button.rs"));
 }
-#[path = "../../../registry/input.rs"]
-pub mod styled_input;
+pub mod styled_input {
+    include!(concat!(env!("OUT_DIR"), "/styled_input.rs"));
+}
 #[path = "../../../registry/theme.rs"]
 pub mod theme;
 

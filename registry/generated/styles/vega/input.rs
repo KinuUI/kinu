@@ -1,21 +1,42 @@
-InputStyle {
-    height: 36.0,
-    padding_x: 10.0,
-    padding_y: 4.0,
-    font_size: 14.0,
-    line_height: 1.4285714285714286,
-    radius_factor: 0.8,
-    ring_width: 3.0,
-    ring_alpha: 0.5,
-    shadow: true,
-    fill_light: 0.0,
-    fill_dark: 0.3,
-    disabled_fill_light: None,
-    disabled_fill_dark: None,
-    invalid_ring_light: 0.2,
-    invalid_ring_dark: 0.4,
-    invalid_border_light: 1.0,
-    invalid_border_dark: 0.5,
-    border: InputBorder::Input,
-    chrome: InputChrome::Field
+{
+    let _ = disabled;
+    let theme = Theme::current(window, cx);
+    let dark = ColorScheme::current(window, cx) == ColorScheme::Dark;
+    let mut base = StyleRefinement::default()
+        .w_full()
+        .min_w(px(0.))
+        .h(px(36.0))
+        .rounded(px(theme.radius * 0.8))
+        .bg(if dark {
+            theme.input.opacity(0.3)
+        } else {
+            gpui::transparent_black()
+        })
+        .bg_clip_padding()
+        .text_color(theme.foreground)
+        .font_family(theme.font_sans.clone())
+        .font_weight(gpui::FontWeight(400.))
+        .text_size(px(14.0))
+        .line_height(relative(10.0 / 7.0));
+    base = base
+        .px(px(10.0))
+        .py(px(4.0))
+        .border_1()
+        .border_color(gpui::Hsla::from(theme.input));
+    base = base.shadow(vec![
+        gpui::BoxShadow::new(px(0.), px(1.), gpui::black().opacity(0.05)).blur_radius(px(2.)),
+    ]);
+    let mut focus = StyleRefinement::default().border_color(theme.ring);
+    focus = focus
+        .outline_width(px(3.0))
+        .outline_color(theme.ring.opacity(0.5));
+    if invalid {
+        let invalid_border = theme.destructive.opacity(if dark { 0.5 } else { 1.0 });
+        base = base.border_color(invalid_border);
+        focus = focus.border_color(invalid_border);
+        let ring = theme.destructive.opacity(if dark { 0.4 } else { 0.2 });
+        base = base.outline_width(px(3.0)).outline_color(ring);
+        focus = focus.outline_color(ring);
+    }
+    InputPresentation { base, focus }
 }
