@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/kinu-gpui",
-    "crates/kinu-gpui-platform",
-    "crates/install-check",
+    "crates/kinu_gpui",
+    "crates/kinu_gpui_platform",
+    "crates/install_check",
     "crates/bench_metrics",
     "crates/collections",
     "crates/gpui",

@@ -7,6 +7,6 @@ publish.workspace = true
 description = "Checks that an application can name Kinu's three distribution crates."
 
 [dependencies]
-gpui = { package = "kinu-gpui", path = "../kinu-gpui" }
-gpui_platform = { package = "kinu-gpui-platform", path = "../kinu-gpui-platform", features = ["font-kit"] }
+gpui = { package = "kinu-gpui", path = "../kinu_gpui" }
+gpui_platform = { package = "kinu-gpui-platform", path = "../kinu_gpui_platform", features = ["font-kit"] }
 kinu_ui = { path = "../kinu_ui" }
