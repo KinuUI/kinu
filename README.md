@@ -7,9 +7,13 @@
 
 # Kinu
 
-Kinu is a UI foundation for desktop applications in Rust, built on [GPUI](https://github.com/zed-industries/zed) from Zed Industries.
+Kinu is a native Rust UI foundation built on [GPUI](https://github.com/zed-industries/zed) from Zed Industries, with unstyled primitives and editable styled components.
 
-The workspace contains the rendering engine, platform backends, unstyled primitives, a component registry, a CLI, and a gallery.
+- **Engine:** rendering, input, accessibility, and desktop platform backends.
+- **Primitives:** unstyled interaction and state behavior provided by `kinu_ui`.
+- **Components:** styled Rust source and theme files copied into your application for customization.
+
+The workspace also includes the component registry, CLI, and gallery.
 
 ## Dependencies
 
