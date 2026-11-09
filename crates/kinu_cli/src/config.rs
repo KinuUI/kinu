@@ -226,9 +226,34 @@ impl Config {
     }
     pub fn manifest_dependencies(&self, project: &Path) -> Result<String> {
         let path = project.join("Cargo.toml");
-        let mut manifest = fs::read_to_string(&path)
-            .with_context(|| format!("Read {}", path.display()))?
-            .parse::<DocumentMut>()?;
+        let source =
+            fs::read_to_string(&path).with_context(|| format!("Read {}", path.display()))?;
+        self.manifest_dependencies_from_source(project, &source)
+    }
+    pub(crate) fn manifest_dependencies_from_source(
+        &self,
+        project: &Path,
+        source: &str,
+    ) -> Result<String> {
+        let sdk_manifest = self.sdk_dependencies_from_source(project, source)?;
+        let mut manifest = sdk_manifest.parse::<DocumentMut>()?;
+        for (name, version, required_features) in [
+            ("serde", "1.0.229", &["derive"][..]),
+            ("toml", "0.9.8", &[][..]),
+        ] {
+            let existing = manifest.get("dependencies").and_then(|deps| deps.get(name));
+            manifest["dependencies"][name] =
+                theme_dependency(existing, name, version, required_features)?;
+        }
+        Ok(manifest.to_string())
+    }
+    pub(crate) fn sdk_dependencies_from_source(
+        &self,
+        project: &Path,
+        source: &str,
+    ) -> Result<String> {
+        let path = project.join("Cargo.toml");
+        let mut manifest = source.parse::<DocumentMut>()?;
         ensure!(
             manifest.get("package").is_some(),
             "{} must describe a Rust package",
@@ -333,14 +358,6 @@ impl Config {
                 }
             }
             manifest["dependencies"][name] = value(dependency);
-        }
-        for (name, version, required_features) in [
-            ("serde", "1.0.229", &["derive"][..]),
-            ("toml", "0.9.8", &[][..]),
-        ] {
-            let existing = manifest.get("dependencies").and_then(|deps| deps.get(name));
-            manifest["dependencies"][name] =
-                theme_dependency(existing, name, version, required_features)?;
         }
         Ok(manifest.to_string())
     }

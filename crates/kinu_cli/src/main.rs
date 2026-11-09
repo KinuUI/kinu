@@ -13,6 +13,11 @@ enum Command {
     Init {
         #[arg(long, default_value = ".")]
         project: PathBuf,
+        /// Create or use a shared UI crate at this workspace-relative path.
+        #[arg(long)]
+        shared_ui: Option<PathBuf>,
+        #[arg(long, requires = "shared_ui", default_value = "ui")]
+        ui_package: String,
         #[arg(long)]
         kinu_path: Option<PathBuf>,
         #[arg(long, conflicts_with_all = ["kinu_path", "sdk_git", "sdk_rev"])]
@@ -53,6 +58,8 @@ fn run() -> anyhow::Result<()> {
     let files = match Cli::parse_from(args).command {
         Command::Init {
             project,
+            shared_ui,
+            ui_package,
             kinu_path,
             sdk_version,
             sdk_git,
@@ -74,7 +81,7 @@ fn run() -> anyhow::Result<()> {
                     "Select the Kinu SDK explicitly with --sdk-version, --kinu-path, or --sdk-git and --sdk-rev"
                 ),
             };
-            kinu_cli::init(kinu_cli::InitOptions {
+            let options = kinu_cli::InitOptions {
                 project,
                 sdk: source,
                 style,
@@ -82,7 +89,11 @@ fn run() -> anyhow::Result<()> {
                 root,
                 ui,
                 theme,
-            })?
+            };
+            match shared_ui {
+                Some(directory) => kinu_cli::init_shared(options, &directory, &ui_package)?,
+                None => kinu_cli::init(options)?,
+            }
         }
         Command::Add { name, project } => kinu_cli::add(&project, &name)?,
         Command::Diff { name, project } => {

@@ -523,3 +523,52 @@ pub fn layout() -> impl gpui::IntoElement {
         edited
     );
 }
+
+#[test]
+fn cli_routes_application_commands_to_a_shared_ui_crate() {
+    let workspace = tempfile::tempdir().unwrap();
+    fs::write(
+        workspace.path().join("Cargo.toml"),
+        "[workspace]\nmembers=['apps/desktop']\nresolver='2'\n",
+    )
+    .unwrap();
+    let app = workspace.path().join("apps/desktop");
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::write(
+        app.join("Cargo.toml"),
+        "[package]\nname='desktop'\nversion='0.1.0'\nedition='2024'\n",
+    )
+    .unwrap();
+    fs::write(app.join("src/main.rs"), "fn main() {}\n").unwrap();
+    let executable = env!("CARGO_BIN_EXE_cargo-kinu");
+    for arguments in [
+        vec!["init", "--shared-ui", "crates/ui", "--sdk-version", "0.1.1"],
+        vec!["add", "button"],
+        vec!["diff", "button"],
+    ] {
+        let output = Command::new(executable)
+            .arg("kinu")
+            .args(arguments)
+            .arg("--project")
+            .arg(&app)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let shared = workspace.path().join("crates/ui");
+    assert!(shared.join("src/ui/button.rs").is_file());
+    assert!(!app.join("src/ui").exists());
+    let sdk = Config::read(&shared).unwrap().sdk;
+    assert_eq!(
+        sdk,
+        kinu_cli::SdkSource::Registry {
+            version: "0.1.1".into()
+        }
+    );
+    assert!(!read(&app, "Cargo.toml").contains("serde"));
+    assert!(!read(&app, "Cargo.toml").contains("toml ="));
+}

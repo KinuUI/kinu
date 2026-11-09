@@ -2,6 +2,8 @@ mod config;
 pub use config::{BaseColor, Config, SdkSource, Style};
 mod registry;
 use registry::{FileKind, Registry, RegistryFile, Target};
+mod workspace;
+pub use workspace::init_shared;
 mod transaction;
 use transaction::{Plan, Transaction};
 
@@ -368,7 +370,7 @@ pub fn init(options: InitOptions) -> Result<Vec<PathBuf>> {
         .project
         .canonicalize()
         .with_context(|| format!("Open project {}", options.project.display()))?;
-    Transaction::execute(&project, |transaction| {
+    Transaction::execute(&workspace::locking_root(&project)?, |transaction| {
         let root = match options.root {
             Some(root) => root,
             None => {
@@ -418,8 +420,8 @@ pub fn init(options: InitOptions) -> Result<Vec<PathBuf>> {
 
 /// Installs editable registry files and their module declarations, preserving a customized theme.
 pub fn add(project: &Path, name: &str) -> Result<Vec<PathBuf>> {
-    let project = project.canonicalize()?;
-    Transaction::execute(&project, |transaction| {
+    let project = workspace::installation_project(project)?;
+    Transaction::execute(&workspace::locking_root(&project)?, |transaction| {
         let config = read_config(&project)?;
         let registry = Registry::bundled()?;
         validate_required_theme_tokens(&project, &config, &registry, &registry.resolve(name)?)?;
@@ -430,8 +432,8 @@ pub fn add(project: &Path, name: &str) -> Result<Vec<PathBuf>> {
 
 /// Reports installed files whose content differs from the bundled registry originals.
 pub fn diff(project: &Path, name: &str) -> Result<String> {
-    let project = project.canonicalize()?;
-    Transaction::execute(&project, |_transaction| {
+    let project = workspace::installation_project(project)?;
+    Transaction::execute(&workspace::locking_root(&project)?, |_transaction| {
         let config = read_config(&project)?;
         let registry = Registry::bundled()?;
         let item = registry
