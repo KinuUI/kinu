@@ -572,3 +572,68 @@ fn cli_routes_application_commands_to_a_shared_ui_crate() {
     assert!(!read(&app, "Cargo.toml").contains("serde"));
     assert!(!read(&app, "Cargo.toml").contains("toml ="));
 }
+
+#[test]
+fn every_button_preset_compiles_without_gallery_and_new_sizes_require_a_match_arm() {
+    let p = project();
+    kinu_cli::init(options(p.path())).unwrap();
+    let directory = p.path().join("src/presets");
+    fs::create_dir(&directory).unwrap();
+    let names = [
+        "nova", "vega", "maia", "lyra", "mira", "luma", "sera", "rhea",
+    ];
+    let mut modules = String::from("pub mod theme;\npub mod presets {\n");
+    for name in names {
+        let environment = kinu_cli::SourceEnvironment::new(name, "neutral", "theme", "ui").unwrap();
+        let sources = kinu_cli::component_sources("button", &environment).unwrap();
+        assert_eq!(sources.len(), 1);
+        for removed in [
+            "ButtonStyle",
+            "ButtonMetrics",
+            "SelectedButtonStyle",
+            "fn index(",
+            "1000000",
+            "metrics[",
+        ] {
+            assert!(!sources[0].contains(removed), "{name}: {removed}");
+        }
+        fs::write(directory.join(format!("{name}.rs")), &sources[0]).unwrap();
+        modules.push_str(&format!("pub mod {name};\n"));
+    }
+    modules.push_str("}\n");
+    fs::write(p.path().join("src/lib.rs"), modules).unwrap();
+    let output = consumer_cargo()
+        .args(["check", "--offline", "--manifest-path"])
+        .arg(p.path().join("Cargo.toml"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let nova = directory.join("nova.rs");
+    let original = fs::read_to_string(&nova).unwrap();
+    fs::write(
+        &nova,
+        original.replace(
+            "pub enum ButtonSize {",
+            "pub enum ButtonSize {\n    Custom,",
+        ),
+    )
+    .unwrap();
+    let output = consumer_cargo()
+        .args(["check", "--offline", "--locked", "--manifest-path"])
+        .arg(p.path().join("Cargo.toml"))
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success(),
+        "An unhandled size must not compile"
+    );
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        diagnostic.contains("non-exhaustive") && diagnostic.contains("Custom"),
+        "{diagnostic}"
+    );
+}

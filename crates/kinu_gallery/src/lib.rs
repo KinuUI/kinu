@@ -17,8 +17,9 @@ pub mod button_group;
 pub mod icon;
 #[path = "../../../registry/spinner.rs"]
 pub mod spinner;
-#[path = "../../../registry/button.rs"]
-pub mod styled_button;
+pub mod styled_button {
+    include!(concat!(env!("OUT_DIR"), "/styled_button.rs"));
+}
 #[path = "../../../registry/input.rs"]
 pub mod styled_input;
 #[path = "../../../registry/theme.rs"]

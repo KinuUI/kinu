@@ -295,7 +295,7 @@ pub fn rewrite_import(source: &str, statement: &str, module: &str) -> Result<Str
 
 /// Replaces one explicitly declared template function body, preserving the rest of the file.
 pub fn rewrite_function(source: &str, name: &str, expression: &str) -> Result<String> {
-    syn::parse_str::<syn::Expr>(expression)
+    let parsed_expression = syn::parse_str::<syn::Expr>(expression)
         .with_context(|| format!("Invalid registry expression for {name}"))?;
     let parsed = syn::parse_file(source)?;
     let found: Vec<_> = parsed
@@ -314,7 +314,12 @@ pub fn rewrite_function(source: &str, name: &str, expression: &str) -> Result<St
     let span = found[0].block.span();
     let start = byte_offset(source, span.start())?;
     let end = byte_offset(source, span.end())?;
-    let result = format!("{}{{ {expression} }}{}", &source[..start], &source[end..]);
+    let body = if matches!(parsed_expression, syn::Expr::Block(_)) {
+        expression.to_owned()
+    } else {
+        format!("{{ {expression} }}")
+    };
+    let result = format!("{}{body}{}", &source[..start], &source[end..]);
     syn::parse_file(&result)?;
     Ok(result)
 }

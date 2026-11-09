@@ -1,8 +1,8 @@
 use crate::theme::IconSize;
 use crate::theme::Theme;
 use gpui::{
-    App, BoxShadow, ClickEvent, ElementContextScope, ElementId, IntoElement, ParentElement,
-    Refineable, RenderOnce, SharedString, StyleRefinement, Styled, Window, px,
+    App, ClickEvent, ElementContextScope, ElementId, IntoElement, ParentElement, Refineable,
+    RenderOnce, SharedString, StyleRefinement, Styled, Window, px,
 };
 use kinu_ui::{Button as ButtonPrimitive, ButtonType, ColorScheme};
 
@@ -28,188 +28,13 @@ pub enum ButtonSize {
     IconSm,
     IconLg,
 }
-impl ButtonSize {
-    fn index(self) -> usize {
-        match self {
-            Self::Default => 0,
-            Self::Xs => 1,
-            Self::Sm => 2,
-            Self::Lg => 3,
-            Self::Icon => 4,
-            Self::IconXs => 5,
-            Self::IconSm => 6,
-            Self::IconLg => 7,
-        }
-    }
-}
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum OutlineStyle {
-    Classic,
-    Input,
-    Compact,
-    Transparent,
-    Light,
-}
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ButtonMetrics {
-    pub height: f32,
-    pub gap: f32,
-    pub padding: f32,
-    pub icon_padding: f32,
-    pub font_size: f32,
-    pub line_height: Option<f32>,
-    pub icon_size: f32,
-    pub radius_factor: f32,
-    pub radius_cap: f32,
-    pub group_radius_factor: f32,
-}
-/// Values embedded by `cargo kinu add button`; edit them to customize this component.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ButtonStyle {
-    pub uppercase: bool,
-    pub tracking: f32,
-    pub weight: f32,
-    pub ring_width: f32,
-    pub ring_alpha: f32,
-    pub shadow: bool,
-    pub always_underline: bool,
-    pub outline: OutlineStyle,
-    pub metrics: [ButtonMetrics; 8],
-}
-impl gpui::Global for ButtonStyle {}
-impl ButtonStyle {
-    /// Reads an application override, otherwise the values embedded by the CLI.
-    pub fn current(cx: &App) -> Self {
-        cx.try_global::<Self>()
-            .copied()
-            .unwrap_or_else(default_style)
-    }
-    /// Replaces the application's component style and refreshes cached views.
-    pub fn apply(self, cx: &mut App) {
-        cx.set_global(self);
-        cx.refresh_windows();
-    }
-    pub fn metrics(self, size: ButtonSize) -> ButtonMetrics {
-        self.metrics[size.index()]
-    }
-}
-fn default_style() -> ButtonStyle {
-    ButtonStyle {
-        uppercase: false,
-        tracking: 0.0,
-        weight: 500.0,
-        ring_width: 3.0,
-        ring_alpha: 0.5,
-        shadow: false,
-        always_underline: false,
-        outline: OutlineStyle::Classic,
-        metrics: [
-            ButtonMetrics {
-                height: 32.0,
-                gap: 6.0,
-                padding: 10.0,
-                icon_padding: 8.0,
-                font_size: 14.0,
-                line_height: Some(1.4285714285714286),
-                icon_size: 16.0,
-                radius_factor: 1.0,
-                radius_cap: 1000000.0,
-                group_radius_factor: 1.0,
-            },
-            ButtonMetrics {
-                height: 24.0,
-                gap: 4.0,
-                padding: 8.0,
-                icon_padding: 6.0,
-                font_size: 12.0,
-                line_height: Some(1.3333333333333333),
-                icon_size: 12.0,
-                radius_factor: 0.8,
-                radius_cap: 10.0,
-                group_radius_factor: 1.0,
-            },
-            ButtonMetrics {
-                height: 28.0,
-                gap: 4.0,
-                padding: 10.0,
-                icon_padding: 6.0,
-                font_size: 12.8,
-                line_height: None,
-                icon_size: 14.0,
-                radius_factor: 0.8,
-                radius_cap: 12.0,
-                group_radius_factor: 1.0,
-            },
-            ButtonMetrics {
-                height: 36.0,
-                gap: 6.0,
-                padding: 10.0,
-                icon_padding: 8.0,
-                font_size: 14.0,
-                line_height: Some(1.4285714285714286),
-                icon_size: 16.0,
-                radius_factor: 1.0,
-                radius_cap: 1000000.0,
-                group_radius_factor: 1.0,
-            },
-            ButtonMetrics {
-                height: 32.0,
-                gap: 0.0,
-                padding: 0.0,
-                icon_padding: 0.0,
-                font_size: 14.0,
-                line_height: Some(1.4285714285714286),
-                icon_size: 16.0,
-                radius_factor: 1.0,
-                radius_cap: 1000000.0,
-                group_radius_factor: 1.0,
-            },
-            ButtonMetrics {
-                height: 24.0,
-                gap: 0.0,
-                padding: 0.0,
-                icon_padding: 0.0,
-                font_size: 14.0,
-                line_height: Some(1.4285714285714286),
-                icon_size: 12.0,
-                radius_factor: 0.8,
-                radius_cap: 10.0,
-                group_radius_factor: 1.0,
-            },
-            ButtonMetrics {
-                height: 28.0,
-                gap: 0.0,
-                padding: 0.0,
-                icon_padding: 0.0,
-                font_size: 14.0,
-                line_height: Some(1.4285714285714286),
-                icon_size: 16.0,
-                radius_factor: 0.8,
-                radius_cap: 12.0,
-                group_radius_factor: 1.0,
-            },
-            ButtonMetrics {
-                height: 36.0,
-                gap: 0.0,
-                padding: 0.0,
-                icon_padding: 0.0,
-                font_size: 14.0,
-                line_height: Some(1.4285714285714286),
-                icon_size: 16.0,
-                radius_factor: 1.0,
-                radius_cap: 1000000.0,
-                group_radius_factor: 1.0,
-            },
-        ],
-    }
-}
-
 /// Pure presentation values, reusable by controls that retain their own semantics.
 pub struct ButtonPresentation {
     pub base: StyleRefinement,
     pub hover: StyleRefinement,
     pub focus: StyleRefinement,
     pub active: StyleRefinement,
+    pub icon_size: f32,
 }
 /// Returns presentation without changing the element's role or activation policy.
 pub fn button_variants(
@@ -244,50 +69,156 @@ fn presentation(
         end_icon,
     } = state;
     let theme = Theme::current(window, cx);
-    let style = ButtonStyle::current(cx);
-    let metrics = style.metrics(size);
     let dark = ColorScheme::current(window, cx) == ColorScheme::Dark;
     let clear = gpui::transparent_black();
-    let mut base = StyleRefinement::default()
+    let base = StyleRefinement::default()
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
-        .gap(px(metrics.gap))
-        .h(px(metrics.height))
-        .px(px(metrics.padding))
         .border_1()
         .border_color(clear)
         .bg_clip_padding()
-        .rounded(px(
-            (theme.radius * metrics.radius_factor).min(metrics.radius_cap)
-        ))
+        .rounded(px(theme.radius))
         .text_color(theme.foreground)
         .font_family(theme.font_sans.clone())
-        .font_weight(gpui::FontWeight(style.weight))
-        .text_size(px(metrics.font_size))
-        .letter_spacing(px(metrics.font_size * style.tracking))
+        .font_weight(gpui::FontWeight(500.0))
+        .letter_spacing(px(0.0))
         .whitespace_nowrap();
-    if let Some(line_height) = metrics.line_height {
-        base = base.line_height(gpui::relative(line_height));
-    }
-    if style.uppercase {
-        base = base.uppercase();
-    }
-    if size.index() >= 4 {
-        base = base.w(px(metrics.height));
-    }
-    if start_icon {
-        base = base.pl(px(metrics.icon_padding));
-    }
-    if end_icon {
-        base = base.pr(px(metrics.icon_padding));
-    }
+    let (mut base, icon_size, group_radius) = match size {
+        ButtonSize::Default => {
+            let mut sized = base
+                .h(px(32.0))
+                .gap(px(6.0))
+                .px(px(10.0))
+                .text_size(px(14.0))
+                .line_height(gpui::relative(10.0 / 7.0))
+                .rounded(px(theme.radius));
+            if start_icon {
+                sized = sized.pl(px(8.0));
+            }
+            if end_icon {
+                sized = sized.pr(px(8.0));
+            }
+            (sized, 16.0, theme.radius * 1.0)
+        }
+        ButtonSize::Xs => {
+            let mut sized = base
+                .h(px(24.0))
+                .gap(px(4.0))
+                .px(px(8.0))
+                .text_size(px(12.0))
+                .line_height(gpui::relative(4.0 / 3.0))
+                .rounded(px((theme.radius * 0.8).min(10.0)));
+            if start_icon {
+                sized = sized.pl(px(6.0));
+            }
+            if end_icon {
+                sized = sized.pr(px(6.0));
+            }
+            (sized, 12.0, theme.radius * 1.0)
+        }
+        ButtonSize::Sm => {
+            let mut sized = base
+                .h(px(28.0))
+                .gap(px(4.0))
+                .px(px(10.0))
+                .text_size(px(12.8))
+                .rounded(px((theme.radius * 0.8).min(12.0)));
+            if start_icon {
+                sized = sized.pl(px(6.0));
+            }
+            if end_icon {
+                sized = sized.pr(px(6.0));
+            }
+            (sized, 14.0, theme.radius * 1.0)
+        }
+        ButtonSize::Lg => {
+            let mut sized = base
+                .h(px(36.0))
+                .gap(px(6.0))
+                .px(px(10.0))
+                .text_size(px(14.0))
+                .line_height(gpui::relative(10.0 / 7.0))
+                .rounded(px(theme.radius));
+            if start_icon {
+                sized = sized.pl(px(8.0));
+            }
+            if end_icon {
+                sized = sized.pr(px(8.0));
+            }
+            (sized, 16.0, theme.radius * 1.0)
+        }
+        ButtonSize::Icon => {
+            let mut sized = base
+                .size(px(32.0))
+                .gap(px(0.0))
+                .px(px(0.0))
+                .text_size(px(14.0))
+                .line_height(gpui::relative(10.0 / 7.0))
+                .rounded(px(theme.radius));
+            if start_icon {
+                sized = sized.pl(px(0.0));
+            }
+            if end_icon {
+                sized = sized.pr(px(0.0));
+            }
+            (sized, 16.0, theme.radius * 1.0)
+        }
+        ButtonSize::IconXs => {
+            let mut sized = base
+                .size(px(24.0))
+                .gap(px(0.0))
+                .px(px(0.0))
+                .text_size(px(14.0))
+                .line_height(gpui::relative(10.0 / 7.0))
+                .rounded(px((theme.radius * 0.8).min(10.0)));
+            if start_icon {
+                sized = sized.pl(px(0.0));
+            }
+            if end_icon {
+                sized = sized.pr(px(0.0));
+            }
+            (sized, 12.0, theme.radius * 1.0)
+        }
+        ButtonSize::IconSm => {
+            let mut sized = base
+                .size(px(28.0))
+                .gap(px(0.0))
+                .px(px(0.0))
+                .text_size(px(14.0))
+                .line_height(gpui::relative(10.0 / 7.0))
+                .rounded(px((theme.radius * 0.8).min(12.0)));
+            if start_icon {
+                sized = sized.pl(px(0.0));
+            }
+            if end_icon {
+                sized = sized.pr(px(0.0));
+            }
+            (sized, 16.0, theme.radius * 1.0)
+        }
+        ButtonSize::IconLg => {
+            let mut sized = base
+                .size(px(36.0))
+                .gap(px(0.0))
+                .px(px(0.0))
+                .text_size(px(14.0))
+                .line_height(gpui::relative(10.0 / 7.0))
+                .rounded(px(theme.radius));
+            if start_icon {
+                sized = sized.pl(px(0.0));
+            }
+            if end_icon {
+                sized = sized.pr(px(0.0));
+            }
+            (sized, 16.0, theme.radius * 1.0)
+        }
+    };
     let mut hover = StyleRefinement::default();
     let mut focus = StyleRefinement::default()
         .border_color(theme.ring)
-        .outline_width(px(style.ring_width))
-        .outline_color(theme.ring.opacity(style.ring_alpha));
+        .outline_width(px(3.0))
+        .outline_color(theme.ring.opacity(0.5));
     let active = if popup {
         StyleRefinement::default()
     } else {
@@ -305,35 +236,21 @@ fn presentation(
             hover = hover.bg(theme.secondary_hover());
         }
         ButtonVariant::Outline => {
-            base = base.border_color(theme.border);
-            let surface = match (style.outline, dark) {
-                (OutlineStyle::Classic, false) | (OutlineStyle::Light, false) => {
-                    theme.background.into()
-                }
-                (OutlineStyle::Classic, true)
-                | (OutlineStyle::Input, _)
-                | (OutlineStyle::Compact, true) => theme.input.opacity(0.3),
-                _ => clear,
-            };
-            base = base.bg(surface);
-            if style.outline == OutlineStyle::Classic && dark {
+            base = base.border_color(theme.border).bg(if dark {
+                theme.input.opacity(0.3)
+            } else {
+                theme.background.into()
+            });
+            if dark {
                 base = base.border_color(theme.input);
             }
-            let surface = match (style.outline, dark) {
-                (OutlineStyle::Classic, true)
-                | (OutlineStyle::Input, _)
-                | (OutlineStyle::Compact, _) => theme.input.opacity(0.5),
-                (OutlineStyle::Light, true) | (OutlineStyle::Transparent, true) => {
-                    theme.input.opacity(0.3)
-                }
-                _ => theme.muted.into(),
-            };
-            hover = hover.bg(surface).text_color(theme.foreground);
-            if style.shadow {
-                base = base.shadow(vec![
-                    BoxShadow::new(px(0.), px(1.), gpui::black().opacity(0.05)).blur_radius(px(2.)),
-                ]);
-            }
+            hover = hover
+                .bg(if dark {
+                    theme.input.opacity(0.5)
+                } else {
+                    theme.muted.into()
+                })
+                .text_color(theme.foreground);
             if expanded {
                 base = base.bg(theme.muted).text_color(theme.foreground);
             }
@@ -362,13 +279,10 @@ fn presentation(
         ButtonVariant::Link => {
             base = base.text_color(theme.primary);
             hover = hover.underline();
-            if style.always_underline {
-                base = base.underline();
-            }
         }
     }
     if let Some(group) = window.element_context::<ButtonGroupPosition>() {
-        let radius = px(theme.radius * metrics.group_radius_factor);
+        let radius = px(group_radius);
         if group.vertical {
             base = base
                 .rounded_tl(if group.first { radius } else { px(0.) })
@@ -393,7 +307,7 @@ fn presentation(
         let ring = theme.destructive.opacity(if dark { 0.4 } else { 0.2 });
         base = base
             .border_color(theme.destructive.opacity(if dark { 0.5 } else { 1. }))
-            .outline_width(px(style.ring_width))
+            .outline_width(px(3.0))
             .outline_color(ring);
         focus = focus.outline_color(ring);
     }
@@ -402,9 +316,9 @@ fn presentation(
         hover,
         focus,
         active,
+        icon_size,
     }
 }
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IconSpacing {
     InlineStart,
@@ -531,7 +445,7 @@ impl RenderOnce for Button {
             window,
             cx,
         );
-        let icon_size = ButtonStyle::current(cx).metrics(self.size).icon_size;
+        let icon_size = presentation.icon_size;
         let mut primitive = self.primitive;
         if let Some(icon) = self.start_icon {
             primitive = primitive.child(icon);

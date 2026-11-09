@@ -110,7 +110,7 @@ target = "ui"
 destination = "button.rs"
 imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::theme::IconSize;", target = "theme" }]
 kind = "rust"
-bindings = [{ kind = "rust_function", function = "default_style", source = "generated/styles/{style}/button.rs" }]
+bindings = [{ kind = "rust_function", function = "presentation", source = "generated/styles/{style}/button.rs" }]
 
 [[items]]
 name = "icon"

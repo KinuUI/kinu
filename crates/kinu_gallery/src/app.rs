@@ -4352,7 +4352,7 @@ impl Gallery {
         kinu_ui::ColorScheme::set_override(mode.color_scheme(), cx);
     }
     fn apply_component_presentation(&self, cx: &mut gpui::App) {
-        crate::component_catalog::style(self.component_style).apply(cx);
+        crate::component_catalog::select_style(self.component_style, cx);
         crate::component_catalog::input_style(self.component_style).apply(cx);
         crate::component_catalog::palette(self.component_color)
             .with_font_sans(crate::component_catalog::font(self.component_style))
@@ -5520,7 +5520,7 @@ mod gallery_tests {
         let source = kinu_cli::component_sources(docs.manual.unwrap(), &environment)
             .unwrap()
             .remove(0);
-        assert!(source.contains("fn default_style()"));
+        assert!(source.contains("fn presentation("));
         assert!(source.contains("font_family(theme.font_sans.clone())"));
         assert!(!source.contains("include!("));
         for preview in docs.previews {

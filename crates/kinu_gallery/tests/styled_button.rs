@@ -444,7 +444,6 @@ fn native_padding_clip_preserves_border_transparency_and_gradient_position() -> 
     Ok(())
 }
 
-
 fn semantic_colors(theme: &Theme) -> [(&'static str, kinu_gallery::theme::ThemeColor); 31] {
     [
         ("background", theme.background),
@@ -527,8 +526,6 @@ fn native_link_activates_with_enter_but_not_space(cx: &mut TestAppContext) {
     draw(cx);
     assert_eq!(clicks.get(), 1);
 }
-
-
 
 struct PressedExample {
     popup: bool,
@@ -785,7 +782,7 @@ fn spinner_retains_its_explicit_sixteen_pixel_size_inside_buttons(cx: &mut TestA
         (6, ButtonSize::Default),
     ] {
         view.update(cx, |v, cx| {
-            kinu_gallery::component_catalog::style(style).apply(cx);
+            kinu_gallery::component_catalog::select_style(style, cx);
             v.size = size;
             cx.notify();
         });
@@ -806,10 +803,8 @@ fn toml_palettes_preserve_all_pre_migration_oklch_components() {
     struct Reference {
         rows: Vec<Row>,
     }
-    let reference: Reference = serde_json::from_str(include_str!(
-        "fixtures/theme-before-toml.json"
-    ))
-    .unwrap();
+    let reference: Reference =
+        serde_json::from_str(include_str!("fixtures/theme-before-toml.json")).unwrap();
     assert_eq!(reference.rows.len(), 14);
     for row in reference.rows {
         let index = kinu_gallery::component_catalog::COLOR_NAMES
@@ -965,16 +960,10 @@ fn replacing_global_palette_refreshes_cached_button_without_view_notification(
 }
 
 #[gpui::test]
-fn global_button_style_refreshes_cached_geometry_and_keeps_embedded_defaults(
+fn gallery_style_selection_refreshes_cached_geometry_without_a_distributed_global(
     cx: &mut TestAppContext,
 ) {
     install_theme(cx);
-    cx.update(|cx| {
-        assert_eq!(
-            kinu_gallery::button::ButtonStyle::current(cx),
-            kinu_gallery::component_catalog::style(0)
-        )
-    });
     let (_, cx) = cx.add_window_view(|_, cx| CachedThemeButton {
         child: cx.new(|_| Example {
             variant: ButtonVariant::Default,
@@ -984,18 +973,111 @@ fn global_button_style_refreshes_cached_geometry_and_keeps_embedded_defaults(
     });
     draw(cx);
     let initial = border(cx).bounds.size.height.0;
-    let style = kinu_gallery::component_catalog::style(1);
-    cx.update(|_, cx| style.apply(cx));
+    cx.update(|_, cx| kinu_gallery::component_catalog::select_style(1, cx));
     cx.run_until_parked();
-    let expected = cx.update(|w, _| style.metrics(ButtonSize::Default).height * w.scale_factor());
+    let expected = cx.update(|w, _| 36.0 * w.scale_factor());
     assert_ne!(initial, expected);
     assert_eq!(border(cx).bounds.size.height.0, expected);
-    cx.update(|_, cx| {
-        assert_eq!(kinu_gallery::button::ButtonStyle::current(cx), style);
-        cx.remove_global::<kinu_gallery::button::ButtonStyle>();
-        assert_eq!(
-            kinu_gallery::button::ButtonStyle::current(cx),
-            kinu_gallery::component_catalog::style(0)
-        );
+    let template = include_str!("../../../registry/button.rs");
+    for removed in [
+        "ButtonStyle",
+        "ButtonMetrics",
+        "fn index(",
+        "SelectedButtonStyle",
+        "metrics[",
+    ] {
+        assert!(!template.contains(removed), "{removed}");
+    }
+}
+
+#[gpui::test]
+fn named_size_branches_preserve_every_preset_dimension_and_icon_size(cx: &mut TestAppContext) {
+    #[derive(serde::Deserialize)]
+    struct Preset {
+        metrics: Vec<Metrics>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Metrics {
+        height: f32,
+        gap: f32,
+        padding: f32,
+        font_size: f32,
+        line_height: Option<f32>,
+        icon_size: f32,
+        radius_factor: f32,
+        radius_cap: f32,
+    }
+    let reference: std::collections::BTreeMap<String, Preset> =
+        serde_json::from_str(include_str!("fixtures/button-style-baseline.json")).unwrap();
+    install_theme(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Example {
+        variant: ButtonVariant::Default,
+        disabled: false,
+        activations: Rc::new(Cell::new(0)),
     });
+    let sizes = [
+        ButtonSize::Default,
+        ButtonSize::Xs,
+        ButtonSize::Sm,
+        ButtonSize::Lg,
+        ButtonSize::Icon,
+        ButtonSize::IconXs,
+        ButtonSize::IconSm,
+        ButtonSize::IconLg,
+    ];
+    for (style, name) in kinu_gallery::component_catalog::STYLE_NAMES
+        .iter()
+        .enumerate()
+    {
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            cx.update(|window, cx| {
+                kinu_gallery::component_catalog::select_style(style, cx);
+                ColorScheme::set_override(Some(scheme), cx);
+                let theme = Theme::current(window, cx);
+                for (index, size) in sizes.iter().enumerate() {
+                    let m = &reference[*name].metrics[index];
+                    let actual = kinu_gallery::button::button_variants(
+                        ButtonVariant::Default,
+                        *size,
+                        window,
+                        cx,
+                    );
+                    let mut expected = gpui::StyleRefinement::default()
+                        .h(px(m.height))
+                        .gap(px(m.gap))
+                        .px(px(m.padding))
+                        .text_size(px(m.font_size))
+                        .rounded(px((theme.radius * m.radius_factor).min(m.radius_cap)));
+                    if let Some(line) = m.line_height {
+                        expected = expected.line_height(gpui::relative(line));
+                    }
+                    if matches!(
+                        size,
+                        ButtonSize::Icon
+                            | ButtonSize::IconXs
+                            | ButtonSize::IconSm
+                            | ButtonSize::IconLg
+                    ) {
+                        expected = expected.w(px(m.height));
+                    }
+                    assert_eq!(actual.base.size, expected.size, "{name}/{size:?}");
+                    assert_eq!(actual.base.gap, expected.gap, "{name}/{size:?}");
+                    assert_eq!(
+                        actual.base.corner_radii, expected.corner_radii,
+                        "{name}/{size:?}"
+                    );
+                    assert_eq!(actual.base.padding, expected.padding, "{name}/{size:?}");
+                    assert_eq!(
+                        actual.base.text.font_size, expected.text.font_size,
+                        "{name}/{size:?}"
+                    );
+                    assert_eq!(
+                        actual.base.text.line_height, expected.text.line_height,
+                        "{name}/{size:?}"
+                    );
+                    assert_eq!(actual.icon_size, m.icon_size, "{name}/{size:?}");
+                }
+            });
+        }
+    }
 }

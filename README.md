@@ -35,6 +35,8 @@ Enable `x11` and/or `wayland` on `gpui_platform` when selecting Linux backends.
 
 Styled components and theme files are copied into the application as editable source. Their behavior is provided by `kinu_ui`.
 
+Edit the named variant and size branches in the installed `button.rs` to customize its presentation. Colors come from the application-owned `theme.toml`; per-button GPUI style methods override the component defaults. Each installation contains only the selected style.
+
 ## Build from source
 
 Use Rust 1.98.1. On macOS, install Xcode and the Metal toolchain.
