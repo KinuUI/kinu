@@ -1,4 +1,4 @@
-version = "0.1.1"
+version = "0.2.0"
 snapshot_version = "0.3.10"
 snapshot_source_revision = "c4273271092b0287f7d181f616bd5171e0a2f70c"
 repository = "https://github.com/KinuUI/kinu"
@@ -8,6 +8,7 @@ windows_capture_version = "=1.4.2"
 
 [packages]
 gpui = "kinu-gpui"
+gpui_macros = "kinu-gpui-macros"
 gpui_apple = "kinu-gpui-apple"
 gpui_wgpu = "kinu-gpui-wgpu"
 gpui_macos = "kinu-gpui-macos"
@@ -16,9 +17,7 @@ gpui_windows = "kinu-gpui-windows"
 gpui_platform = "kinu-gpui-platform"
 kinu_ui = "kinu_ui"
 
-[existing_dependencies.gpui_macros]
-package = "kinu-gpui-macros"
-version = "=0.1.0"
+[existing_dependencies]
 
 [snapshot_dependencies]
 bench_metrics = "gpui-pre-bench-metrics"
