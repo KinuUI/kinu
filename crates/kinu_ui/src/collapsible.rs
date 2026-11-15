@@ -27,10 +27,23 @@ pub struct PanelState {
 }
 
 /// Instant is the default; applications explicitly choose a transition duration.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PanelTransition {
     Instant,
     Timed(Duration),
+    CubicBezier(Duration, [f32; 4]),
+    /// Physical height motion; interruptions preserve the spring velocity.
+    Spring(gpui::SpringConfig),
+}
+impl PanelTransition {
+    fn timing(self) -> (Duration, Option<[f32; 4]>) {
+        match self {
+            Self::Instant => (Duration::ZERO, None),
+            Self::Timed(duration) => (duration, None),
+            Self::CubicBezier(duration, curve) => (duration, Some(curve)),
+            Self::Spring(_) => unreachable!("spring timing depends on current height and velocity"),
+        }
+    }
 }
 
 struct HeightTween {
@@ -38,8 +51,10 @@ struct HeightTween {
     to: Pixels,
     started: Instant,
     duration: Duration,
+    curve: Option<[f32; 4]>,
+    spring: Option<(gpui::SpringConfig, f32)>,
 }
-struct PanelMotion {
+pub(crate) struct PanelMotion {
     target_open: bool,
     phase: PanelPhase,
     size: Option<Size<Pixels>>,
@@ -48,7 +63,7 @@ struct PanelMotion {
     reported: Option<PanelState>,
 }
 impl PanelMotion {
-    fn new(open: bool) -> Self {
+    pub(crate) fn new(open: bool) -> Self {
         Self {
             target_open: open,
             phase: if open {
@@ -62,16 +77,36 @@ impl PanelMotion {
             reported: None,
         }
     }
-    fn sample(&self, now: Instant) -> PanelState {
+    pub(crate) fn sample(&self, now: Instant) -> PanelState {
         let mut phase = self.phase;
         let mut height = self.height;
         if let Some(tween) = &self.tween {
             let progress = (now.saturating_duration_since(tween.started).as_secs_f32()
                 / tween.duration.as_secs_f32())
             .clamp(0., 1.);
-            // Smoothstep is continuous when an in-progress transition is retargeted.
-            let eased = progress * progress * (3. - 2. * progress);
-            height = tween.from + (tween.to - tween.from) * eased;
+            let eased = match tween.curve {
+                Some([x1, y1, x2, y2]) => gpui::cubic_bezier(x1, y1, x2, y2)(progress),
+                None => progress * progress * (3. - 2. * progress),
+            };
+            height = if let Some((config, velocity)) = tween.spring {
+                if progress >= 1. {
+                    tween.to
+                } else {
+                    px(config
+                        .step(
+                            gpui::SpringState {
+                                position: f32::from(tween.from),
+                                velocity,
+                            },
+                            f32::from(tween.to),
+                            now.saturating_duration_since(tween.started).as_secs_f32(),
+                        )
+                        .position
+                        .max(0.))
+                }
+            } else {
+                tween.from + (tween.to - tween.from) * eased
+            };
             if progress >= 1. {
                 phase = if self.target_open {
                     PanelPhase::Open
@@ -95,41 +130,84 @@ impl PanelMotion {
         }
     }
     fn start(&mut self, to: Pixels, transition: PanelTransition, now: Instant) {
+        let velocity = self
+            .tween
+            .as_ref()
+            .and_then(|tween| {
+                tween.spring.map(|(config, velocity)| {
+                    config
+                        .step(
+                            gpui::SpringState {
+                                position: f32::from(tween.from),
+                                velocity,
+                            },
+                            f32::from(tween.to),
+                            now.saturating_duration_since(tween.started).as_secs_f32(),
+                        )
+                        .velocity
+                })
+            })
+            .unwrap_or(0.);
         self.settle(now);
-        match transition {
-            PanelTransition::Timed(duration) if !duration.is_zero() && self.height != to => {
-                self.tween = Some(HeightTween {
-                    from: self.height,
-                    to,
-                    started: now,
-                    duration,
-                });
-                self.phase = if self.target_open {
-                    PanelPhase::Opening
-                } else {
-                    PanelPhase::Closing
-                };
+        let (duration, curve, spring) = match transition {
+            PanelTransition::Spring(config) => {
+                let duration = config.settle_time(
+                    gpui::SpringState {
+                        position: f32::from(self.height),
+                        velocity,
+                    },
+                    f32::from(to),
+                    0.01,
+                );
+                assert!(
+                    duration != Duration::MAX,
+                    "panel spring must have finite settling time"
+                );
+                (duration, None, Some((config, velocity)))
             }
             _ => {
-                self.height = to;
-                self.tween = None;
-                self.phase = if self.target_open {
-                    PanelPhase::Open
-                } else {
-                    PanelPhase::Closed
-                };
+                let (duration, curve) = transition.timing();
+                (duration, curve, None)
             }
+        };
+        if !duration.is_zero() && self.height != to {
+            self.tween = Some(HeightTween {
+                from: self.height,
+                to,
+                started: now,
+                duration,
+                curve,
+                spring,
+            });
+            self.phase = if self.target_open {
+                PanelPhase::Opening
+            } else {
+                PanelPhase::Closing
+            };
+        } else {
+            self.height = to;
+            self.tween = None;
+            self.phase = if self.target_open {
+                PanelPhase::Open
+            } else {
+                PanelPhase::Closed
+            };
         }
     }
-    fn target(&mut self, open: bool, transition: PanelTransition, now: Instant) {
+
+    pub(crate) fn target(&mut self, open: bool, transition: PanelTransition, now: Instant) {
         self.settle(now);
         if self.target_open == open {
+            if transition == PanelTransition::Instant && self.tween.is_some() {
+                self.start(if open { self.size.map(|size| size.height).unwrap_or(px(0.)) } else { px(0.) }, transition, now);
+            }
             return;
         }
         self.target_open = open;
         if open
             && self.size.is_none()
-            && matches!(transition, PanelTransition::Timed(duration) if !duration.is_zero())
+            && (matches!(transition, PanelTransition::Spring(_))
+                || !transition.timing().0.is_zero())
         {
             self.phase = PanelPhase::Opening;
         } else {
@@ -144,7 +222,7 @@ impl PanelMotion {
             );
         }
     }
-    fn measure(&mut self, size: Size<Pixels>, transition: PanelTransition, now: Instant) {
+    pub(crate) fn measure(&mut self, size: Size<Pixels>, transition: PanelTransition, now: Instant) {
         self.settle(now);
         let changed = self.size != Some(size);
         self.size = Some(size);
@@ -155,6 +233,44 @@ impl PanelMotion {
                 self.height = size.height;
             }
         }
+    }
+}
+
+/// Shared disclosure opacity, independent of the natural content height.
+pub(crate) struct BranchOpacity {
+    open: bool,
+    opacity: f32,
+    motion: Option<crate::popup::PopupFadeState>,
+}
+impl BranchOpacity {
+    pub(crate) fn new(open: bool) -> Self {
+        Self { open, opacity: if open { 1. } else { 0. }, motion: None }
+    }
+    pub(crate) fn sample(&self, now: Instant, reduced: bool) -> f32 {
+        self.motion.as_ref().map(|motion| motion.value(now, reduced)).unwrap_or(self.opacity)
+    }
+    pub(crate) fn update(&mut self, open: bool, fade: Option<&crate::PopupFade>, reduced: bool, now: Instant) {
+        let value = self.sample(now, reduced);
+        let target = if open { 1. } else { fade.map(|fade| fade.initial_opacity).unwrap_or(0.) };
+        if let Some(fade) = fade.filter(|_| !reduced) {
+            if self.open != open {
+                self.motion = Some(crate::popup::PopupFadeState::new(value, target,
+                    if open { fade.enter.clone() } else { fade.exit.clone() }, now));
+                self.opacity = value;
+            } else if self.motion.as_ref().is_some_and(|motion| motion.finished(now)) {
+                self.motion = None;
+                self.opacity = target;
+            } else if self.motion.is_none() {
+                self.opacity = target;
+            }
+        } else {
+            self.opacity = target;
+            self.motion = None;
+        }
+        self.open = open;
+    }
+    pub(crate) fn animating(&self, now: Instant) -> bool {
+        self.motion.as_ref().is_some_and(|motion| !motion.finished(now))
     }
 }
 
@@ -235,6 +351,7 @@ pub struct CollapsiblePanel {
     retention: PanelRetention,
     transition: PanelTransition,
     state_listener: Option<StateListener>,
+    overflow_visible_when_open: bool,
 }
 
 impl CollapsiblePanel {
@@ -244,10 +361,17 @@ impl CollapsiblePanel {
             retention,
             transition: PanelTransition::Instant,
             state_listener: None,
+            overflow_visible_when_open: false,
         }
     }
     pub fn transition(mut self, transition: PanelTransition) -> Self {
         self.transition = transition;
+        self
+    }
+    /// Allows open, settled content to draw outside the measured panel bounds.
+    /// Opening, closing and inactive panels remain clipped.
+    pub fn overflow_visible_when_open(mut self, allow: bool) -> Self {
+        self.overflow_visible_when_open = allow;
         self
     }
     /// Reports measured dimensions, visible height and phase when they change.
@@ -315,6 +439,21 @@ impl Collapsible {
         self.disclosure = self.disclosure.on_open_change(change);
         self
     }
+    /// Places the semantic trigger inside an application-owned layout.
+    pub fn trigger_layout(
+        mut self,
+        layout: impl FnOnce(AnyElement) -> AnyElement + 'static,
+    ) -> Self {
+        self.disclosure.trigger_layout = Some(Box::new(layout));
+        self
+    }
+    /// Adds always-visible content between the trigger layout and the panel.
+    pub fn persistent_content(mut self, content: impl IntoElement) -> Self {
+        self.disclosure
+            .persistent_content
+            .push(content.into_any_element());
+        self
+    }
     /// Wraps the trigger in a semantic heading without imposing presentation.
     pub fn heading_level(mut self, level: usize) -> Self {
         self.disclosure = self.disclosure.heading_level(level);
@@ -344,6 +483,8 @@ pub(super) struct Disclosure {
     panel: CollapsiblePanel,
     change: Option<OpenHandler>,
     heading_level: Option<usize>,
+    trigger_layout: Option<Box<dyn FnOnce(AnyElement) -> AnyElement>>,
+    persistent_content: Vec<AnyElement>,
 }
 impl Disclosure {
     pub fn new(
@@ -361,6 +502,8 @@ impl Disclosure {
             panel,
             change: None,
             heading_level: None,
+            trigger_layout: None,
+            persistent_content: Vec::new(),
         }
     }
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -372,6 +515,14 @@ impl Disclosure {
         change: impl Fn(&bool, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.change = Some(Box::new(change));
+        self
+    }
+    /// Places the semantic trigger beside explicit caller-owned secondary content.
+    pub(super) fn trigger_layout(
+        mut self,
+        layout: impl FnOnce(AnyElement) -> AnyElement + 'static,
+    ) -> Self {
+        self.trigger_layout = Some(Box::new(layout));
         self
     }
     /// Wraps the trigger in a semantic heading without imposing presentation.
@@ -455,6 +606,10 @@ impl Disclosure {
                 .into_any_element(),
             None => trigger.into_any_element(),
         };
+        let trigger = match self.trigger_layout {
+            Some(layout) => layout(trigger),
+            None => trigger,
+        };
         let mounted = open || snapshot.phase == PanelPhase::Closing;
         let closed_motion = motion.clone();
         let closed_listener = self.panel.state_listener.clone();
@@ -476,11 +631,13 @@ impl Disclosure {
                 }
             })
             .id(self.id)
-            .child(trigger);
+            .child(trigger)
+            .children(self.persistent_content);
         if !mounted && self.panel.retention == PanelRetention::Unmount {
             return root;
         }
         let transition = self.panel.transition;
+        let visible_overflow = self.panel.overflow_visible_when_open && snapshot.phase == PanelPhase::Open;
         let listener = self.panel.state_listener;
         let measurement_motion = motion.clone();
         let content = self
@@ -491,9 +648,8 @@ impl Disclosure {
             .aria_labelled_by(trigger_id)
             .track_focus(&focus.panel.tab_stop(false))
             .flex_shrink_0();
-        let frame = div()
-            .overflow_hidden()
-            .child(content)
+        let frame = if visible_overflow { div() } else { div().overflow_hidden() };
+        let frame = frame.child(content)
             .on_children_prepainted(move |bounds, window, cx| {
                 if let Some(bounds) = bounds.first() {
                     let now = Instant::now();
@@ -557,6 +713,54 @@ mod tests {
         }
     }
     #[test]
+    fn spring_height_retargets_with_continuous_position_and_velocity() {
+        let start = Instant::now();
+        let config = gpui::SpringConfig::new(10000., 200., 1.);
+        let transition = PanelTransition::Spring(config);
+        let mut motion = PanelMotion::new(false);
+        motion.target(true, transition, start);
+        motion.measure(gpui::size(px(200.), px(100.)), transition, start);
+        let turn = start + Duration::from_millis(10);
+        let expected = config.step(
+            gpui::SpringState {
+                position: 0.,
+                velocity: 0.,
+            },
+            100.,
+            0.01,
+        );
+        assert!((f32::from(motion.sample(turn).visible_height) - expected.position).abs() < 0.001);
+        motion.target(false, transition, turn);
+        assert!((f32::from(motion.sample(turn).visible_height) - expected.position).abs() < 0.001);
+        let after = config.step(expected, 0., 0.005);
+        assert!(
+            (f32::from(
+                motion
+                    .sample(turn + Duration::from_millis(5))
+                    .visible_height
+            ) - after.position)
+                .abs()
+                < 0.001
+        );
+        let end = turn + Duration::from_secs(1);
+        assert_eq!(motion.sample(end).visible_height, px(0.));
+        assert_eq!(motion.sample(end).phase, PanelPhase::Closed);
+        motion.target(true, transition, end);
+        motion.target(true, PanelTransition::Instant, end + Duration::from_millis(2));
+        assert_eq!(motion.sample(end + Duration::from_millis(2)).visible_height, px(100.));
+        assert_eq!(motion.sample(end + Duration::from_millis(2)).phase, PanelPhase::Open);
+        motion.target(
+            false,
+            PanelTransition::Instant,
+            end + Duration::from_millis(5),
+        );
+        assert_eq!(
+            motion.sample(end + Duration::from_millis(5)).visible_height,
+            px(0.)
+        );
+    }
+
+    #[test]
     fn motion_interruption_resize_and_completion() {
         let start = Instant::now();
         let transition = PanelTransition::Timed(Duration::from_millis(200));
@@ -589,6 +793,88 @@ mod tests {
                 .visible_height,
             px(0.)
         );
+    }
+
+    #[test]
+    fn cubic_bezier_motion_retargets_continuously_and_reaches_endpoints() {
+        let start = Instant::now();
+        let duration = Duration::from_millis(200);
+        let curve = [0., 0., 0.58, 1.];
+        let transition = PanelTransition::CubicBezier(duration, curve);
+        let mut motion = PanelMotion::new(false);
+        motion.target(true, transition, start);
+        motion.measure(gpui::size(px(200.), px(100.)), transition, start);
+        let halfway = start + duration / 2;
+        let height = motion.sample(halfway).visible_height;
+        let expected = gpui::cubic_bezier(0., 0., 0.58, 1.)(0.5) * 100.;
+        assert!((f32::from(height) - expected).abs() < 0.001);
+        motion.target(false, transition, halfway);
+        assert_eq!(motion.sample(halfway).visible_height, height);
+        assert_eq!(motion.sample(halfway).phase, PanelPhase::Closing);
+        let end = halfway + duration;
+        assert_eq!(motion.sample(end).visible_height, px(0.));
+        assert_eq!(motion.sample(end).phase, PanelPhase::Closed);
+        motion.target(true, transition, end);
+        assert_eq!(motion.sample(end + duration).visible_height, px(100.));
+        assert_eq!(motion.sample(end + duration).phase, PanelPhase::Open);
+        motion.target(
+            false,
+            PanelTransition::CubicBezier(Duration::ZERO, curve),
+            end + duration,
+        );
+        assert_eq!(motion.sample(end + duration).visible_height, px(0.));
+    }
+
+    struct SlottedDisclosure {
+        open: bool,
+    }
+    impl Render for SlottedDisclosure {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            Collapsible::new(
+                "slotted",
+                self.open,
+                Button::new("trigger").size(px(40.)).child("Toggle"),
+                CollapsiblePanel::new(PanelRetention::Unmount).child(
+                    div()
+                        .debug_selector(|| "slotted-panel".into())
+                        .size(px(40.)),
+                ),
+            )
+            .flex()
+            .flex_col()
+            .trigger_layout(|trigger| {
+                div()
+                    .flex()
+                    .child(div().size(px(40.)).child("Title"))
+                    .child(trigger)
+                    .into_any_element()
+            })
+            .persistent_content(div().debug_selector(|| "persistent".into()).size(px(40.)))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.open = *open;
+                cx.notify();
+            }))
+        }
+    }
+    #[gpui::test]
+    fn layout_slot_preserves_trigger_activation_and_persistent_content(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| SlottedDisclosure { open: false });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("persistent").is_some());
+        assert!(cx.debug_bounds("slotted-panel").is_none());
+        cx.simulate_click(point(px(50.), px(10.)), Modifiers::default());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(view.read(cx).open);
+        });
+        assert!(cx.debug_bounds("persistent").is_some());
+        let panel = cx.debug_bounds("slotted-panel").unwrap();
+        let persistent = cx.debug_bounds("persistent").unwrap();
+        assert!(panel.origin.y >= persistent.bottom());
+        key(cx, "enter");
+        cx.update(|_, cx| assert!(!view.read(cx).open));
+        assert!(cx.debug_bounds("persistent").is_some());
+        assert!(cx.debug_bounds("slotted-panel").is_none());
     }
 
     struct StateReports {
@@ -924,5 +1210,197 @@ mod tests {
             cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
             cx.update(|_, cx| assert!(!view.read(cx).open));
         }
+    }
+    #[test]
+    fn open_panel_tracks_nested_size_changes_without_another_spring() {
+        let now = Instant::now();
+        let transition = PanelTransition::Spring(gpui::SpringConfig::new(10000., 200., 1.));
+        let mut parent = PanelMotion::new(true);
+        parent.measure(gpui::size(px(240.), px(120.)), transition, now);
+        assert_eq!(parent.sample(now).phase, PanelPhase::Open);
+        parent.measure(gpui::size(px(240.), px(80.)), transition, now + Duration::from_millis(30));
+        let state = parent.sample(now + Duration::from_millis(30));
+        assert_eq!(state.phase, PanelPhase::Open);
+        assert_eq!(state.visible_height, px(80.));
+        assert!(parent.tween.is_none(), "nested remeasurement must not start an ancestor spring");
+    }
+
+    struct PanelOverflowFixture {
+        clicks: Rc<Cell<usize>>,
+        open: bool,
+        allow_overflow: bool,
+        trigger: gpui::FocusHandle,
+        action: gpui::FocusHandle,
+        after: gpui::FocusHandle,
+    }
+    impl Render for PanelOverflowFixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let marker: gpui::Hsla = gpui::rgb(0x07f063).into();
+            let clicks = self.clicks.clone();
+            div()
+                .w(px(96.))
+                .p(px(8.))
+                .child(Collapsible::new(
+                    "overflow-disclosure",
+                    self.open,
+                    Button::new("trigger")
+                        .track_focus(&self.trigger)
+                        .w(px(80.))
+                        .h(px(32.))
+                        .child("Toggle"),
+                    CollapsiblePanel::new(PanelRetention::Unmount)
+                        .transition(PanelTransition::CubicBezier(
+                            Duration::from_secs(60),
+                            [0.42, 0., 0.58, 1.],
+                        ))
+                        .overflow_visible_when_open(self.allow_overflow)
+                        .child(
+                            Button::new("action")
+                                .track_focus(&self.action)
+                                .accessibility_label("Overflow action")
+                                .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                                .w(px(80.))
+                                .h(px(24.))
+                                .shadow(vec![
+                                    gpui::BoxShadow::new(px(0.), px(0.), marker)
+                                        .spread_radius(px(2.)),
+                                ]),
+                        ),
+                ))
+                .child(
+                    Button::new("after")
+                        .track_focus(&self.after)
+                        .accessibility_label("After disclosure")
+                        .w(px(80.))
+                        .h(px(24.)),
+                )
+        }
+    }
+    #[gpui::test]
+    fn open_panel_overflow_is_opt_in_and_preserves_content_shadow(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| PanelOverflowFixture {
+            clicks: Rc::new(Cell::new(0)),
+            open: true,
+            allow_overflow: false,
+            trigger: cx.focus_handle(),
+            action: cx.focus_handle(),
+            after: cx.focus_handle(),
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let clipped = cx.update(|window, _| {
+            let marker: gpui::Hsla = gpui::rgb(0x07f063).into();
+            let shadow = window
+                .painted_shadows()
+                .into_iter()
+                .find(|shadow| shadow.color == marker)
+                .expect("content shadow");
+            shadow
+                .bounds
+                .intersect(&shadow.content_mask.bounds)
+                .size
+                .width
+                .0
+                / window.scale_factor()
+        });
+        view.update(cx, |view, cx| {
+            view.allow_overflow = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let visible = cx.update(|window, _| {
+            let marker: gpui::Hsla = gpui::rgb(0x07f063).into();
+            let shadow = window
+                .painted_shadows()
+                .into_iter()
+                .find(|shadow| shadow.color == marker)
+                .expect("content shadow");
+            shadow
+                .bounds
+                .intersect(&shadow.content_mask.bounds)
+                .size
+                .width
+                .0
+                / window.scale_factor()
+        });
+        assert_eq!(clipped, 80.);
+        assert_eq!(visible, 84.);
+    }
+    #[gpui::test]
+    fn overflowing_open_panel_becomes_inert_and_exits_accessibility_when_closing(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, cx| PanelOverflowFixture {
+            clicks: Rc::new(Cell::new(0)),
+            open: true,
+            allow_overflow: true,
+            trigger: cx.focus_handle(),
+            action: cx.focus_handle(),
+            after: cx.focus_handle(),
+        });
+        cx.update(|window, _| {
+            window
+                .simulate_a11y_activation()
+                .expect("Activate accessibility")
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let action = view.read_with(cx, |view, _| view.action.clone());
+        cx.update(|window, cx| action.focus(window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, _| {
+            assert!(
+                window
+                    .debug_a11y_tree_json()
+                    .expect("AX tree")
+                    .contains("Overflow action")
+            )
+        });
+        view.update(cx, |view, cx| {
+            view.open = false;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let trigger = view.read_with(cx, |view, _| view.trigger.clone());
+        cx.update(|window, _| {
+            assert!(
+                trigger.is_focused(window),
+                "closing restores focus to its own trigger"
+            )
+        });
+        cx.update(|window, _| {
+            assert!(
+                !window
+                    .debug_a11y_tree_json()
+                    .expect("AX tree")
+                    .contains("Overflow action"),
+                "retained closing content must leave AX immediately"
+            )
+        });
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            window.draw(cx).clear(cx);
+        });
+        let after = view.read_with(cx, |view, _| view.after.clone());
+        cx.update(|window, _| {
+            assert!(
+                after.is_focused(window),
+                "Tab must skip retained closing content"
+            )
+        });
+        cx.simulate_click(point(px(20.), px(52.)), Modifiers::default());
+        assert_eq!(
+            view.read_with(cx, |view, _| view.clicks.get()),
+            0,
+            "retained closing content must not receive pointer activation"
+        );
+    }
+    #[test]
+    fn settled_panel_remeasurement_does_not_start_another_height_animation() {
+        let now = Instant::now();
+        let mut panel = PanelMotion::new(true);
+        let transition = PanelTransition::Spring(gpui::SpringConfig::new(120., 22., 1.));
+        panel.measure(gpui::size(px(200.), px(80.)), transition, now);
+        panel.measure(gpui::size(px(200.), px(40.)), transition, now);
+        assert_eq!(panel.sample(now).phase, PanelPhase::Open);
+        assert_eq!(panel.sample(now).visible_height, px(40.));
     }
 }

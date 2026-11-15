@@ -18,12 +18,32 @@ impl<T> ToggleGroupItem<T> {
             toggle: Toggle::new(id, false),
         }
     }
+    /// Reuses a toggle's presentation while the group owns selection and activation.
+    /// The group derives pressed state from this item's value on every render.
+    ///
+    /// # Panics
+    /// Panics when the supplied toggle already has a change handler.
+    pub fn from_toggle(value: T, toggle: Toggle) -> Self {
+        assert!(toggle.change.is_none(), "ToggleGroupItem presentation must not contain an independent change handler");
+        Self { value, toggle }
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.toggle = self.toggle.disabled(disabled);
         self
     }
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.toggle = self.toggle.accessibility_label(label);
+        self
+    }
+    /// Applies a timed transition to this item's computed visual style.
+    pub fn transition(mut self, transition: gpui::StyleTransition) -> Self {
+        self.toggle = self.toggle.transition(transition);
+        self
+    }
+    /// Composites this item's opacity after painting its contents.
+    pub fn composite_opacity(mut self) -> Self {
+        self.toggle = self.toggle.composite_opacity();
         self
     }
     pub fn hover(mut self, style: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
@@ -253,6 +273,12 @@ mod tests {
             changes: 0,
             after_clicks: 0,
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "independent change handler")]
+    fn presentation_cannot_replace_an_independent_handler() {
+        ToggleGroupItem::from_toggle(1, Toggle::new("independent", false).on_change(|_, _, _| {}));
     }
 
     #[gpui::test]

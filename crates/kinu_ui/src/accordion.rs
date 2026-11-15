@@ -97,6 +97,15 @@ impl<T: Clone + Eq + 'static> Accordion<T> {
         self.disabled = disabled;
         self
     }
+    /// Reports item border boxes after layout without discovering descendant controls.
+    pub fn on_children_prepainted(
+        mut self,
+        listener: impl Fn(Vec<gpui::Bounds<gpui::Pixels>>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.element = self.element.on_children_prepainted(listener);
+        self
+    }
+
     pub fn heading_level(mut self, level: usize) -> Self {
         assert!(
             level > 0,

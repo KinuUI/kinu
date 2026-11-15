@@ -3,9 +3,10 @@ use crate::{
     choice_navigation_control, choice_neighbor, collapsible::PanelElement,
 };
 use gpui::{
-    App, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, Orientation, ParentElement,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window,
-    div, prelude::FluentBuilder,
+    AnyElement, App, Bounds, Div, Edges, Element, ElementId, FocusHandle, GlobalElementId,
+    InspectorElementId, InteractiveElement, IntoElement, LayoutId, Orientation, ParentElement,
+    Pixels, RenderOnce, Role, ScrollHandle, ScrollStrategy, SharedString,
+    StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
 };
 use std::{collections::HashMap, rc::Rc};
 
@@ -23,6 +24,7 @@ pub struct TabItem<T> {
     value: T,
     trigger: Pressable,
     panel: Div,
+    linked_panel: Option<SharedString>,
     retention: PanelRetention,
 }
 
@@ -35,8 +37,21 @@ impl<T> TabItem<T> {
             value,
             trigger: trigger.control,
             panel,
+            linked_panel: None,
             retention: PanelRetention::Unmount,
         }
+    }
+
+    /// Links a tab to an existing collection instead of mounting another panel.
+    pub fn linked(
+        id: impl Into<ElementId>,
+        value: T,
+        trigger: Button,
+        panel: impl Into<SharedString>,
+    ) -> Self {
+        let mut item = Self::new(id, value, trigger, div());
+        item.linked_panel = Some(panel.into());
+        item
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -69,6 +84,7 @@ pub struct Tabs<T: Clone + Eq + 'static> {
     activation: TabActivation,
     label: Option<SharedString>,
     change: Option<SelectionHandler<T>>,
+    scroll_padding: Edges<Pixels>,
 }
 
 impl<T: Clone + Eq + 'static> Tabs<T> {
@@ -84,12 +100,20 @@ impl<T: Clone + Eq + 'static> Tabs<T> {
             activation: TabActivation::Manual,
             label: None,
             change: None,
+            scroll_padding: Edges::all(gpui::px(0.)),
         }
     }
 
     /// Supplies list presentation; Tabs inserts the triggers and list semantics.
     pub fn list(mut self, list: Div) -> Self {
         self.list = list;
+        self
+    }
+
+    /// Reserves viewport-edge space when keyboard focus reveals a tab.
+    /// This does not change layout or pointer scrolling.
+    pub fn scroll_padding(mut self, padding: Edges<Pixels>) -> Self {
+        self.scroll_padding = padding;
         self
     }
 
@@ -161,6 +185,10 @@ impl<T: Clone + Eq + 'static> RenderOnce for Tabs<T> {
             window,
             cx,
         );
+        let entries = crate::with_choice_focus(
+            &entries,
+            self.items.iter().map(|item| item.trigger.focus.clone()),
+        );
         let panels = window.use_keyed_state((self.id.clone(), "tab-panels"), cx, |_, _| {
             HashMap::<ElementId, FocusHandle>::new()
         });
@@ -182,6 +210,15 @@ impl<T: Clone + Eq + 'static> RenderOnce for Tabs<T> {
         let focused_entry = entries
             .iter()
             .position(|item| !item.disabled && item.focus.is_focused(window));
+        let reveal = window.use_keyed_state((self.id.clone(), "tab-scroll-reveal"), cx, |_, _| {
+            (ScrollHandle::new(), None::<FocusHandle>)
+        });
+        let (scroll_handle, reveal_focus) = reveal.update(cx, |(handle, previous), _| {
+            let focused = focused_entry.map(|index| entries[index].focus.clone());
+            let changed = *previous != focused;
+            *previous = focused.clone();
+            (handle.clone(), if changed { focused } else { None })
+        });
         let tab_entry = focused_entry
             .or(selected_entry)
             .or_else(|| entries.iter().position(|item| !item.disabled));
@@ -198,10 +235,16 @@ impl<T: Clone + Eq + 'static> RenderOnce for Tabs<T> {
         let mut contents = Vec::new();
         for (index, item) in self.items.into_iter().enumerate() {
             let selected = self.selected.as_ref() == Some(&item.value);
-            let panel_id = format!(
-                "kinu-tabs-{identity:?}-{:?}-panel",
-                ElementId::from(&panel_focus[index])
-            );
+            let panel_id = item
+                .linked_panel
+                .as_ref()
+                .map(|id| id.to_string())
+                .unwrap_or_else(|| {
+                    format!(
+                        "kinu-tabs-{identity:?}-{:?}-panel",
+                        ElementId::from(&panel_focus[index])
+                    )
+                });
             let trigger_id = format!(
                 "kinu-tabs-{identity:?}-{:?}-trigger",
                 ElementId::from(&panel_focus[index])
@@ -257,8 +300,16 @@ impl<T: Clone + Eq + 'static> RenderOnce for Tabs<T> {
                     }
                 },
             );
-            triggers.push(trigger.render(DisabledFocus::RetainCurrent, window, cx));
-            if selected || item.retention == PanelRetention::KeepMounted {
+            triggers.push(TabScrollReveal {
+                element: trigger
+                    .render(DisabledFocus::RetainCurrent, window, cx)
+                    .into_any_element(),
+                handle: scroll_handle.clone(),
+                reveal: reveal_focus.as_ref() == Some(&entries[index].focus),
+            });
+            if item.linked_panel.is_none()
+                && (selected || item.retention == PanelRetention::KeepMounted)
+            {
                 let content = item
                     .panel
                     .id((item.id.clone(), "panel"))
@@ -276,11 +327,74 @@ impl<T: Clone + Eq + 'static> RenderOnce for Tabs<T> {
         let list = self
             .list
             .id("list")
+            .track_scroll(&scroll_handle)
+            .scroll_padding(self.scroll_padding)
             .role(Role::TabList)
             .aria_orientation(self.orientation)
             .when_some(self.label, |list, label| list.aria_label(label))
             .children(triggers);
         self.element.id(self.id).child(list).children(contents)
+    }
+}
+
+/// Queues current-frame descendant geometry before the native viewport prepaints.
+/// It forwards the same layout and element without adding a layout or AX node.
+struct TabScrollReveal {
+    element: AnyElement,
+    handle: ScrollHandle,
+    reveal: bool,
+}
+impl IntoElement for TabScrollReveal {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+impl Element for TabScrollReveal {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let layout = self.element.request_layout(window, cx);
+        if self.reveal {
+            self.handle
+                .scroll_to_layout(layout, ScrollStrategy::Nearest);
+        }
+        (layout, ())
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.element.prepaint(window, cx);
+    }
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.element.paint(window, cx);
     }
 }
 
@@ -600,5 +714,160 @@ mod tests {
         let (_, cx) = cx.add_window_view(|_, _| Layout);
         draw(cx);
         assert_eq!(cx.debug_bounds("flex-panel").unwrap().size.width, px(320.));
+    }
+    struct ScrollRevealHarness {
+        orientation: Orientation,
+        activation: TabActivation,
+        selected: usize,
+        focus: [FocusHandle; 6],
+        bounds: [Rc<std::cell::Cell<Bounds<Pixels>>>; 6],
+        viewport: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    }
+    impl ScrollRevealHarness {
+        fn new(orientation: Orientation, cx: &mut Context<Self>) -> Self {
+            Self {
+                orientation,
+                activation: TabActivation::Manual,
+                selected: 0,
+                focus: std::array::from_fn(|_| cx.focus_handle()),
+                bounds: std::array::from_fn(|_| Rc::new(std::cell::Cell::new(Bounds::default()))),
+                viewport: Rc::new(std::cell::Cell::new(Bounds::default())),
+            }
+        }
+    }
+    impl Render for ScrollRevealHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let viewport = self.viewport.clone();
+            let vertical = self.orientation == Orientation::Vertical;
+            let mut list = div()
+                .flex()
+                .p(px(4.))
+                .w(px(148.))
+                .h(px(if vertical { 100. } else { 40. }))
+                .when(vertical, |list| list.flex_col())
+                .on_prepainted(move |bounds, _, _| viewport.set(bounds));
+            list.style().overflow.x = Some(if vertical {
+                gpui::Overflow::Hidden
+            } else {
+                gpui::Overflow::Scroll
+            });
+            list.style().overflow.y = Some(if vertical {
+                gpui::Overflow::Scroll
+            } else {
+                gpui::Overflow::Hidden
+            });
+            let mut tabs = Tabs::new("scrolling-tabs", Some(self.selected))
+                .orientation(self.orientation)
+                .activation(self.activation)
+                .scroll_padding(Edges::all(px(4.)))
+                .list(list)
+                .on_change(cx.listener(|this, value: &usize, _, cx| {
+                    this.selected = *value;
+                    cx.notify();
+                }));
+            for index in 0..6 {
+                let measured = self.bounds[index].clone();
+                let trigger = Button::new(("scrolling-trigger", index))
+                    .track_focus(&self.focus[index])
+                    .relative()
+                    .flex_none()
+                    .w(px(if vertical { 140. } else { 80. }))
+                    .h(px(32.))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .on_prepainted(move |bounds, _, _| measured.set(bounds)),
+                    )
+                    .child(format!("Section {index}"));
+                tabs = tabs.item(
+                    TabItem::new(("scrolling-item", index), index, trigger, div())
+                        .disabled(index == 2),
+                );
+            }
+            div().p(px(20.)).child(tabs)
+        }
+    }
+
+    #[gpui::test]
+    fn keyboard_focus_reveals_horizontal_tabs_without_selecting_them(cx: &mut TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|_, cx| ScrollRevealHarness::new(Orientation::Horizontal, cx));
+        cx.update(|window, cx| {
+            window.activate_window();
+            let focus = view.read(cx).focus[0].clone();
+            focus.focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_key_press("end");
+        draw(cx);
+        draw(cx);
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            assert!(view.focus[5].is_focused(window));
+            let tab = view.bounds[5].get();
+            let viewport = view.viewport.get();
+            assert!(
+                tab.left() >= viewport.left() + px(4.) && tab.right() <= viewport.right() - px(4.),
+                "tab={tab:?}, viewport={viewport:?}"
+            );
+            assert_eq!(view.selected, 0);
+        });
+        cx.simulate_key_press("home");
+        draw(cx);
+        draw(cx);
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            assert!(view.focus[0].is_focused(window));
+            let tab = view.bounds[0].get();
+            let viewport = view.viewport.get();
+            assert!(
+                tab.left() >= viewport.left() + px(4.) && tab.right() <= viewport.right() - px(4.)
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn vertical_automatic_navigation_reveals_the_focused_and_selected_tab(cx: &mut TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|_, cx| ScrollRevealHarness::new(Orientation::Vertical, cx));
+        view.update(cx, |view, cx| {
+            view.activation = TabActivation::Automatic;
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            let focus = view.read(cx).focus[0].clone();
+            focus.focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_key_press("end");
+        draw(cx);
+        draw(cx);
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            assert!(view.focus[5].is_focused(window));
+            assert_eq!(view.selected, 5);
+            let tab = view.bounds[5].get();
+            let viewport = view.viewport.get();
+            assert!(
+                tab.top() >= viewport.top() + px(4.) && tab.bottom() <= viewport.bottom() - px(4.),
+                "tab={tab:?}, viewport={viewport:?}"
+            );
+        });
+        cx.simulate_key_press("home");
+        draw(cx);
+        draw(cx);
+        cx.update(|_, cx| {
+            let view = view.read(cx);
+            assert_eq!(view.selected, 0);
+            let tab = view.bounds[0].get();
+            let viewport = view.viewport.get();
+            assert!(
+                tab.top() >= viewport.top() + px(4.) && tab.bottom() <= viewport.bottom() - px(4.)
+            );
+        });
     }
 }

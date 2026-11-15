@@ -2,11 +2,199 @@ use crate::{
     CheckState, DisabledFocus, Pressable, checkbox_semantics, choice_entries, toggled_values,
 };
 use gpui::{
-    AnyElement, App, Div, ElementId, EntityId, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement,
-    StyleRefinement, Styled, Window, div,
+    AnyElement, App, Bounds, Div, ElementId, EntityId, FocusHandle, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Point, Refineable, RenderOnce, Role, SharedString,
+    Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
 };
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
+
+gpui::actions!(checkbox_group, [CheckboxRowActivate]);
+
+struct CheckboxRowKeyboardBindings;
+impl gpui::Global for CheckboxRowKeyboardBindings {}
+
+fn extended_activation(mut control: Pressable, window: &Window, cx: &mut App) -> Pressable {
+    if !cx.has_global::<CheckboxRowKeyboardBindings>() {
+        cx.bind_keys([gpui::KeyBinding::new(
+            "enter",
+            CheckboxRowActivate,
+            Some("KinuCheckboxRow"),
+        )]);
+        cx.set_global(CheckboxRowKeyboardBindings);
+    }
+    let focus = control
+        .focus
+        .as_ref()
+        .expect("checkbox row requires prepared focus")
+        .clone();
+    if control.disabled || crate::fieldset::controls_disabled(window) || !focus.is_focused(window) {
+        return control;
+    }
+    let activate = crate::field_activation(control.activation.clone(), control.field.as_ref());
+    control.element = control
+        .element
+        .key_context("KinuCheckboxRow KinuChoiceVertical")
+        .on_action(move |_: &CheckboxRowActivate, window, cx| {
+            if !focus.is_focused(window) {
+                cx.propagate();
+                return;
+            }
+            window.prevent_default();
+            if let Some(activate) = &activate {
+                activate(
+                    &gpui::ClickEvent::Keyboard(gpui::KeyboardClickEvent {
+                        button: gpui::KeyboardButton::Enter,
+                        bounds: Bounds::default(),
+                    }),
+                    window,
+                    cx,
+                );
+            }
+        });
+    control
+}
+
+/// Navigation and activation rules for independent checkbox rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CheckboxKeyboardPolicy {
+    #[default]
+    Native,
+    /// Arrows wrap focus without selecting; Home/End jump and Enter toggles.
+    Extended,
+}
+
+#[derive(Clone)]
+pub struct CheckboxGroupItemPresentation {
+    pub id: ElementId,
+    pub state: CheckState,
+    pub disabled: bool,
+    pub read_only: bool,
+    pub focused: bool,
+    pub focus_visible: bool,
+    pub decorative_active: bool,
+}
+
+pub struct CheckboxGroupItemParts {
+    pub style: StyleRefinement,
+    pub content: AnyElement,
+}
+type ItemRenderer =
+    Rc<dyn Fn(&CheckboxGroupItemPresentation, &mut Window, &mut App) -> CheckboxGroupItemParts>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CheckboxGroupRowPresentation {
+    pub id: ElementId,
+    pub bounds: Option<Bounds<Pixels>>,
+    pub checked: bool,
+    pub enabled: bool,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct CheckboxGroupListPresentation {
+    pub rows: Rc<[CheckboxGroupRowPresentation]>,
+    pub bounds: Bounds<Pixels>,
+    pub pointer_position: Option<Point<Pixels>>,
+    pub focused_id: Option<ElementId>,
+    pub focus_visible: bool,
+    pub decorative_active_id: Option<ElementId>,
+}
+type ListLayer = Rc<dyn Fn(&CheckboxGroupListPresentation, &mut Window, &mut App) -> AnyElement>;
+type Decoration = Rc<dyn Fn(&CheckboxGroupListPresentation) -> Option<ElementId>>;
+
+/// Decorative projection and layers receive facts; selection and focus stay native.
+#[derive(Clone, Default)]
+pub struct CheckboxGroupPresentation {
+    behind: Option<ListLayer>,
+    above: Option<ListLayer>,
+    decoration: Option<Decoration>,
+}
+impl CheckboxGroupPresentation {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn behind(
+        mut self,
+        render: impl Fn(&CheckboxGroupListPresentation, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.behind = Some(Rc::new(render));
+        self
+    }
+    pub fn above(
+        mut self,
+        render: impl Fn(&CheckboxGroupListPresentation, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.above = Some(Rc::new(render));
+        self
+    }
+    pub fn decorative_active_row(
+        mut self,
+        project: impl Fn(&CheckboxGroupListPresentation) -> Option<ElementId> + 'static,
+    ) -> Self {
+        self.decoration = Some(Rc::new(project));
+        self
+    }
+}
+
+struct RowRegistration {
+    id: ElementId,
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    focus: FocusHandle,
+    checked: bool,
+    enabled: bool,
+}
+struct GroupPresentationRuntime {
+    rows: Rc<[RowRegistration]>,
+    bounds: Bounds<Pixels>,
+    pointer: Option<Point<Pixels>>,
+    active: Option<ElementId>,
+}
+impl GroupPresentationRuntime {
+    fn snapshot(
+        &self,
+        active: Option<ElementId>,
+        window: &Window,
+    ) -> CheckboxGroupListPresentation {
+        CheckboxGroupListPresentation {
+            rows: self
+                .rows
+                .iter()
+                .map(|row| CheckboxGroupRowPresentation {
+                    id: row.id.clone(),
+                    bounds: row.bounds.get(),
+                    checked: row.checked,
+                    enabled: row.enabled,
+                })
+                .collect(),
+            bounds: self.bounds,
+            pointer_position: self.pointer,
+            focused_id: self
+                .rows
+                .iter()
+                .find(|row| row.focus.is_focused(window))
+                .map(|row| row.id.clone()),
+            focus_visible: window.last_input_was_keyboard(),
+            decorative_active_id: active,
+        }
+    }
+    fn project(&mut self, presentation: &CheckboxGroupPresentation, window: &Window) -> bool {
+        let facts = self.snapshot(self.active.clone(), window);
+        let active = presentation
+            .decoration
+            .as_ref()
+            .and_then(|project| project(&facts));
+        assert!(
+            active
+                .as_ref()
+                .is_none_or(|id| self.rows.iter().any(|row| &row.id == id && row.enabled)),
+            "CheckboxGroup decorative projection must name an enabled registered row: {active:?}"
+        );
+        if self.active == active {
+            false
+        } else {
+            self.active = active;
+            true
+        }
+    }
+}
 
 /// A checkbox value registered with CheckboxGroup, directly or through Field.
 /// Rendering an unregistered item is an error.
@@ -14,6 +202,9 @@ pub struct CheckboxGroupItem<T> {
     value: T,
     control: Pressable,
     prepared: Option<CheckState>,
+    presentation: Option<ItemRenderer>,
+    facts: Option<CheckboxGroupItemPresentation>,
+    keyboard_policy: CheckboxKeyboardPolicy,
 }
 impl<T> CheckboxGroupItem<T> {
     pub fn new(id: impl Into<ElementId>, value: T) -> Self {
@@ -21,6 +212,9 @@ impl<T> CheckboxGroupItem<T> {
             value,
             control: Pressable::new(id),
             prepared: None,
+            presentation: None,
+            facts: None,
+            keyboard_policy: CheckboxKeyboardPolicy::Native,
         }
     }
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -29,6 +223,14 @@ impl<T> CheckboxGroupItem<T> {
     }
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.control = self.control.accessibility_label(label);
+        self
+    }
+    pub fn presentation(
+        mut self,
+        render: impl Fn(&CheckboxGroupItemPresentation, &mut Window, &mut App) -> CheckboxGroupItemParts
+        + 'static,
+    ) -> Self {
+        self.presentation = Some(Rc::new(render));
         self
     }
     pub fn focus_visible(mut self, style: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
@@ -127,11 +329,31 @@ impl<T: Clone + Eq + 'static> crate::FieldControl for CheckboxGroupItem<T> {
     }
 }
 impl<T: Clone + Eq + 'static> RenderOnce for CheckboxGroupItem<T> {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = self
             .prepared
             .expect("CheckboxGroupItem must be registered with CheckboxGroup before rendering");
-        checkbox_semantics(self.control, state).render(DisabledFocus::RetainCurrent, window, cx)
+        if let Some(render) = self.presentation {
+            let parts = render(
+                self.facts
+                    .as_ref()
+                    .expect("CheckboxGroup presentation requires native registration"),
+                window,
+                cx,
+            );
+            let caller_style = self.control.element.style().clone();
+            self.control.element.style().refine(&parts.style);
+            self.control.element.style().refine(&caller_style);
+            self.control.element = self.control.element.child(parts.content);
+        }
+        let control = match self.keyboard_policy {
+            CheckboxKeyboardPolicy::Native => checkbox_semantics(self.control, state),
+            CheckboxKeyboardPolicy::Extended => {
+                let control = crate::checkbox_role(self.control, state);
+                extended_activation(control, window, cx)
+            }
+        };
+        control.render(DisabledFocus::RetainCurrent, window, cx)
     }
 }
 impl crate::FieldControl for CheckboxGroupParent {
@@ -258,6 +480,8 @@ pub struct CheckboxGroup<T: Clone + Eq + 'static> {
     read_only: bool,
     change: Option<ChangeHandler<T>>,
     field: Option<crate::FieldControlBinding>,
+    keyboard_policy: CheckboxKeyboardPolicy,
+    presentation: Option<CheckboxGroupPresentation>,
 }
 impl<T: Clone + Eq + 'static> CheckboxGroup<T> {
     pub fn new(id: impl Into<ElementId>, selected: Vec<T>) -> Self {
@@ -279,6 +503,8 @@ impl<T: Clone + Eq + 'static> CheckboxGroup<T> {
             read_only: false,
             change: None,
             field: None,
+            keyboard_policy: CheckboxKeyboardPolicy::Native,
+            presentation: None,
         }
     }
     pub fn item(mut self, item: impl Into<crate::FieldControlItem<CheckboxGroupItem<T>>>) -> Self {
@@ -305,6 +531,14 @@ impl<T: Clone + Eq + 'static> CheckboxGroup<T> {
             item.control().control.id
         );
         self.items.push(item);
+        self
+    }
+    pub fn keyboard_policy(mut self, policy: CheckboxKeyboardPolicy) -> Self {
+        self.keyboard_policy = policy;
+        self
+    }
+    pub fn presentation(mut self, presentation: CheckboxGroupPresentation) -> Self {
+        self.presentation = Some(presentation);
         self
     }
     pub fn parent(
@@ -448,6 +682,46 @@ impl<T: Clone + Eq + 'static> RenderOnce for CheckboxGroup<T> {
             window,
             cx,
         );
+        let presentation_runtime = self.presentation.as_ref().map(|_| {
+            window.use_keyed_state(
+                (self.id.clone(), "checkbox-group-presentation"),
+                cx,
+                |_, _| GroupPresentationRuntime {
+                    rows: Rc::from([]),
+                    bounds: Bounds::default(),
+                    pointer: None,
+                    active: None,
+                },
+            )
+        });
+        if let Some(runtime) = &presentation_runtime {
+            runtime.update(cx, |runtime, _| {
+                runtime.rows = self
+                    .items
+                    .iter()
+                    .zip(entries.iter())
+                    .map(|(item, entry)| {
+                        let id = item.control().control.id.clone();
+                        let bounds = runtime
+                            .rows
+                            .iter()
+                            .find(|old| old.id == id)
+                            .map(|old| old.bounds.clone())
+                            .unwrap_or_else(|| Rc::new(Cell::new(None)));
+                        RowRegistration {
+                            id,
+                            bounds,
+                            focus: entry.focus.clone(),
+                            checked: self.selected.contains(&item.control().value),
+                            enabled: !entry.disabled,
+                        }
+                    })
+                    .collect();
+            });
+        }
+        let active_id = presentation_runtime
+            .as_ref()
+            .and_then(|runtime| runtime.read(cx).active.clone());
         let history =
             window.use_keyed_state((self.id.clone(), "checkbox-parent-history"), cx, |_, _| {
                 ParentHistory::new(&self.selected)
@@ -499,6 +773,42 @@ impl<T: Clone + Eq + 'static> RenderOnce for CheckboxGroup<T> {
                     .disabled(entries[index].disabled)
                     .track_focus(&entries[index].focus)
                     .tab_stop(true);
+                item.keyboard_policy = self.keyboard_policy;
+                if self.keyboard_policy == CheckboxKeyboardPolicy::Extended {
+                    let navigation_entries = entries.clone();
+                    item.control = crate::choice_navigation_control(
+                        item.control,
+                        gpui::Orientation::Vertical,
+                        window,
+                        cx,
+                        move |direction, window, cx| {
+                            if let Some(target) =
+                                crate::choice_neighbor(&navigation_entries, index, direction)
+                            {
+                                navigation_entries[target].focus.focus(window, cx);
+                            }
+                        },
+                    );
+                }
+                item.facts = Some(CheckboxGroupItemPresentation {
+                    id: item.control.id.clone(),
+                    state,
+                    disabled: entries[index].disabled,
+                    read_only: self.read_only,
+                    focused: entries[index].focus.is_focused(window),
+                    focus_visible: entries[index].focus.is_focused(window)
+                        && window.last_input_was_keyboard(),
+                    decorative_active: active_id.as_ref() == Some(&item.control.id),
+                });
+                if let Some(runtime) = &presentation_runtime {
+                    let bounds = runtime.read(cx).rows[index].bounds.clone();
+                    item.control.element =
+                        item.control
+                            .element
+                            .on_prepainted(move |measured, window, _| {
+                                bounds.set(Some(window.element_to_window(measured)))
+                            });
+                }
                 item.control.field = self
                     .field
                     .as_ref()
@@ -526,7 +836,49 @@ impl<T: Clone + Eq + 'static> RenderOnce for CheckboxGroup<T> {
             });
             children.push(item.into_any_element());
         }
-        self.element.role(Role::Group).children(children)
+        let mut element = self.element.role(Role::Group).children(children);
+        if let (Some(presentation), Some(runtime)) = (self.presentation, presentation_runtime) {
+            let pointer = runtime.clone();
+            let pointer_style = presentation.clone();
+            let hover = runtime.clone();
+            let hover_style = presentation.clone();
+            element = element
+                .on_mouse_move(move |event, window, cx| {
+                    pointer.update(cx, |state, cx| {
+                        state.pointer = Some(event.position);
+                        if state.project(&pointer_style, window) {
+                            cx.notify();
+                        }
+                    })
+                })
+                .on_hover(move |over, window, cx| {
+                    hover.update(cx, |state, cx| {
+                        state.pointer = over.then(|| window.mouse_position());
+                        if state.project(&hover_style, window) {
+                            cx.notify();
+                        }
+                    })
+                });
+            crate::popup::PresentationLayers {
+                clip: crate::popup::PresentationLayerClip::Inherited,
+                child: element.into_any_element(),
+                behind: presentation.behind.clone(),
+                above: presentation.above.clone(),
+                snapshot: Rc::new(move |bounds, window, cx| {
+                    runtime.update(cx, |state, cx| {
+                        state.bounds = bounds;
+                        let facts = state.snapshot(active_id.clone(), window);
+                        if state.project(&presentation, window) {
+                            cx.notify();
+                        }
+                        facts
+                    })
+                }),
+            }
+            .into_any_element()
+        } else {
+            element.into_any_element()
+        }
     }
 }
 
@@ -926,5 +1278,203 @@ impl<T: Clone + Eq + 'static> crate::FieldControl for CheckboxGroup<T> {
         self.element = binding.decorate(self.element);
         self.field = Some(binding);
         self
+    }
+}
+#[cfg(test)]
+mod presentation_tests {
+    use super::*;
+    use crate::test_support::{draw, key};
+    use gpui::{Context, Entity, KeyBinding, Render, TestAppContext, VisualTestContext, px};
+    use std::cell::RefCell;
+    gpui::actions!(checkbox_group_ancestor, [AncestorNext, AncestorEnter]);
+    struct Fixture {
+        selected: Vec<u8>,
+        policy: CheckboxKeyboardPolicy,
+        read_only: bool,
+        accept: bool,
+        changes: usize,
+        ancestor: usize,
+        rows: Rc<RefCell<Vec<CheckboxGroupItemPresentation>>>,
+        lists: Rc<RefCell<Vec<CheckboxGroupListPresentation>>>,
+    }
+    impl Render for Fixture {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let owner = cx.entity().downgrade();
+            let lists = self.lists.clone();
+            let presentation = CheckboxGroupPresentation::new()
+                .decorative_active_row(|facts| {
+                    if facts.focus_visible {
+                        return facts.focused_id.clone();
+                    }
+                    let pointer = facts.pointer_position?;
+                    facts
+                        .rows
+                        .iter()
+                        .filter(|row| row.enabled)
+                        .filter_map(|row| {
+                            row.bounds.map(|bounds| {
+                                (
+                                    row.id.clone(),
+                                    f32::from(bounds.center().y - pointer.y).abs(),
+                                )
+                            })
+                        })
+                        .min_by(|left, right| left.1.total_cmp(&right.1))
+                        .map(|entry| entry.0)
+                })
+                .behind(move |facts, _, _| {
+                    lists.borrow_mut().push(facts.clone());
+                    div().into_any_element()
+                });
+            let mut group = CheckboxGroup::new("presented", self.selected.clone())
+                .keyboard_policy(self.policy)
+                .read_only(self.read_only)
+                .presentation(presentation)
+                .on_change(move |values, _, cx| {
+                    owner
+                        .update(cx, |view, cx| {
+                            view.changes += 1;
+                            if view.accept {
+                                view.selected = values.clone();
+                            }
+                            cx.notify();
+                        })
+                        .expect("live checkbox group fixture");
+                });
+            for (id, value) in [("apple", 0), ("blocked", 1), ("cherry", 2)] {
+                let rows = self.rows.clone();
+                let mut item = CheckboxGroupItem::new(id, value)
+                    .disabled(value == 1)
+                    .accessibility_label(id)
+                    .presentation(move |facts, _, _| {
+                        rows.borrow_mut().push(facts.clone());
+                        CheckboxGroupItemParts {
+                            style: StyleRefinement::default().w(px(200.)).h(px(36.)),
+                            content: div().into_any_element(),
+                        }
+                    });
+                item.control.element = item.control.element.debug_selector(move || id.into());
+                group = group.item(item);
+            }
+            div()
+                .p(px(20.))
+                .key_context("CheckboxGroupAncestor")
+                .on_action(cx.listener(|view, _: &AncestorNext, _, _| view.ancestor += 1))
+                .on_action(cx.listener(|view, _: &AncestorEnter, _, _| view.ancestor += 1))
+                .child(group)
+        }
+    }
+    fn setup(
+        cx: &mut TestAppContext,
+        policy: CheckboxKeyboardPolicy,
+    ) -> (Entity<Fixture>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            cx.bind_keys([
+                KeyBinding::new("down", AncestorNext, Some("CheckboxGroupAncestor")),
+                KeyBinding::new("enter", AncestorEnter, Some("CheckboxGroupAncestor")),
+            ])
+        });
+        let (view, cx) = cx.add_window_view(|_, _| Fixture {
+            selected: vec![0],
+            policy,
+            read_only: false,
+            accept: true,
+            changes: 0,
+            ancestor: 0,
+            rows: Rc::new(RefCell::new(Vec::new())),
+            lists: Rc::new(RefCell::new(Vec::new())),
+        });
+        cx.update(|window, _| {
+            window
+                .simulate_a11y_activation()
+                .expect("test accessibility activation");
+        });
+        draw(cx);
+        let bounds = cx.debug_bounds("apple").unwrap();
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        draw(cx);
+        view.update(cx, |view, cx| {
+            view.selected = vec![0];
+            view.changes = 0;
+            cx.notify();
+        });
+        draw(cx);
+        (view, cx)
+    }
+    #[gpui::test]
+    fn extended_rows_own_navigation_and_enter_without_changing_independent_tab_stops(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, CheckboxKeyboardPolicy::Extended);
+        key(cx, "down");
+        draw(cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.selected,
+                vec![0],
+                "arrows move focus without selection"
+            )
+        });
+        key(cx, "enter");
+        draw(cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.selected, vec![0, 2]);
+            assert_eq!(view.ancestor, 0);
+            assert_eq!(view.changes, 1);
+        });
+        key(cx, "down");
+        draw(cx);
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        let tree: gpui::private::serde_json::Value =
+            gpui::private::serde_json::from_str(&tree).unwrap();
+        let focused = tree["nodes"]
+            .as_object()
+            .unwrap()
+            .get(tree["gpui_focus"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(
+            focused["aria"]["label"], "apple",
+            "navigation wraps and skips disabled rows"
+        );
+    }
+    #[gpui::test]
+    fn layers_and_item_callbacks_share_registered_selection_and_pointer_projection(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, CheckboxKeyboardPolicy::Extended);
+        let bounds = cx.debug_bounds("cherry").unwrap();
+        cx.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::default());
+        draw(cx);
+        draw(cx);
+        view.read_with(cx, |view, _| {
+            let lists = view.lists.borrow();
+            let facts = lists.last().unwrap();
+            assert_eq!(facts.rows.len(), 3);
+            assert!(facts.rows.iter().all(|row| row.bounds.is_some()));
+            assert_eq!(facts.decorative_active_id, Some(ElementId::from("cherry")));
+            let rows = view.rows.borrow();
+            assert!(
+                rows.iter()
+                    .rev()
+                    .find(|row| row.id == ElementId::from("cherry"))
+                    .unwrap()
+                    .decorative_active
+            );
+            assert!(facts.rows[0].checked);
+            assert!(!facts.rows[2].checked);
+        });
+        view.update(cx, |view, cx| {
+            view.read_only = true;
+            cx.notify();
+        });
+        draw(cx);
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        draw(cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.changes, 0,
+                "read-only preserves native no-change semantics"
+            )
+        });
     }
 }

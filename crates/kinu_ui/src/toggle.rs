@@ -14,9 +14,20 @@ use std::rc::Rc;
 pub struct Toggle {
     pub(super) control: Pressable,
     pub(super) pressed: bool,
-    change: Option<SelectionHandler<bool>>,
+    pub(super) change: Option<SelectionHandler<bool>>,
 }
 impl Toggle {
+    /// Applies presentation transitions independently of pressed state and activation.
+    pub fn transition(mut self, transition: gpui::StyleTransition) -> Self {
+        self.control.element = self.control.element.transition(transition);
+        self
+    }
+
+    /// Composites overlapping presentation elements before applying opacity.
+    pub fn composite_opacity(mut self) -> Self {
+        self.control.element = self.control.element.composite_opacity();
+        self
+    }
     pub fn new(id: impl Into<ElementId>, pressed: bool) -> Self {
         Self {
             control: Pressable::new(id),
@@ -24,6 +35,22 @@ impl Toggle {
             change: None,
         }
     }
+    /// Reuses a non-submitting button's presentation and press observations.
+    ///
+    /// Toggle owns activation and the controlled pressed state. Configure its
+    /// change handler after conversion. The button must not have an activation
+    /// handler or a custom disabled-focus policy.
+    ///
+    /// # Panics
+    /// Panics for a submit button, an activation handler, or a disabled-focus
+    /// policy other than retaining existing focus.
+    pub fn from_button(button: crate::Button, pressed: bool) -> Self {
+        assert_eq!(button.button_type, crate::ButtonType::Button, "Toggle presentation cannot submit a form");
+        assert!(button.control.activation.is_none(), "Toggle presentation must not contain a button activation handler");
+        assert!(matches!(button.disabled_focus, DisabledFocus::RetainCurrent), "Toggle presentation must retain the default disabled-focus policy");
+        Self { control: button.control, pressed, change: None }
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.control = self.control.disabled(disabled);
         self
@@ -134,6 +161,32 @@ mod tests {
             parent_clicks: 0,
             after_clicks: 0,
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot submit")]
+    fn button_presentation_rejects_submit() {
+        Toggle::from_button(Button::new("submit").button_type(crate::ButtonType::Submit), false);
+    }
+    #[test]
+    #[should_panic(expected = "activation handler")]
+    fn button_presentation_rejects_replacing_activation() {
+        Toggle::from_button(Button::new("action").on_click(|_, _, _| {}), false);
+    }
+    #[gpui::test]
+    fn button_presentation_retains_name_focus_and_pressed_semantics(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| harness());
+        cx.update(|window, cx| {
+            let focus = cx.focus_handle();
+            let element = Toggle::from_button(Button::new("adapted")
+                .track_focus(&focus).accessibility_label("Bold").h(px(36.)), true)
+                .render(window, cx).into_element();
+            let mut node = gpui::accesskit::Node::new(Role::Button);
+            element.write_a11y_info(&mut node);
+            assert_eq!(element.a11y_role(), Some(Role::Button));
+            assert_eq!(node.label(), Some("Bold"));
+            assert_eq!(node.toggled(), Some(Toggled::True));
+        });
     }
 
     #[gpui::test]

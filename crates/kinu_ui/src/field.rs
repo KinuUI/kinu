@@ -1,7 +1,7 @@
 use gpui::{
-    App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled,
-    Subscription, Window, div,
+    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Refineable, RenderOnce, Role, SharedString, Stateful,
+    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Window, div,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -138,6 +138,10 @@ impl FieldControlBinding {
     pub fn disabled(&self) -> bool {
         self.disabled
     }
+    /// Reports the field's effective invalid state to the control's presentation.
+    pub fn invalid(&self) -> bool {
+        self.invalid
+    }
     pub fn decorate(&self, element: Stateful<Div>) -> Stateful<Div> {
         let mut element = element
             .aria_required(self.required)
@@ -267,6 +271,7 @@ struct Runtime<V> {
     value: V,
     filled: bool,
     focused: bool,
+    hovered: bool,
     touched: bool,
     marked_dirty: bool,
     disabled: bool,
@@ -377,6 +382,7 @@ fn field_text<E: StatefulInteractiveElement>(element: E, text: SharedString) -> 
 pub struct FieldLabel {
     element: Stateful<Div>,
     text: SharedString,
+    state_style: Option<Rc<dyn Fn(&FieldState) -> StyleRefinement>>,
 }
 impl FieldLabel {
     pub fn new(text: impl Into<SharedString>) -> Self {
@@ -384,7 +390,13 @@ impl FieldLabel {
         Self {
             element: div().id("field-label").child(text.clone()),
             text,
+            state_style: None,
         }
+    }
+    /// Resolves presentation from the containing field's current native state.
+    pub fn state_style(mut self, style: impl Fn(&FieldState) -> StyleRefinement + 'static) -> Self {
+        self.state_style = Some(Rc::new(style));
+        self
     }
 }
 impl Styled for FieldLabel {
@@ -392,6 +404,7 @@ impl Styled for FieldLabel {
         self.element.style()
     }
 }
+#[derive(IntoElement)]
 pub struct FieldDescription {
     element: Stateful<Div>,
     text: SharedString,
@@ -410,6 +423,11 @@ impl Styled for FieldDescription {
         self.element.style()
     }
 }
+impl RenderOnce for FieldDescription {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        field_text(self.element, self.text)
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldErrorMatch {
     Invalid,
@@ -421,17 +439,38 @@ pub struct FieldError {
     element: Stateful<Div>,
     matcher: FieldErrorMatch,
     message: Option<SharedString>,
+    render_messages: Option<ErrorPresentation>,
+    role: Role,
 }
+type ErrorPresentation = Box<dyn FnOnce(&[SharedString], &mut Window, &mut App) -> AnyElement>;
 impl FieldError {
     pub fn new(matcher: FieldErrorMatch) -> Self {
         Self {
             element: div().id("field-error"),
             matcher,
             message: None,
+            render_messages: None,
+            role: Role::Label,
         }
     }
     pub fn message(mut self, message: impl Into<SharedString>) -> Self {
         self.message = Some(message.into());
+        self
+    }
+    /// Presents matched messages inside the native error's accessible outer element.
+    /// Matching, visibility, and the control's description remain native.
+    pub fn render_messages<E: IntoElement>(
+        mut self,
+        render: impl FnOnce(&[SharedString], &mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        self.render_messages = Some(Box::new(move |messages, window, cx| {
+            render(messages, window, cx).into_any_element()
+        }));
+        self
+    }
+    /// Sets the native error node's accessibility role independently of its content.
+    pub fn role(mut self, role: Role) -> Self {
+        self.role = role;
         self
     }
     fn messages(&self, state: &FieldState) -> Vec<SharedString> {
@@ -475,6 +514,37 @@ impl Styled for FieldError {
     }
 }
 
+type LabelClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type FieldLayout = Box<dyn FnOnce(FieldParts, &FieldState, &mut Window, &mut App) -> AnyElement>;
+
+/// Native field parts with naming, control binding, and label activation already registered.
+/// A layout consumes these elements; it does not rediscover or register controls.
+pub struct FieldParts {
+    pub label: Option<AnyElement>,
+    pub control: AnyElement,
+    pub description: Option<AnyElement>,
+    pub errors: Vec<AnyElement>,
+    pub presentation: FieldPresentationState,
+    label_click: LabelClick,
+}
+/// Pointer and keyboard-focus facts for source-owned field presentation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldPresentationState {
+    pub hovered: bool,
+    pub focus_visible: bool,
+}
+impl FieldParts {
+    /// Extends the native label's activation target to a surrounding choice card.
+    /// Nested controls keep their own input handling and stop propagation normally.
+    pub fn label_container(&self, content: impl IntoElement) -> Stateful<Div> {
+        let activate = self.label_click.clone();
+        div()
+            .id("field-label-container")
+            .on_click(move |event, window, cx| activate(event, window, cx))
+            .child(content)
+    }
+}
+
 /// Labeling, focus and synchronous validation shared across form controls.
 /// The field owns interaction/validation state; the application owns the value.
 /// Styling stays on the label, control, description, and error parts.
@@ -496,6 +566,9 @@ pub struct Field<C: FieldControl> {
     validator: Option<Validator<C::Value>>,
     actions: Option<FieldActions>,
     change: Option<Rc<dyn Fn(&FieldState, &mut Window, &mut App)>>,
+    state_style: Option<Rc<dyn Fn(&FieldState) -> StyleRefinement>>,
+    layout: Option<FieldLayout>,
+    present_control: Option<Box<dyn FnOnce(C, &FieldState, FieldPresentationState) -> C>>,
 }
 impl<C: FieldControl> Field<C> {
     pub fn new(id: impl Into<ElementId>, control: C) -> Self {
@@ -517,7 +590,28 @@ impl<C: FieldControl> Field<C> {
             validator: None,
             actions: None,
             change: None,
+            state_style: None,
+            layout: None,
+            present_control: None,
         }
+    }
+    /// Arranges already bound parts without changing validation, names, or input ownership.
+    pub fn layout<E: IntoElement>(
+        mut self,
+        layout: impl FnOnce(FieldParts, &FieldState, &mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        self.layout = Some(Box::new(move |parts, state, window, cx| {
+            layout(parts, state, window, cx).into_any_element()
+        }));
+        self
+    }
+    /// Applies presentation to the typed control from native field facts.
+    pub fn present_control(
+        mut self,
+        present: impl FnOnce(C, &FieldState, FieldPresentationState) -> C + 'static,
+    ) -> Self {
+        self.present_control = Some(Box::new(present));
+        self
     }
     /// Registers a named value with the containing Form using its typed conversion.
     pub fn name(self, name: impl Into<SharedString>) -> Self
@@ -544,6 +638,11 @@ impl<C: FieldControl> Field<C> {
     }
     pub fn label(mut self, label: FieldLabel) -> Self {
         self.label = Some(label);
+        self
+    }
+    /// Resolves presentation without transferring validation or input ownership.
+    pub fn state_style(mut self, style: impl Fn(&FieldState) -> StyleRefinement + 'static) -> Self {
+        self.state_style = Some(Rc::new(style));
         self
     }
     pub fn description(mut self, description: FieldDescription) -> Self {
@@ -691,6 +790,7 @@ impl<C: FieldControl> RenderOnce for Field<C> {
                     value: value.clone(),
                     filled,
                     focused: false,
+                    hovered: false,
                     touched: false,
                     marked_dirty: false,
                     disabled,
@@ -878,37 +978,54 @@ impl<C: FieldControl> RenderOnce for Field<C> {
                 cx,
             );
         }
-        let mut children = Vec::new();
-        if let Some(label) = self.label {
-            children.push(
-                field_text(label.element.accessibility_id(label_id), label.text)
-                    .on_click(move |event: &ClickEvent, window, cx| {
-                        if disabled {
-                            return;
-                        }
-                        let target = {
-                            let targets = targets.borrow();
-                            targets
-                                .iter()
-                                .find(|target| target.focus.tab_stop)
-                                .or_else(|| targets.first())
-                                .map(|target| (target.focus.clone(), target.activation.clone()))
-                        };
-                        if let Some((focus, activate)) = target {
-                            focus.focus(window, cx);
-                            if behavior == FieldLabelBehavior::Activate {
-                                if let Some(activate) = activate {
-                                    activate(event, window, cx);
-                                }
-                            }
-                        }
-                        cx.stop_propagation();
-                    })
-                    .into_any_element(),
-            );
+        if let Some(style) = &self.state_style {
+            self.element.style().refine(&style(&state));
         }
-        children.push(self.control.with_field(binding).into_any_element());
-        for (index, (error, messages)) in self.errors.into_iter().zip(error_messages).enumerate() {
+        let label_click: LabelClick = Rc::new(move |event, window, cx| {
+            if disabled {
+                return;
+            }
+            let target = {
+                let targets = targets.borrow();
+                targets
+                    .iter()
+                    .find(|target| target.focus.tab_stop)
+                    .or_else(|| targets.first())
+                    .map(|target| (target.focus.clone(), target.activation.clone()))
+            };
+            if let Some((focus, activate)) = target {
+                focus.focus(window, cx);
+                if behavior == FieldLabelBehavior::Activate {
+                    if let Some(activate) = activate {
+                        activate(event, window, cx);
+                    }
+                }
+            }
+            cx.stop_propagation();
+        });
+        let label = self.label.map(|mut label| {
+            if let Some(style) = &label.state_style {
+                label.element.style().refine(&style(&state));
+            }
+            let activate = label_click.clone();
+            field_text(label.element.accessibility_id(label_id), label.text)
+                .on_click(move |event, window, cx| activate(event, window, cx))
+                .into_any_element()
+        });
+        let presentation = FieldPresentationState {
+            hovered: runtime.read(cx).hovered,
+            focus_visible: state.focused && window.last_input_was_keyboard(),
+        };
+        let control = match self.present_control {
+            Some(present) => present(self.control, &state, presentation),
+            None => self.control,
+        }
+        .with_field(binding)
+        .into_any_element();
+        let mut errors = Vec::new();
+        for (index, (mut error, messages)) in
+            self.errors.into_iter().zip(error_messages).enumerate()
+        {
             if !messages.is_empty() {
                 let text: SharedString = messages
                     .iter()
@@ -916,20 +1033,52 @@ impl<C: FieldControl> RenderOnce for Field<C> {
                     .collect::<Vec<_>>()
                     .join("\n")
                     .into();
-                children.push(
+                let content = match error.render_messages.take() {
+                    Some(render) => render(&messages, window, cx),
+                    None => text.clone().into_any_element(),
+                };
+                errors.push(
                     field_text(
-                        error.element.id(("field-error", index)).child(text.clone()),
+                        error.element.id(("field-error", index)).child(content),
                         text,
                     )
+                    .role(error.role)
                     .into_any_element(),
                 );
             }
         }
-        if let Some(description) = self.description {
-            children.push(field_text(description.element, description.text).into_any_element());
-        }
+        let description = self.description.map(|description| {
+            field_text(description.element, description.text).into_any_element()
+        });
+        let parts = FieldParts {
+            label,
+            control,
+            description,
+            errors,
+            presentation,
+            label_click,
+        };
+        let children = match self.layout {
+            Some(layout) => vec![layout(parts, &state, window, cx)],
+            None => parts
+                .label
+                .into_iter()
+                .chain(std::iter::once(parts.control))
+                .chain(parts.errors)
+                .chain(parts.description)
+                .collect(),
+        };
+        let hover_runtime = runtime.clone();
         self.element
             .track_focus(&runtime.read(cx).focus)
+            .on_hover(move |hovered, _, cx| {
+                hover_runtime.update(cx, |runtime, cx| {
+                    if runtime.hovered != *hovered {
+                        runtime.hovered = *hovered;
+                        cx.notify();
+                    }
+                });
+            })
             .children(children)
     }
 }
@@ -1007,6 +1156,138 @@ mod tests {
         cx.update(|window, _| window.activate_window());
         draw_frame(cx);
         cx.run_until_parked();
+    }
+    struct SlottedFixture {
+        checked: CheckState,
+        changes: usize,
+        disabled: bool,
+        focus: FocusHandle,
+        rendered_messages: Rc<RefCell<Vec<SharedString>>>,
+    }
+    impl Render for SlottedFixture {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let messages = self.rendered_messages.clone();
+            Field::new(
+                "slotted",
+                Checkbox::new("slotted-control", self.checked)
+                    .track_focus(&self.focus)
+                    .size(px(16.))
+                    .on_change(cx.listener(|this, value: &CheckState, _, cx| {
+                        this.checked = *value;
+                        this.changes += 1;
+                        cx.notify();
+                    })),
+            )
+            .disabled(self.disabled)
+            .label(FieldLabel::new("Accept updates"))
+            .description(FieldDescription::new("Workspace updates"))
+            .error(
+                FieldError::new(FieldErrorMatch::Always)
+                    .message("Review this choice")
+                    .render_messages(move |matched, _, _| {
+                        *messages.borrow_mut() = matched.to_vec();
+                        div().children(matched.iter().cloned())
+                    }),
+            )
+            .layout(|parts, _, _, _| {
+                let card = parts
+                    .label_container(div())
+                    .debug_selector(|| "slotted-card".into())
+                    .flex()
+                    .flex_col()
+                    .w(px(320.))
+                    .p(px(20.))
+                    .gap(px(4.));
+                card.children(parts.label)
+                    .child(parts.control)
+                    .children(parts.description)
+                    .children(parts.errors)
+            })
+        }
+    }
+    #[gpui::test]
+    fn slotted_label_container_activates_once_and_keeps_native_disabled_and_focus(
+        cx: &mut TestAppContext,
+    ) {
+        let messages = Rc::new(RefCell::new(Vec::new()));
+        let copied = messages.clone();
+        let (view, cx) = cx.add_window_view(|_, cx| SlottedFixture {
+            checked: CheckState::Unchecked,
+            changes: 0,
+            disabled: false,
+            focus: cx.focus_handle(),
+            rendered_messages: copied,
+        });
+        draw(cx);
+        assert_eq!(
+            &*messages.borrow(),
+            &[SharedString::from("Review this choice")]
+        );
+        click(cx, "slotted-card");
+        draw(cx);
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            assert_eq!(view.checked, CheckState::Checked);
+            assert_eq!(view.changes, 1);
+            assert!(view.focus.is_focused(window));
+        });
+        view.update(cx, |view, cx| {
+            view.disabled = true;
+            cx.notify();
+        });
+        draw(cx);
+        click(cx, "slotted-card");
+        draw(cx);
+        assert_eq!(view.read_with(cx, |view, _| view.changes), 1);
+    }
+    struct StateStyleFixture {
+        disabled: bool,
+        invalid: bool,
+        root: Rc<RefCell<Option<FieldState>>>,
+        label: Rc<RefCell<Option<FieldState>>>,
+    }
+    impl Render for StateStyleFixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let root = self.root.clone();
+            let label = self.label.clone();
+            Field::new("styled-field", crate::Input::new("styled-input", ""))
+                .disabled(self.disabled)
+                .invalid(self.invalid)
+                .state_style(move |state| {
+                    *root.borrow_mut() = Some(state.clone());
+                    StyleRefinement::default()
+                })
+                .label(FieldLabel::new("Username").state_style(move |state| {
+                    *label.borrow_mut() = Some(state.clone());
+                    StyleRefinement::default()
+                }))
+        }
+    }
+    #[gpui::test]
+    fn presentation_callbacks_receive_current_native_disabled_and_invalid_state(
+        cx: &mut TestAppContext,
+    ) {
+        let root = Rc::new(RefCell::new(None));
+        let label = Rc::new(RefCell::new(None));
+        let (view, cx) = cx.add_window_view(|_, _| StateStyleFixture {
+            disabled: false,
+            invalid: false,
+            root: root.clone(),
+            label: label.clone(),
+        });
+        draw(cx);
+        assert!(!root.borrow().as_ref().unwrap().disabled);
+        assert!(!label.borrow().as_ref().unwrap().invalid());
+        view.update(cx, |view, cx| {
+            view.disabled = true;
+            view.invalid = true;
+            cx.notify();
+        });
+        draw(cx);
+        let state = root.borrow();
+        assert!(state.as_ref().unwrap().disabled);
+        assert!(state.as_ref().unwrap().invalid());
+        assert_eq!(*state, *label.borrow());
     }
     struct Harness {
         kind: u8,

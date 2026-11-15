@@ -2,16 +2,56 @@ use crate::{
     DisabledFocus, FieldControl, FieldControlBinding, FieldLabelBehavior, Pressable,
     input::{
         TextBoundary, TextCommand, TextCommandResult, TextComposite, TextControl, TextDirection,
+        TextDocument, TextInputAppearance, TextInputState, TextStateStyle,
     },
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, CursorStyle, Div, ElementId, Entity, FocusHandle,
-    HitboxBehavior, InteractiveElement, IntoElement, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Refineable, RenderOnce, SharedString,
-    Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Task, Window, canvas, div, px,
-    relative,
+    AnyElement, App, AvailableSpace, Axis, Bounds, ClickEvent, Context, CursorStyle,
+    DeferredClipping, Div, ElementId, Entity, FocusHandle, HitboxBehavior, InteractiveElement,
+    IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, PointerLockId, Refineable, RelativeMouseMoveEvent, RenderOnce,
+    SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Subscription,
+    Task, Window, canvas, deferred, div, point, px, relative, size,
 };
 use std::{rc::Rc, time::Duration};
+
+/// Behavior when a numeric proposal crosses its finite range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumberFieldRangeBehavior {
+    Clamp,
+    Wrap,
+}
+
+/// Pointer behavior of the numeric text surface. Text preserves ordinary editing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NumberFieldInputInteraction {
+    Text,
+    ScrubThenEdit {
+        direction: Axis,
+        pixel_sensitivity: f32,
+    },
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumberFieldInputMode {
+    Rest,
+    Pressed,
+    Scrubbing,
+    Editing,
+}
+/// Read-only presentation state; gesture ownership stays in NumberField.
+#[derive(Clone, Debug)]
+pub struct NumberFieldScrubFacts {
+    pub mode: NumberFieldInputMode,
+    pub virtual_cursor: Option<Point<Pixels>>,
+}
+type ScrubCursor = Rc<dyn Fn(&NumberFieldScrubFacts, &mut Window, &mut App) -> AnyElement>;
+type InteractionError = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
+struct InputScrub {
+    session: PointerLockId,
+    residual: f32,
+    moved: bool,
+    position: Point<Pixels>,
+}
 
 /// The user interaction responsible for a numeric value proposal or commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +158,7 @@ struct Constraints {
     small: f64,
     large: f64,
     snap: bool,
+    range_behavior: NumberFieldRangeBehavior,
 }
 impl Constraints {
     fn validate(self, value: Option<f64>) {
@@ -138,10 +179,34 @@ impl Constraints {
             self.small,
             self.large
         );
+        if self.range_behavior == NumberFieldRangeBehavior::Wrap {
+            assert!(
+                self.min
+                    .zip(self.max)
+                    .is_some_and(|(low, high)| high > low && (high - low).is_finite()),
+                "NumberField: wrapping requires a finite positive range: min={:?}, max={:?}",
+                self.min,
+                self.max
+            );
+        }
         assert!(
             value.is_none_or(f64::is_finite),
             "NumberField: nonfinite controlled value {value:?}"
         );
+    }
+    fn normalize(self, value: f64) -> f64 {
+        match self.range_behavior {
+            NumberFieldRangeBehavior::Clamp => self.clamp(value),
+            NumberFieldRangeBehavior::Wrap => {
+                let low = self.min.expect("validated wrapping minimum");
+                let high = self.max.expect("validated wrapping maximum");
+                if value >= low && value <= high {
+                    value
+                } else {
+                    (value - low).rem_euclid(high - low) + low
+                }
+            }
+        }
     }
     fn low(self) -> f64 {
         self.min.unwrap_or(-9_007_199_254_740_991.)
@@ -163,7 +228,7 @@ impl Constraints {
     }
     fn stepped(self, value: Option<f64>, direction: f64, m: Modifiers) -> f64 {
         let Some(value) = value else {
-            return self.clamp(0.);
+            return self.normalize(0.);
         };
         let amount = self.amount(m);
         let candidate = value + direction * amount;
@@ -180,12 +245,12 @@ impl Constraints {
         } else {
             candidate
         };
-        let next = self.clamp(next);
+        let next = self.normalize(next);
         let rounded = format!("{next:.14e}")
             .parse::<f64>()
             .expect("finite numeric step");
         let tolerance = (f64::EPSILON * next.abs().max(1.)).min(1e-10);
-        self.clamp(if (rounded - next).abs() <= tolerance {
+        self.normalize(if (rounded - next).abs() <= tolerance {
             rounded
         } else {
             next
@@ -193,6 +258,7 @@ impl Constraints {
     }
 }
 type Handler = Rc<dyn Fn(&NumberFieldChange, &mut Window, &mut App)>;
+type CancelHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 struct Pending {
     proposed: Option<f64>,
     previous: SharedString,
@@ -225,14 +291,91 @@ struct Runtime {
     focus: FocusHandle,
     change: Option<Handler>,
     commit: Option<Handler>,
+    edit_finished: Option<Handler>,
+    cancel: Option<CancelHandler>,
+    edit_finished_for_focus: bool,
+    pending_edit_finished: Option<(NumberFieldChangeReason, NumberFieldParse)>,
+    _focus_subscription: Subscription,
     field: Option<FieldControlBinding>,
     implicit_submit: Option<crate::form::Interaction>,
     gesture: Option<Gesture>,
     repeat: Option<Task<()>>,
     wheel: f32,
+    input_interaction: NumberFieldInputInteraction,
+    edit_focus_return: Option<FocusHandle>,
+    input_mode: NumberFieldInputMode,
+    input_scrub: Option<InputScrub>,
+    document: Option<TextDocument>,
+    interaction_error: Option<SharedString>,
+    report_interaction_error: Option<InteractionError>,
+    _release_subscription: Subscription,
     finished: Option<(Option<f64>, NumberFieldChangeReason)>,
 }
 impl Runtime {
+    fn report_pointer_error(
+        &mut self,
+        operation: &str,
+        error: impl std::fmt::Display,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let message: SharedString = format!("NumberField {operation}: {error}").into();
+        self.interaction_error = Some(message.clone());
+        if let Some(report) = self.report_interaction_error.clone() {
+            report(&message, window, cx);
+        }
+        cx.notify();
+    }
+    fn stop_input_scrub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(scrub) = self.input_scrub.take() {
+            if window.pointer_lock() == Some(scrub.session) {
+                if let Err(error) = window.unlock_pointer(scrub.session) {
+                    self.report_pointer_error("release pointer lock", error, window, cx);
+                }
+                window.release_pointer();
+            }
+            self.gesture = None;
+        }
+        self.input_mode = NumberFieldInputMode::Rest;
+        cx.notify();
+    }
+    fn complete_input_scrub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(scrub) = self.input_scrub.take() else {
+            return;
+        };
+        if window.pointer_lock() != Some(scrub.session) {
+            self.gesture = None;
+            self.input_mode = NumberFieldInputMode::Rest;
+            cx.notify();
+            return;
+        }
+        if let Err(error) = window.unlock_pointer(scrub.session) {
+            self.report_pointer_error("release pointer lock", error, window, cx);
+            self.gesture = None;
+            self.input_mode = NumberFieldInputMode::Rest;
+            window.release_pointer();
+            return;
+        }
+        window.release_pointer();
+        if scrub.moved {
+            if let Some(gesture) = self.gesture.take() {
+                self.finished = Some((gesture.initial, NumberFieldChangeReason::Scrub));
+            }
+            self.input_mode = NumberFieldInputMode::Rest;
+            // Scrubbing already proposed controlled values. Blur must not commit a text draft.
+            self.edit_finished_for_focus = true;
+            window.blur(cx);
+        } else {
+            self.gesture = None;
+            self.input_mode = NumberFieldInputMode::Editing;
+            self.focus.focus(window, cx);
+            if let Some(document) = self.document.clone() {
+                document.select_all(window, cx);
+            }
+        }
+        window.refresh();
+        cx.notify();
+    }
     fn editable(&self) -> bool {
         !self.disabled && !self.read_only
     }
@@ -275,11 +418,12 @@ impl Runtime {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.edit_finished_for_focus = false;
         assert!(
             value.is_none_or(f64::is_finite),
             "NumberField: nonfinite numeric proposal {value:?}"
         );
-        let value = value.map(|v| self.constraints.clamp(v));
+        let value = value.map(|v| self.constraints.normalize(v));
         if let Some(p) = &mut self.pending {
             p.proposed = value;
             p.reason = reason;
@@ -309,7 +453,7 @@ impl Runtime {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let value = value.map(|v| self.constraints.clamp(v));
+        let value = value.map(|v| self.constraints.normalize(v));
         self.stage(value, reason, window, cx);
         self.draft = self.format.text(value);
         self.dirty = false;
@@ -333,6 +477,7 @@ impl Runtime {
         if !self.editable() {
             return;
         }
+        self.edit_finished_for_focus = false;
         match (self.format.parse)(text) {
             NumberFieldParse::Invalid => {
                 window.refresh();
@@ -394,12 +539,48 @@ impl Runtime {
             self.canonical(value, NumberFieldChangeReason::Keyboard, window, cx);
         }
     }
+    fn finish_input_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = &self.edit_focus_return {
+            target.focus(window, cx);
+        } else {
+            window.blur(cx);
+        }
+    }
     fn command(
         &mut self,
         command: &TextCommand,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> TextCommandResult {
+        if matches!(command, TextCommand::Cancel { .. }) {
+            if !matches!(self.input_interaction, NumberFieldInputInteraction::Text) {
+                self.stop_input_scrub(window, cx);
+                self.pending = None;
+                self.pending_edit_finished = None;
+                self.draft = self.format.text(self.accepted);
+                self.dirty = false;
+                self.edit_finished_for_focus = true;
+                if let Some(cancel) = self.cancel.clone() {
+                    cancel(window, cx);
+                }
+                self.finish_input_focus(window, cx);
+                return TextCommandResult::Handled;
+            }
+            let Some(cancel) = self.cancel.clone() else {
+                return TextCommandResult::ContinueToInput;
+            };
+            self.pending = None;
+            self.pending_edit_finished = None;
+            self.draft = self.format.text(self.accepted);
+            self.dirty = false;
+            self.edit_finished_for_focus = true;
+            self.repeat = None;
+            self.gesture = None;
+            window.release_pointer();
+            cx.notify();
+            cancel(window, cx);
+            return TextCommandResult::Handled;
+        }
         if !self.editable() {
             return TextCommandResult::ContinueToInput;
         }
@@ -437,7 +618,12 @@ impl Runtime {
                 self.move_to_bound(self.constraints.max, window, cx);
             }
             TextCommand::Submit { .. } => {
-                self.finish(NumberFieldChangeReason::Keyboard, window, cx);
+                self.finish_editing(NumberFieldChangeReason::Keyboard, window, cx);
+                if !matches!(self.input_interaction, NumberFieldInputInteraction::Text) {
+                    self.input_mode = NumberFieldInputMode::Rest;
+                    self.finish_input_focus(window, cx);
+                    return TextCommandResult::Handled;
+                }
                 if let Some(field) = &self.field {
                     field.submit_control(window, cx);
                 } else if let Some(submit) = self.implicit_submit.clone() {
@@ -447,6 +633,20 @@ impl Runtime {
             _ => return TextCommandResult::ContinueToInput,
         }
         TextCommandResult::Handled
+    }
+    fn finish_editing(
+        &mut self,
+        reason: NumberFieldChangeReason,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let parsed = (self.format.parse)(&self.draft);
+        self.finish(reason, window, cx);
+        if self.edit_finished.is_some() && !self.edit_finished_for_focus {
+            self.edit_finished_for_focus = true;
+            self.pending_edit_finished = Some((reason, parsed));
+            cx.notify();
+        }
     }
     fn end_gesture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.repeat = None;
@@ -463,14 +663,30 @@ impl Runtime {
 
 /// Presentation for the numeric text entry, independent of the public Input.
 pub struct NumberFieldInput {
+    text_alignment: crate::InputTextAlignment,
+    appearance: Option<TextStateStyle>,
     style: StyleRefinement,
     focus: Option<StyleRefinement>,
     placeholder: SharedString,
     placeholder_color: Option<gpui::Hsla>,
 }
 impl NumberFieldInput {
+    pub fn text_alignment(mut self, alignment: crate::InputTextAlignment) -> Self {
+        self.text_alignment = alignment;
+        self
+    }
+    /// Derives presentation from the shared native text control state.
+    pub fn appearance(
+        mut self,
+        appearance: impl Fn(TextInputState, &Window, &App) -> TextInputAppearance + 'static,
+    ) -> Self {
+        self.appearance = Some(Rc::new(appearance));
+        self
+    }
     pub fn new() -> Self {
         Self {
+            appearance: None,
+            text_alignment: crate::InputTextAlignment::LineBox,
             style: StyleRefinement::default(),
             focus: None,
             placeholder: "".into(),
@@ -503,10 +719,19 @@ impl Styled for NumberFieldInput {
 /// Caller-styled group containing decrement, text entry, and increment parts.
 pub struct NumberFieldGroup {
     element: Div,
+    disabled_style: Option<StyleRefinement>,
 }
 impl NumberFieldGroup {
+    /// Styles the whole group only when the control is disabled.
+    pub fn when_disabled(mut self, style: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
+        self.disabled_style = Some(style(StyleRefinement::default()));
+        self
+    }
     pub fn new() -> Self {
-        Self { element: div() }
+        Self {
+            element: div(),
+            disabled_style: None,
+        }
     }
 }
 impl Default for NumberFieldGroup {
@@ -522,15 +747,21 @@ impl Styled for NumberFieldGroup {
 /// Appearance and accessible name of a stepper. The root supplies direction.
 pub struct NumberFieldStepper {
     element: Div,
+    transition: Option<gpui::StyleTransition>,
     label: SharedString,
     hover: Option<StyleRefinement>,
     active: Option<StyleRefinement>,
     disabled: Option<StyleRefinement>,
 }
 impl NumberFieldStepper {
+    pub fn transition(mut self, transition: gpui::StyleTransition) -> Self {
+        self.transition = Some(transition);
+        self
+    }
     pub fn new(label: impl Into<SharedString>) -> Self {
         Self {
             element: div(),
+            transition: None,
             label: label.into(),
             hover: None,
             active: None,
@@ -610,16 +841,23 @@ pub struct NumberField {
     disabled: bool,
     read_only: bool,
     wheel: bool,
+    select_all_on_focus: bool,
     focus: Option<FocusHandle>,
     label: Option<SharedString>,
     change: Option<Handler>,
     commit: Option<Handler>,
+    edit_finished: Option<Handler>,
+    cancel: Option<CancelHandler>,
     field: Option<FieldControlBinding>,
     input: NumberFieldInput,
     group: NumberFieldGroup,
     decrement: Option<NumberFieldStepper>,
     increment: Option<NumberFieldStepper>,
     scrub: Option<NumberFieldScrubArea>,
+    input_interaction: NumberFieldInputInteraction,
+    edit_focus_return: Option<FocusHandle>,
+    scrub_cursor: Option<ScrubCursor>,
+    interaction_error: Option<InteractionError>,
 }
 impl NumberField {
     pub fn new(id: impl Into<ElementId>, value: Option<f64>) -> Self {
@@ -635,22 +873,61 @@ impl NumberField {
                 small: 0.1,
                 large: 10.,
                 snap: false,
+                range_behavior: NumberFieldRangeBehavior::Clamp,
             },
             format: NumberFieldFormat::default(),
             disabled: false,
             read_only: false,
             wheel: false,
+            select_all_on_focus: false,
             focus: None,
             label: None,
             change: None,
             commit: None,
+            edit_finished: None,
+            cancel: None,
             field: None,
             input: NumberFieldInput::new(),
             group: NumberFieldGroup::new(),
             decrement: None,
             increment: None,
             scrub: None,
+            input_interaction: NumberFieldInputInteraction::Text,
+            edit_focus_return: None,
+            scrub_cursor: None,
+            interaction_error: None,
         }
+    }
+    pub fn range_behavior(mut self, behavior: NumberFieldRangeBehavior) -> Self {
+        self.constraints.range_behavior = behavior;
+        self
+    }
+    pub fn input_interaction(mut self, interaction: NumberFieldInputInteraction) -> Self {
+        if let NumberFieldInputInteraction::ScrubThenEdit {
+            pixel_sensitivity, ..
+        } = interaction
+        {
+            assert!(
+                pixel_sensitivity.is_finite() && pixel_sensitivity > 0.,
+                "NumberField: expected positive finite input scrub sensitivity, got {pixel_sensitivity}"
+            );
+        }
+        self.input_interaction = interaction;
+        self
+    }
+    pub fn scrub_cursor(
+        mut self,
+        cursor: impl Fn(&NumberFieldScrubFacts, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.scrub_cursor = Some(Rc::new(cursor));
+        self
+    }
+    pub fn on_interaction_error(
+        mut self,
+        report: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.interaction_error = Some(Rc::new(report));
+        self
     }
     pub fn min(mut self, value: f64) -> Self {
         self.constraints.min = Some(value);
@@ -692,6 +969,11 @@ impl NumberField {
         self.wheel = value;
         self
     }
+    /// Selects the numeric document when the shared text control gains focus.
+    pub fn select_all_on_focus(mut self, select: bool) -> Self {
+        self.select_all_on_focus = select;
+        self
+    }
     pub fn track_focus(mut self, value: &FocusHandle) -> Self {
         self.focus = Some(value.clone());
         self
@@ -720,6 +1002,11 @@ impl NumberField {
         self.scrub = Some(value);
         self
     }
+    /// Keeps focus within the owning native composite when a scrub editor finishes.
+    pub(crate) fn edit_focus_return(mut self, target: &FocusHandle) -> Self {
+        self.edit_focus_return = Some(target.clone());
+        self
+    }
     pub fn on_change(
         mut self,
         handler: impl Fn(&NumberFieldChange, &mut Window, &mut App) + 'static,
@@ -732,6 +1019,22 @@ impl NumberField {
         handler: impl Fn(&NumberFieldChange, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.commit = Some(Rc::new(handler));
+        self
+    }
+    /// Reports Enter or blur after controlled reconciliation, once per editing session.
+    /// Re-focusing or editing again begins another session, including unchanged values.
+    /// Empty or unfinished text reports no numeric value.
+    pub fn on_edit_finished(
+        mut self,
+        handler: impl Fn(&NumberFieldChange, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.edit_finished = Some(Rc::new(handler));
+        self
+    }
+    /// Owns Escape only when configured. Discards unfinished text without proposing a value.
+    /// Already accepted application-owned values are not rolled back.
+    pub fn on_cancel(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.cancel = Some(Rc::new(handler));
         self
     }
 }
@@ -768,35 +1071,110 @@ impl RenderOnce for NumberField {
         self.disabled |= crate::fieldset::controls_disabled(window);
         self.constraints.validate(self.value);
         let runtime =
-            window.use_keyed_state((self.id.clone(), "number-runtime"), cx, |_, cx| Runtime {
-                accepted: self.value,
-                draft: self.format.text(self.value),
-                dirty: false,
-                pending: None,
-                constraints: self.constraints,
-                format: self.format.clone(),
-                disabled: self.disabled,
-                read_only: self.read_only,
-                focus: self.focus.clone().unwrap_or_else(|| cx.focus_handle()),
-                change: None,
-                commit: None,
-                field: None,
-                implicit_submit: None,
-                gesture: None,
-                repeat: None,
-                wheel: 0.,
-                finished: None,
+            window.use_keyed_state((self.id.clone(), "number-runtime"), cx, |window, cx| {
+                let focus = self.focus.clone().unwrap_or_else(|| cx.focus_handle());
+                let focus_subscription =
+                    cx.on_focus(&focus, window, |runtime: &mut Runtime, window, cx| {
+                        runtime.edit_finished_for_focus = false;
+                        if runtime.input_scrub.is_none()
+                            && runtime.input_mode == NumberFieldInputMode::Rest
+                            && !matches!(
+                                runtime.input_interaction,
+                                NumberFieldInputInteraction::Text
+                            )
+                        {
+                            runtime.input_mode = NumberFieldInputMode::Editing;
+                            if let Some(document) = runtime.document.clone() {
+                                document.select_all(window, cx);
+                            }
+                            cx.notify();
+                        }
+                    });
+                let release_subscription =
+                    cx.on_release_in(window, |runtime: &mut Runtime, window, cx| {
+                        if let Some(scrub) = runtime.input_scrub.take() {
+                            if window.pointer_lock() == Some(scrub.session) {
+                                if let Err(error) = window.unlock_pointer(scrub.session) {
+                                    if let Some(report) = &runtime.report_interaction_error {
+                                        report(
+                                            &format!(
+                                                "NumberField teardown release pointer lock: {error}"
+                                            )
+                                            .into(),
+                                            window,
+                                            cx,
+                                        );
+                                    } else {
+                                        eprintln!(
+                                            "NumberField teardown release pointer lock: {error}"
+                                        );
+                                    }
+                                }
+                                window.release_pointer();
+                            }
+                        }
+                    });
+                Runtime {
+                    accepted: self.value,
+                    draft: self.format.text(self.value),
+                    dirty: false,
+                    pending: None,
+                    constraints: self.constraints,
+                    format: self.format.clone(),
+                    disabled: self.disabled,
+                    read_only: self.read_only,
+                    focus,
+                    change: None,
+                    commit: None,
+                    edit_finished: None,
+                    cancel: None,
+                    edit_finished_for_focus: false,
+                    pending_edit_finished: None,
+                    _focus_subscription: focus_subscription,
+                    field: None,
+                    implicit_submit: None,
+                    gesture: None,
+                    repeat: None,
+                    wheel: 0.,
+                    input_interaction: self.input_interaction,
+                    edit_focus_return: self.edit_focus_return.clone(),
+                    input_mode: NumberFieldInputMode::Rest,
+                    input_scrub: None,
+                    document: None,
+                    interaction_error: None,
+                    report_interaction_error: None,
+                    _release_subscription: release_subscription,
+                    finished: None,
+                }
             });
-        if (self.disabled || self.read_only) && runtime.read(cx).gesture.is_some() {
+        if (self.disabled || self.read_only)
+            && runtime.read(cx).gesture.is_some()
+            && runtime.read(cx).input_scrub.is_none()
+        {
             window.release_pointer();
         }
-        let committed = runtime.update(cx, |r, _| {
+        let (committed, edit_finished) = runtime.update(cx, |r, cx| {
+            if r.input_scrub
+                .as_ref()
+                .is_some_and(|scrub| window.pointer_lock() != Some(scrub.session))
+                || ((self.disabled
+                    || self.read_only
+                    || r.input_interaction != self.input_interaction)
+                    && r.input_scrub.is_some())
+            {
+                r.stop_input_scrub(window, cx);
+            }
+            r.input_interaction = self.input_interaction;
+            r.edit_focus_return = self.edit_focus_return.clone();
+            r.report_interaction_error = self.interaction_error;
             r.constraints = self.constraints;
             r.format = self.format.clone();
             r.disabled = self.disabled;
             r.read_only = self.read_only;
             r.change = self.change;
             r.commit = self.commit;
+            r.edit_finished = self.edit_finished;
+            r.cancel = self.cancel;
             r.field = self.field.clone();
             r.implicit_submit = crate::form::submit_action(window, crate::FormSubmitReason::Enter);
             if !r.editable() {
@@ -804,10 +1182,26 @@ impl RenderOnce for NumberField {
                 r.gesture = None;
                 r.finished = None;
             }
-            r.reconcile(self.value)
+            let committed = r.reconcile(self.value);
+            let edit_finished =
+                r.pending_edit_finished
+                    .take()
+                    .map(|(reason, parsed)| NumberFieldChange {
+                        value: match parsed {
+                            NumberFieldParse::Incomplete | NumberFieldParse::Invalid => None,
+                            NumberFieldParse::Empty | NumberFieldParse::Value(_) => r.accepted,
+                        },
+                        reason,
+                    });
+            (committed, edit_finished)
         });
         if let Some(change) = committed {
             if let Some(handler) = runtime.read(cx).commit.clone() {
+                window.defer(cx, move |window, cx| handler(&change, window, cx));
+            }
+        }
+        if let Some(change) = edit_finished {
+            if let Some(handler) = runtime.read(cx).edit_finished.clone() {
                 window.defer(cx, move |window, cx| handler(&change, window, cx));
             }
         }
@@ -816,6 +1210,11 @@ impl RenderOnce for NumberField {
             (self.id.clone(), "number-input"),
             runtime.read(cx).draft.clone(),
         )
+        .select_all_on_focus(
+            self.select_all_on_focus
+                && matches!(self.input_interaction, NumberFieldInputInteraction::Text),
+        )
+        .text_alignment(self.input.text_alignment)
         .placeholder(self.input.placeholder)
         .composite(TextComposite {
             value: runtime.read(cx).draft.clone(),
@@ -832,17 +1231,51 @@ impl RenderOnce for NumberField {
                     runtime.update(cx, |r, cx| r.command(command, window, cx))
                 }
             }),
-            decorate: None,
+            decorate: Some(Box::new({
+                let runtime = runtime.clone();
+                let owner: ElementId = (self.id.clone(), "input-scrub").into();
+                move |shell, document, _, cx| {
+                    runtime.update(cx, |r, _| r.document = Some(document));
+                    if matches!(
+                        runtime.read(cx).input_interaction,
+                        NumberFieldInputInteraction::Text
+                    ) {
+                        shell
+                    } else {
+                        let cursor = if runtime.read(cx).input_scrub.is_some() {
+                            CursorStyle::None
+                        } else if runtime.read(cx).input_mode == NumberFieldInputMode::Editing {
+                            CursorStyle::IBeam
+                        } else {
+                            CursorStyle::ResizeLeftRight
+                        };
+                        shell
+                            .relative()
+                            .cursor(cursor)
+                            .child(input_scrub_surface(owner, runtime))
+                    }
+                }
+            })),
         })
         .on_blur({
             let runtime = runtime.clone();
             move |window, cx| {
                 runtime.update(cx, |r, cx| {
-                    r.finish(NumberFieldChangeReason::Blur, window, cx)
+                    if r.input_scrub.is_some() {
+                        r.stop_input_scrub(window, cx);
+                        return;
+                    }
+                    if !matches!(r.input_interaction, NumberFieldInputInteraction::Text) {
+                        r.input_mode = NumberFieldInputMode::Rest;
+                    }
+                    r.finish_editing(NumberFieldChangeReason::Blur, window, cx)
                 })
             }
         });
         *input.style() = self.input.style;
+        if let Some(appearance) = self.input.appearance {
+            input = input.appearance(appearance);
+        }
         if let Some(style) = self.input.focus {
             input = input.focus(|_| style);
         }
@@ -879,17 +1312,29 @@ impl RenderOnce for NumberField {
             });
         }
         let mut group = self.group.element;
-        if let Some(part) = self.decrement {
-            group = group.child(stepper(
+        if self.disabled {
+            if let Some(style) = self.group.disabled_style {
+                group.style().refine(&style);
+            }
+        }
+        let mut decrement_overlay = None;
+        if let Some(mut part) = self.decrement {
+            let overlay = part.element.style().position == Some(gpui::Position::Absolute);
+            let element = stepper(
                 part,
                 -1.,
                 (self.id.clone(), "decrement").into(),
                 runtime.clone(),
                 window,
                 cx,
-            ));
+            );
+            if overlay {
+                decrement_overlay = Some(element);
+            } else {
+                group = group.child(element);
+            }
         }
-        group = group.child(input);
+        group = group.child(input).children(decrement_overlay);
         if let Some(part) = self.increment {
             group = group.child(stepper(
                 part,
@@ -903,7 +1348,7 @@ impl RenderOnce for NumberField {
         let mut root = self.element;
         if let Some(part) = self.scrub {
             let pointer = pointer_surface(
-                (self.id, "scrub").into(),
+                (self.id.clone(), "scrub").into(),
                 PointerKind::Scrub,
                 part.sensitivity,
                 runtime.clone(),
@@ -916,7 +1361,471 @@ impl RenderOnce for NumberField {
                     .child(pointer),
             );
         }
-        root.child(group)
+        root = root.child(group);
+        if let Some(message) = runtime
+            .read(cx)
+            .interaction_error
+            .clone()
+            .filter(|_| runtime.read(cx).report_interaction_error.is_none())
+        {
+            root = root.child(
+                div()
+                    .id((self.id.clone(), "interaction-error"))
+                    .role(gpui::accesskit::Role::Alert)
+                    .aria_label(message.clone())
+                    .child(message),
+            );
+        }
+        let cursor_position = runtime
+            .read(cx)
+            .input_scrub
+            .as_ref()
+            .map(|scrub| scrub.position);
+        if let (Some(cursor), Some(position)) = (self.scrub_cursor, cursor_position) {
+            let facts = NumberFieldScrubFacts {
+                mode: runtime.read(cx).input_mode,
+                virtual_cursor: Some(position),
+            };
+            let element = cursor(&facts, window, cx);
+            root = root.child(
+                deferred(scrub_cursor_surface(element, position))
+                    .with_clipping(DeferredClipping::Viewport)
+                    .priority(usize::MAX),
+            );
+        }
+        root
+    }
+}
+
+fn input_scrub_surface(owner: ElementId, runtime: Entity<Runtime>) -> impl IntoElement {
+    canvas(
+        {
+            let runtime = runtime.clone();
+            move |bounds, window, cx| {
+                // Editing has no overlay hitbox: caret/selection/IME stay in TextControl.
+                (runtime.read(cx).editable()
+                    && runtime.read(cx).input_mode != NumberFieldInputMode::Editing)
+                    .then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal))
+            }
+        },
+        move |_, hitbox, window, cx| {
+            let Some(hitbox) = hitbox else {
+                return;
+            };
+            if let Some(session) = runtime.read(cx).input_scrub.as_ref().map(|s| s.session) {
+                if let Err(error) = window.retain_pointer_lock(session, hitbox.id) {
+                    runtime.update(cx, |r, cx| {
+                        r.report_pointer_error("retain pointer lock", error, window, cx);
+                        r.stop_input_scrub(window, cx);
+                    });
+                }
+            }
+            let r = runtime.clone();
+            let down_owner = owner.clone();
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if !phase.capture()
+                    || event.button != MouseButton::Left
+                    || !hitbox.is_hovered(window)
+                    || !r.read(cx).editable()
+                    || r.read(cx).input_mode != NumberFieldInputMode::Rest
+                {
+                    return;
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+                let previous_focus = window.focused(cx);
+                r.update(cx, |r, cx| {
+                    // A focus change cancels an existing lock. Mark pointer focus first,
+                    // then focus before acquiring this gesture's session.
+                    r.input_mode = NumberFieldInputMode::Pressed;
+                    r.focus.focus(window, cx);
+                });
+                window.capture_pointer(hitbox.id);
+                let session = match window.lock_pointer(hitbox.id) {
+                    Ok(session) => session,
+                    Err(error) => {
+                        window.release_pointer();
+                        r.update(cx, |r, cx| {
+                            r.input_mode = NumberFieldInputMode::Rest;
+                            r.report_pointer_error("acquire pointer lock", error, window, cx)
+                        });
+                        if let Some(previous_focus) = previous_focus {
+                            previous_focus.focus(window, cx);
+                        } else {
+                            window.blur(cx);
+                        }
+                        return;
+                    }
+                };
+                r.update(cx, |r, cx| {
+                    r.interaction_error = None;
+                    r.input_mode = NumberFieldInputMode::Pressed;
+                    r.input_scrub = Some(InputScrub {
+                        session,
+                        residual: 0.,
+                        moved: false,
+                        position: event.position,
+                    });
+                    r.gesture = Some(Gesture {
+                        owner: down_owner.clone(),
+                        kind: PointerKind::Scrub,
+                        x: event.position.x,
+                        residual: 0.,
+                        initial: r.accepted,
+                        reason: NumberFieldChangeReason::Scrub,
+                    });
+                    window.refresh();
+                    cx.notify();
+                });
+            });
+            let r = runtime.clone();
+            let move_owner = owner.clone();
+            window.on_mouse_event(move |event: &RelativeMouseMoveEvent, phase, window, cx| {
+                if !phase.capture()
+                    || !r
+                        .read(cx)
+                        .gesture
+                        .as_ref()
+                        .is_some_and(|g| g.owner == move_owner)
+                {
+                    return;
+                }
+                r.update(cx, |r, cx| {
+                    if !r.editable() || event.pressed_button != Some(MouseButton::Left) {
+                        r.stop_input_scrub(window, cx);
+                        return;
+                    }
+                    let NumberFieldInputInteraction::ScrubThenEdit {
+                        direction,
+                        pixel_sensitivity,
+                    } = r.input_interaction
+                    else {
+                        return;
+                    };
+                    let Some(scrub) = &mut r.input_scrub else {
+                        return;
+                    };
+                    if window.pointer_lock() != Some(scrub.session) {
+                        r.stop_input_scrub(window, cx);
+                        return;
+                    }
+                    scrub.position =
+                        wrap_cursor(scrub.position + event.delta, window.viewport_size());
+                    scrub.residual += f32::from(match direction {
+                        Axis::Horizontal => event.delta.x,
+                        Axis::Vertical => -event.delta.y,
+                    });
+                    let ticks = (scrub.residual / pixel_sensitivity).trunc();
+                    scrub.residual -= ticks * pixel_sensitivity;
+                    if ticks != 0. {
+                        scrub.moved = true;
+                        r.input_mode = NumberFieldInputMode::Scrubbing;
+                        r.step(
+                            ticks as f64,
+                            event.modifiers,
+                            NumberFieldChangeReason::Scrub,
+                            window,
+                            cx,
+                        );
+                    }
+                    window.refresh();
+                    cx.notify();
+                });
+                cx.stop_propagation();
+            });
+            let r = runtime;
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase.capture()
+                    && event.button == MouseButton::Left
+                    && r.read(cx)
+                        .gesture
+                        .as_ref()
+                        .is_some_and(|g| g.owner == owner)
+                {
+                    r.update(cx, |r, cx| r.complete_input_scrub(window, cx));
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size(relative(1.))
+}
+
+fn wrap_cursor(position: Point<Pixels>, viewport: gpui::Size<Pixels>) -> Point<Pixels> {
+    point(
+        if viewport.width > px(0.) {
+            px(f32::from(position.x).rem_euclid(f32::from(viewport.width)))
+        } else {
+            px(0.)
+        },
+        if viewport.height > px(0.) {
+            px(f32::from(position.y).rem_euclid(f32::from(viewport.height)))
+        } else {
+            px(0.)
+        },
+    )
+}
+
+fn scrub_cursor_surface(mut child: AnyElement, position: Point<Pixels>) -> impl IntoElement {
+    canvas(
+        move |_, window, cx| {
+            let natural = child.layout_as_root(
+                size(AvailableSpace::MinContent, AvailableSpace::MinContent),
+                window,
+                cx,
+            );
+            if natural.width <= px(0.) || natural.height <= px(0.) {
+                return None;
+            }
+            let desired = Bounds::new(
+                position - point(natural.width / 2., natural.height / 2.),
+                natural,
+            );
+            let local = window.window_to_element(desired)?;
+            let factor = point(
+                f32::from(local.size.width) / f32::from(natural.width),
+                f32::from(local.size.height) / f32::from(natural.height),
+            );
+            // Inverse visual scaling, rather than layout constraints, also handles fixed-size icons.
+            window.with_element_scale_xy(local.origin, factor, |window| {
+                window.with_inert_content(|window| child.prepaint_at(local.origin, window, cx));
+            });
+            Some((child, local.origin, factor))
+        },
+        |_, prepared, window, cx| {
+            if let Some((mut child, origin, factor)) = prepared {
+                window.with_element_scale_xy(origin, factor, |window| {
+                    window.with_inert_content(|window| child.paint(window, cx));
+                });
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size(px(0.))
+}
+
+#[cfg(test)]
+mod editing_lifecycle_tests {
+    use super::*;
+    use crate::{
+        Button,
+        test_support::{draw, key},
+    };
+    use gpui::{Context, Render, TestAppContext, VisualTestContext, point};
+
+    gpui::actions!(number_edit_lifecycle, [AncestorEscape]);
+
+    struct Example {
+        value: Option<f64>,
+        focus: FocusHandle,
+        after: FocusHandle,
+        cancelled: usize,
+        ancestor: usize,
+        finished: Vec<NumberFieldChange>,
+        owns_cancel: bool,
+        rejects: bool,
+    }
+    impl Render for Example {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mut number = NumberField::new("editor", self.value)
+                .select_all_on_focus(true)
+                .track_focus(&self.focus)
+                .input(NumberFieldInput::new().w(px(200.)).h(px(32.)))
+                .on_change(cx.listener(|view, change: &NumberFieldChange, _, cx| {
+                    if !view.rejects {
+                        view.value = change.value;
+                    }
+                    cx.notify();
+                }))
+                .on_edit_finished(cx.listener(|view, change: &NumberFieldChange, _, cx| {
+                    view.finished.push(change.clone());
+                    cx.notify();
+                }));
+            if self.owns_cancel {
+                let cancel = cx.listener(|view, _: &(), _, cx| {
+                    view.cancelled += 1;
+                    cx.notify();
+                });
+                number = number.on_cancel(move |window, cx| cancel(&(), window, cx));
+            }
+            div()
+                .id("number-edit-owner")
+                .key_context("NumberEditOwner")
+                .on_action(cx.listener(|view, _: &AncestorEscape, _, cx| {
+                    view.ancestor += 1;
+                    cx.notify();
+                }))
+                .p(px(20.))
+                .flex()
+                .flex_col()
+                .child(number)
+                .child(Button::new("after").track_focus(&self.after).child("After"))
+        }
+    }
+    fn frame(cx: &mut VisualTestContext) {
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+    }
+    fn setup(cx: &mut TestAppContext) -> (Entity<Example>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            cx.bind_keys([gpui::KeyBinding::new(
+                "escape",
+                AncestorEscape,
+                Some("NumberEditOwner"),
+            )])
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| Example {
+            value: Some(12.),
+            focus: cx.focus_handle(),
+            after: cx.focus_handle(),
+            cancelled: 0,
+            ancestor: 0,
+            finished: Vec::new(),
+            owns_cancel: false,
+            rejects: false,
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.read(cx).focus.clone().focus(window, cx);
+        });
+        frame(cx);
+        (view, cx)
+    }
+    fn blur(view: &Entity<Example>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| view.read(cx).after.clone().focus(window, cx));
+        frame(cx);
+    }
+    fn focus(view: &Entity<Example>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| view.read(cx).focus.clone().focus(window, cx));
+        frame(cx);
+    }
+
+    #[gpui::test]
+    fn select_all_uses_shared_text_focus_for_programmatic_and_pointer_entry(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        cx.simulate_input("3");
+        frame(cx);
+        assert_eq!(view.read_with(cx, |view, _| view.value), Some(3.));
+        blur(&view, cx);
+        view.update(cx, |view, cx| {
+            view.value = Some(12.);
+            cx.notify();
+        });
+        frame(cx);
+        cx.simulate_click(point(px(70.), px(35.)), Modifiers::default());
+        frame(cx);
+        cx.simulate_input("4");
+        frame(cx);
+        assert_eq!(view.read_with(cx, |view, _| view.value), Some(4.));
+    }
+
+    #[gpui::test]
+    fn enter_then_blur_reports_one_finish_and_refocus_allows_another(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        key(cx, "enter");
+        frame(cx);
+        assert_eq!(
+            view.read_with(cx, |view, _| view.finished.clone()),
+            vec![NumberFieldChange {
+                value: Some(12.),
+                reason: NumberFieldChangeReason::Keyboard
+            }]
+        );
+        blur(&view, cx);
+        assert_eq!(view.read_with(cx, |view, _| view.finished.len()), 1);
+        focus(&view, cx);
+        cx.simulate_input("5");
+        frame(cx);
+        key(cx, "enter");
+        frame(cx);
+        blur(&view, cx);
+        assert_eq!(view.read_with(cx, |view, _| view.finished.len()), 2);
+        focus(&view, cx);
+        cx.simulate_input("6");
+        frame(cx);
+        blur(&view, cx);
+        assert_eq!(
+            view.read_with(cx, |view, _| view.finished.last().cloned()),
+            Some(NumberFieldChange {
+                value: Some(6.),
+                reason: NumberFieldChangeReason::Blur
+            })
+        );
+    }
+
+    #[gpui::test]
+    fn escape_is_owned_only_when_cancel_is_set_and_cancel_suppresses_blur_finish(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        key(cx, "escape");
+        frame(cx);
+        assert_eq!(
+            view.read_with(cx, |view, _| (view.cancelled, view.ancestor)),
+            (0, 1)
+        );
+        view.update(cx, |view, cx| {
+            view.owns_cancel = true;
+            cx.notify();
+        });
+        frame(cx);
+        cx.simulate_input("-");
+        frame(cx);
+        key(cx, "escape");
+        frame(cx);
+        assert_eq!(
+            view.read_with(cx, |view, _| (view.cancelled, view.ancestor)),
+            (1, 1)
+        );
+        assert_eq!(view.read_with(cx, |view, _| view.value), Some(12.));
+        blur(&view, cx);
+        assert!(view.read_with(cx, |view, _| view.finished.is_empty()));
+        view.update(cx, |view, cx| {
+            view.owns_cancel = false;
+            cx.notify();
+        });
+        focus(&view, cx);
+        key(cx, "escape");
+        frame(cx);
+        assert_eq!(
+            view.read_with(cx, |view, _| (view.cancelled, view.ancestor)),
+            (1, 2)
+        );
+    }
+
+    #[gpui::test]
+    fn finish_reports_the_reconciled_controlled_value_when_edits_are_rejected(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx);
+        view.update(cx, |view, cx| {
+            view.rejects = true;
+            cx.notify();
+        });
+        frame(cx);
+        cx.simulate_input("7");
+        frame(cx);
+        key(cx, "enter");
+        frame(cx);
+        assert_eq!(
+            view.read_with(cx, |view, _| view.finished.last().cloned()),
+            Some(NumberFieldChange {
+                value: Some(12.),
+                reason: NumberFieldChangeReason::Keyboard
+            })
+        );
+        blur(&view, cx);
+        assert_eq!(view.read_with(cx, |view, _| view.finished.len()), 1);
     }
 }
 fn stepper(
@@ -940,8 +1849,7 @@ fn stepper(
         .element
         .id(id.clone())
         .role(gpui::Role::Button)
-        .aria_label(part.label)
-        .relative();
+        .aria_label(part.label);
     if disabled {
         if let Some(style) = part.disabled {
             control.element.style().refine(&style);
@@ -975,6 +1883,9 @@ fn stepper(
         runtime,
         !disabled,
     ));
+    if let Some(transition) = part.transition {
+        control.element = control.element.transition(transition);
+    }
     control.render(DisabledFocus::RetainCurrent, window, cx)
 }
 fn step_reason(direction: f64) -> NumberFieldChangeReason {
@@ -1276,6 +2187,7 @@ mod tests {
             small: 0.01,
             large: 1.,
             snap: false,
+            range_behavior: NumberFieldRangeBehavior::Clamp,
         };
         assert_eq!(c.stepped(None, 1., Modifiers::default()), 0.);
         assert_eq!(c.stepped(Some(0.2), 1., Modifiers::default()), 0.3);
@@ -1870,6 +2782,342 @@ mod tests {
             &*seen.borrow(),
             &[String::from("二")],
             "the caller parser receives the original native input glyph exactly once"
+        );
+    }
+    struct OverlayHarness {
+        value: Option<f64>,
+        focus: FocusHandle,
+        disabled: bool,
+        state: Rc<std::cell::Cell<Option<TextInputState>>>,
+    }
+    impl Render for OverlayHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let state = self.state.clone();
+            let mut group = NumberFieldGroup::new().relative().w(px(200.)).h(px(36.));
+            group.element = group.element.debug_selector(|| "overlay-group".into());
+            let mut decrement = NumberFieldStepper::new("Decrease")
+                .absolute()
+                .right(px(32.))
+                .top(px(4.))
+                .size(px(28.))
+                .child("−");
+            decrement.element = decrement
+                .element
+                .debug_selector(|| "overlay-decrement".into());
+            let mut increment = NumberFieldStepper::new("Increase")
+                .absolute()
+                .right(px(4.))
+                .top(px(4.))
+                .size(px(28.))
+                .child("+");
+            increment.element = increment
+                .element
+                .debug_selector(|| "overlay-increment".into());
+            div().p(px(20.)).child(
+                NumberField::new("overlay-number", self.value)
+                    .min(1.)
+                    .max(2.)
+                    .track_focus(&self.focus)
+                    .disabled(self.disabled)
+                    .group(group)
+                    .input(NumberFieldInput::new().w(px(200.)).h(px(36.)).appearance(
+                        move |observed, _, _| {
+                            state.set(Some(observed));
+                            TextInputAppearance::default()
+                        },
+                    ))
+                    .decrement(decrement)
+                    .increment(increment)
+                    .on_change(cx.listener(|this, event: &NumberFieldChange, _, cx| {
+                        this.value = event.value;
+                        cx.notify();
+                    })),
+            )
+        }
+    }
+    #[gpui::test]
+    fn overlay_steppers_preserve_caller_position_bounds_and_native_focus(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| OverlayHarness {
+            value: Some(1.),
+            focus: cx.focus_handle(),
+            disabled: false,
+            state: Rc::new(std::cell::Cell::new(None)),
+        });
+        draw(cx);
+        let group = cx.debug_bounds("overlay-group").unwrap();
+        let decrement = cx.debug_bounds("overlay-decrement").unwrap();
+        let increment = cx.debug_bounds("overlay-increment").unwrap();
+        assert_eq!(increment.right(), group.right() - px(4.));
+        assert_eq!(decrement.right(), increment.left());
+        assert_eq!(increment.top(), group.top() + px(4.));
+        cx.simulate_click(increment.center(), gpui::Modifiers::default());
+        draw(cx);
+        assert_eq!(view.read_with(cx, |view, _| view.value), Some(2.));
+        assert!(cx.update(|window, cx| view.read(cx).focus.is_focused(window)));
+        cx.simulate_click(increment.center(), gpui::Modifiers::default());
+        draw(cx);
+        assert_eq!(view.read_with(cx, |view, _| view.value), Some(2.));
+        cx.simulate_click(decrement.center(), gpui::Modifiers::default());
+        draw(cx);
+        assert_eq!(view.read_with(cx, |view, _| view.value), Some(1.));
+    }
+    #[gpui::test]
+    fn numeric_appearance_receives_shared_pointer_focus_and_disabled_state(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, cx| OverlayHarness {
+            value: Some(1.),
+            focus: cx.focus_handle(),
+            disabled: false,
+            state: Rc::new(std::cell::Cell::new(None)),
+        });
+        draw(cx);
+        let point =
+            cx.debug_bounds("overlay-group").unwrap().origin + gpui::point(px(20.), px(18.));
+        cx.simulate_mouse_move(point, None, gpui::Modifiers::default());
+        draw(cx);
+        assert!(view.read_with(cx, |view, _| view.state.get().unwrap().hovered));
+        cx.simulate_click(point, gpui::Modifiers::default());
+        draw(cx);
+        assert!(view.read_with(cx, |view, _| view.state.get().unwrap().focused));
+        view.update(cx, |view, cx| {
+            view.disabled = true;
+            cx.notify();
+        });
+        draw(cx);
+        let state = view.read_with(cx, |view, _| view.state.get().unwrap());
+        assert!(state.disabled && !state.hovered);
+    }
+}
+
+#[cfg(test)]
+mod scrub_input_tests {
+    use super::*;
+    use crate::test_support::{draw, key};
+    use gpui::{Context, Render, TestAppContext, VisualTestContext};
+
+    struct Example {
+        value: Option<f64>,
+        focus: FocusHandle,
+        accept: bool,
+        disabled: bool,
+        visible: bool,
+        changes: Vec<NumberFieldChange>,
+        commits: Vec<NumberFieldChange>,
+        errors: Vec<SharedString>,
+    }
+    impl Render for Example {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mut root = div().p(px(20.));
+            if self.visible {
+                let mut field = NumberField::new("scrub-editor", self.value)
+                    .w(px(120.))
+                    .h(px(32.))
+                    .track_focus(&self.focus)
+                    .disabled(self.disabled)
+                    .input_interaction(NumberFieldInputInteraction::ScrubThenEdit {
+                        direction: Axis::Horizontal,
+                        pixel_sensitivity: 1.,
+                    })
+                    .input(NumberFieldInput::new().w(px(120.)).h(px(32.)))
+                    .on_change(cx.listener(|this, event: &NumberFieldChange, _, cx| {
+                        this.changes.push(event.clone());
+                        if this.accept {
+                            this.value = event.value;
+                        }
+                        cx.notify();
+                    }))
+                    .on_value_committed(cx.listener(|this, event: &NumberFieldChange, _, cx| {
+                        this.commits.push(event.clone());
+                        cx.notify();
+                    }));
+                let error = cx.listener(|this, message: &SharedString, _, cx| {
+                    this.errors.push(message.clone());
+                    cx.notify();
+                });
+                field = field
+                    .on_interaction_error(move |message, window, cx| error(message, window, cx));
+                field.element = field.element.debug_selector(|| "scrub-input".into());
+                root = root.child(field);
+            }
+            root
+        }
+    }
+    fn frame(cx: &mut VisualTestContext) {
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        cx.run_until_parked();
+    }
+    fn mount(
+        cx: &mut TestAppContext,
+        supported: bool,
+    ) -> (Entity<Example>, &mut VisualTestContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Example {
+            value: Some(12.),
+            focus: cx.focus_handle(),
+            accept: true,
+            disabled: false,
+            visible: true,
+            changes: Vec::new(),
+            commits: Vec::new(),
+            errors: Vec::new(),
+        });
+        let handle = cx.update(|window, _| {
+            window.activate_window();
+            window.window_handle()
+        });
+        cx.cx
+            .test_window(handle)
+            .simulate_pointer_lock_support(supported);
+        frame(cx);
+        (view, cx)
+    }
+    fn press(cx: &mut VisualTestContext) -> Point<Pixels> {
+        let bounds = cx.debug_bounds("scrub-input").unwrap();
+        assert_eq!(bounds.size, size(px(120.), px(32.)));
+        let p = bounds.center();
+        cx.simulate_mouse_move(p, None, Modifiers::default());
+        cx.simulate_mouse_down(p, MouseButton::Left, Modifiers::default());
+        p
+    }
+    fn motion(cx: &mut VisualTestContext, dx: f32, dy: f32, modifiers: Modifiers) {
+        cx.simulate_event(RelativeMouseMoveEvent {
+            delta: point(px(dx), px(dy)),
+            pressed_button: Some(MouseButton::Left),
+            modifiers,
+        });
+    }
+    #[gpui::test]
+    fn no_motion_click_enters_selected_text_editing(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx, true);
+        let p = press(cx);
+        assert!(cx.update(|window, _| window.pointer_lock().is_some()));
+        cx.simulate_mouse_up(p, MouseButton::Left, Modifiers::default());
+        frame(cx);
+        assert!(cx.update(|window, _| window.pointer_lock().is_none()));
+        cx.simulate_input("9");
+        frame(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.value), Some(9.));
+        key(cx, "escape");
+        frame(cx);
+        assert!(cx.update(|window, cx| !view.read(cx).focus.is_focused(window)));
+    }
+    #[gpui::test]
+    fn cumulative_relative_motion_commits_once_and_rejection_stays_controlled(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = mount(cx, true);
+        let p = press(cx);
+        assert!(cx.update(|window, _| window.pointer_lock().is_some()));
+        motion(cx, 0.4, 4., Modifiers::default());
+        frame(cx);
+        assert!(view.read_with(cx, |v, _| v.changes.is_empty()));
+        motion(cx, 0.7, 0., Modifiers::default());
+        frame(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.value), Some(13.));
+        cx.simulate_mouse_up(p, MouseButton::Left, Modifiers::default());
+        frame(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.commits.len()), 1);
+        assert_eq!(
+            view.read_with(cx, |v, _| v.commits[0].reason),
+            NumberFieldChangeReason::Scrub
+        );
+        view.update(cx, |v, cx| {
+            v.accept = false;
+            v.changes.clear();
+            v.commits.clear();
+            cx.notify();
+        });
+        frame(cx);
+        let p = press(cx);
+        motion(cx, 10., 0., Modifiers::default());
+        frame(cx);
+        cx.simulate_mouse_up(p, MouseButton::Left, Modifiers::default());
+        frame(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.value), Some(13.));
+        assert!(view.read_with(cx, |v, _| v.commits.is_empty()));
+    }
+    #[gpui::test]
+    fn disable_unmount_and_lock_loss_cancel_without_commit(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx, true);
+        press(cx);
+        assert!(cx.update(|window, _| window.pointer_lock().is_some()));
+        motion(cx, 2., 0., Modifiers::default());
+        frame(cx);
+        view.update(cx, |v, cx| {
+            v.disabled = true;
+            cx.notify();
+        });
+        frame(cx);
+        assert!(cx.update(|window, _| window.pointer_lock().is_none()));
+        assert!(view.read_with(cx, |v, _| v.commits.is_empty()));
+        view.update(cx, |v, cx| {
+            v.disabled = false;
+            cx.notify();
+        });
+        frame(cx);
+        press(cx);
+        let handle = cx.update(|window, _| window.window_handle());
+        cx.cx.test_window(handle).simulate_pointer_lock_loss();
+        frame(cx);
+        assert!(cx.update(|window, _| window.pointer_lock().is_none()));
+        press(cx);
+        view.update(cx, |v, cx| {
+            v.visible = false;
+            cx.notify();
+        });
+        frame(cx);
+        assert!(cx.update(|window, _| window.pointer_lock().is_none()));
+        assert!(view.read_with(cx, |v, _| v.commits.is_empty()));
+    }
+    #[gpui::test]
+    fn unsupported_lock_is_explicit_and_never_becomes_bounded_scrub(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx, false);
+        let p = press(cx);
+        cx.simulate_mouse_move(
+            p + point(px(20.), px(0.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_up(p, MouseButton::Left, Modifiers::default());
+        frame(cx);
+        assert!(view.read_with(cx, |v, _| !v.errors.is_empty()));
+        assert!(view.read_with(cx, |v, _| v.changes.is_empty()));
+        assert!(cx.update(|window, _| window.pointer_lock().is_none()));
+    }
+    #[test]
+    fn wrapping_preserves_inclusive_endpoints_and_normalizes_every_proposal() {
+        let c = Constraints {
+            min: Some(0.),
+            max: Some(360.),
+            step: 1.,
+            small: 0.1,
+            large: 10.,
+            snap: false,
+            range_behavior: NumberFieldRangeBehavior::Wrap,
+        };
+        for (value, expected) in [
+            (0., 0.),
+            (360., 360.),
+            (361., 1.),
+            (-1., 359.),
+            (720., 0.),
+            (721., 1.),
+        ] {
+            assert_eq!(c.normalize(value), expected);
+        }
+        assert_eq!(c.stepped(Some(360.), 1., Modifiers::default()), 1.);
+        assert_eq!(c.stepped(Some(0.), -1., Modifiers::default()), 359.);
+        assert!(
+            std::panic::catch_unwind(|| Constraints { max: None, ..c }.validate(None)).is_err()
+        );
+    }
+    #[test]
+    fn virtual_cursor_wraps_both_axes_including_negative_coordinates() {
+        assert_eq!(
+            wrap_cursor(point(px(-1.), px(102.)), size(px(100.), px(100.))),
+            point(px(99.), px(2.))
         );
     }
 }
