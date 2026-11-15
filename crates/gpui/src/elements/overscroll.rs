@@ -1,6 +1,6 @@
 //! Elastic displacement for the shared scrolling machinery. Viewport geometry stays fixed.
 use crate::{
-    App, Bounds, Hitbox, Pixels, Point, ScrollDelta, ScrollEvent, ScrollHandle, TouchPhase, Window,
+    App, Bounds, Hitbox, Pixels, Point, ScrollEvent, ScrollHandle, TouchPhase, Window,
     px,
 };
 use std::{
@@ -259,9 +259,9 @@ impl ElasticScroll {
         {
             return;
         }
-        let ScrollDelta::Pixels(_) = event.delta else {
+        if !event.is_continuous() {
             return;
-        };
+        }
         let hovered = hitbox.id.should_handle_scroll(window);
         let bounds = handle.bounds();
         let offset = handle.offset();
@@ -348,6 +348,7 @@ fn schedule_frame(elastic: &ElasticScroll, index: usize, owner: crate::EntityId,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ScrollDelta;
     use std::time::Duration;
 
     use crate::{
@@ -463,6 +464,57 @@ mod tests {
         gesture(cx, point(px(0.), px(40.)), TouchPhase::Started);
         assert_eq!(cx.debug_bounds("native").unwrap(), viewport);
         assert!(cx.debug_bounds("target").unwrap().top() > target.top());
+    }
+
+    #[crate::test]
+    fn native_nested_fling_keeps_parent_stationary(cx: &mut TestAppContext) {
+        struct NestedAxes {
+            outer: ScrollHandle,
+            inner: ScrollHandle,
+        }
+        impl Render for NestedAxes {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .id("outer")
+                    .w(px(240.))
+                    .h(px(180.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.outer)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .id("inner")
+                                    .w(px(200.))
+                                    .h(px(100.))
+                                    .flex_none()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.inner)
+                                    .child(div().w(px(200.)).h(px(600.))),
+                            )
+                            .child(div().h(px(500.)).flex_none()),
+                    )
+            }
+        }
+        let outer = ScrollHandle::new();
+        let inner = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view(|_, _| NestedAxes {
+            outer: outer.clone(),
+            inner: inner.clone(),
+        });
+        draw(cx);
+        for (phase, delta) in [
+            (TouchPhase::Started, 0.),
+            (TouchPhase::Moved, -80.),
+            (TouchPhase::Ended, 0.),
+            (TouchPhase::Moved, -450.),
+            (TouchPhase::Moved, -40.),
+        ] { gesture(cx, point(px(0.), px(delta)), phase); }
+        assert_eq!(inner.offset().y, -inner.max_offset().y);
+        assert_eq!(outer.offset().y, px(0.), "An inner fling must not move its native parent");
+        assert_eq!(outer.overscroll_offset().y, px(0.));
     }
 
     #[crate::test]

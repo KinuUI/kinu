@@ -31,9 +31,10 @@ use gpui::{
     ExternalPaths, FileDropEvent, ForegroundExecutor, FrameRequestSource, KeyDownEvent, Keystroke,
     Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, PlatformAtlas, PlatformDisplay, PlatformFrameSignal, PlatformInput,
-    PlatformInputHandler, PlatformSurfaceAttachment, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions,
-    SharedString, Size, SystemWindowTab, WindowAppearance, WindowBackgroundAppearance,
-    WindowBounds, WindowControlArea, WindowKind, WindowParams, WindowVisibility, point, px, size,
+    PlatformInputHandler, PlatformSurfaceAttachment, PlatformWindow, Point, PromptButton,
+    PromptLevel, RequestFrameOptions, SharedString, Size, SystemWindowTab, WindowAppearance,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind, WindowParams,
+    WindowVisibility, point, px, size,
 };
 #[cfg(any(test, feature = "test-support"))]
 use image::RgbaImage;
@@ -41,7 +42,12 @@ use image::RgbaImage;
 use core_foundation::base::{CFRelease, CFTypeRef};
 use core_foundation_sys::base::CFEqual;
 use core_foundation_sys::number::{CFBooleanGetValue, CFBooleanRef};
-use core_graphics::display::{CGDirectDisplayID, CGRect};
+use core_graphics::{
+    display::{CGDirectDisplayID, CGRect, CGDisplay},
+    event::CGEvent,
+    event_source::{CGEventSource, CGEventSourceStateID},
+    geometry::CGPoint,
+};
 use ctor::ctor;
 use futures::channel::oneshot;
 use gpui_util::ResultExt;
@@ -49,6 +55,7 @@ use objc::{
     class,
     declare::ClassDecl,
     msg_send,
+    rc::StrongPtr,
     runtime::{BOOL, Class, NO, Object, Protocol, Sel, YES},
     sel, sel_impl,
 };
@@ -68,7 +75,7 @@ use parking_lot::Mutex;
 use raw_window_handle as rwh;
 use smallvec::SmallVec;
 use std::{
-    cell::Cell,
+    cell::{Cell, OnceCell},
     ffi::{CStr, CString, c_void},
     mem,
     ops::Range,
@@ -146,7 +153,11 @@ extern "C" fn overlay_hit_test(this: &Object, _: Sel, location: NSPoint) -> id {
             let flipped: BOOL = msg_send![view, isFlipped];
             (local, height, flipped)
         };
-        let y = if flipped == YES { local.y } else { height - local.y };
+        let y = if flipped == YES {
+            local.y
+        } else {
+            height - local.y
+        };
         if !bounds.contains(&gpui::point(gpui::px(local.x as f32), gpui::px(y as f32))) {
             return nil;
         }
@@ -343,26 +354,32 @@ unsafe fn build_classes() {
             );
             decl.register()
         };
-    extern "C" fn backing_layer(_: &Object, _: Sel) -> id {
-        unsafe {
-            let layer: id = msg_send![class!(CABackdropLayer), layer];
-            let _: () = msg_send![layer, setAllowsGroupBlending: YES];
-            let _: () = msg_send![layer, setAllowsGroupOpacity: YES];
-            let _: () = msg_send![layer, setIgnoresOffscreenGroups: YES];
-            let _: () = msg_send![layer, setAllowsInPlaceFiltering: NO];
-            let _: () = msg_send![layer, setScale: 0.25f64];
-            layer
+        extern "C" fn backing_layer(_: &Object, _: Sel) -> id {
+            unsafe {
+                let layer: id = msg_send![class!(CABackdropLayer), layer];
+                let _: () = msg_send![layer, setAllowsGroupBlending: YES];
+                let _: () = msg_send![layer, setAllowsGroupOpacity: YES];
+                let _: () = msg_send![layer, setIgnoresOffscreenGroups: YES];
+                let _: () = msg_send![layer, setAllowsInPlaceFiltering: NO];
+                let _: () = msg_send![layer, setScale: 0.25f64];
+                layer
+            }
         }
-    }
 
-    extern "C" fn passthrough(_: &Object, _: Sel, _: NSPoint) -> id {
-        nil
-    }
+        extern "C" fn passthrough(_: &Object, _: Sel, _: NSPoint) -> id {
+            nil
+        }
 
         BACKDROP_VIEW_CLASS = {
             let mut decl = ClassDecl::new("KinuBackdropView", class!(NSView)).unwrap();
-            decl.add_method(sel!(makeBackingLayer), backing_layer as extern "C" fn(&Object, Sel) -> id);
-            decl.add_method(sel!(hitTest:), passthrough as extern "C" fn(&Object, Sel, NSPoint) -> id);
+            decl.add_method(
+                sel!(makeBackingLayer),
+                backing_layer as extern "C" fn(&Object, Sel) -> id,
+            );
+            decl.add_method(
+                sel!(hitTest:),
+                passthrough as extern "C" fn(&Object, Sel, NSPoint) -> id,
+            );
             decl.register()
         };
         OVERLAY_VIEW_CLASS = {
@@ -523,6 +540,7 @@ pub(crate) unsafe fn set_active_window_cursor_style(style: CursorStyle) {
 
         let window_state = get_window_state(&*active_window);
         let mut window_state = window_state.lock();
+        trace_native_cursor("request-before", window_state.cursor_style, style);
         if window_state.cursor_style != style {
             window_state.cursor_style = style;
             let _: () = msg_send![
@@ -530,6 +548,7 @@ pub(crate) unsafe fn set_active_window_cursor_style(style: CursorStyle) {
                 invalidateCursorRectsForView: window_state.native_view.as_ptr()
             ];
         }
+        trace_native_cursor("request-after", window_state.cursor_style, style);
     }
 }
 
@@ -794,6 +813,7 @@ struct MacWindowState {
     last_key_equivalent: Option<KeyDownEvent>,
     last_left_mouse_down_event: Option<Retained<Objc2Object>>,
     synthetic_drag_counter: usize,
+    pointer_lock: Option<MacPointerLock>,
     traffic_light_position: Option<Point<Pixels>>,
     traffic_light_frames: Option<TrafficLightFrames>,
     pre_fullscreen_traffic_light_frames: Option<TrafficLightFrames>,
@@ -824,6 +844,33 @@ struct MacWindowState {
     sheet_parent: Option<id>,
 }
 
+// Core Graphics disassociates the process cursor, not an individual NSWindow.
+static POINTER_LOCK_OWNER: Mutex<Option<u64>> = Mutex::new(None);
+
+struct MacPointerLock {
+    session: u64,
+    origin: CGPoint,
+}
+
+impl MacWindowState {
+    fn release_pointer_lock(&mut self) -> anyhow::Result<()> {
+        let Some(session) = self.pointer_lock.as_ref() else { return Ok(()); };
+        let mut owner = POINTER_LOCK_OWNER.lock();
+        anyhow::ensure!(*owner == Some(session.session), "native pointer-lock owner mismatch: session={}", session.session);
+        let warp = CGDisplay::warp_mouse_cursor_position(session.origin);
+        // Always attempt reassociation, even if the saved display point is no longer valid.
+        let associate = CGDisplay::associate_mouse_and_mouse_cursor_position(true);
+        if let Err(status) = associate {
+            anyhow::bail!("failed to reassociate pointer: session={}, status={status}, warp={warp:?}", session.session);
+        }
+        let id = session.session;
+        *owner = None;
+        self.pointer_lock = None;
+        self.synthetic_drag_counter = self.synthetic_drag_counter.wrapping_add(1);
+        warp.map_err(|status| anyhow::anyhow!("failed to restore pointer position: session={id}, status={status}"))
+    }
+}
+
 struct MacGpuiSurface {
     view: NonNull<Object>,
     renderer: renderer::Renderer,
@@ -843,9 +890,10 @@ impl MacGpuiSurface {
             for (index, blur) in blurs.iter().enumerate() {
                 if index == self.backdrops.len() {
                     let view: id = msg_send![BACKDROP_VIEW_CLASS, alloc];
-                    let view = NSView::initWithFrame_(view, NSRect::new(
-                        NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0),
-                    ));
+                    let view = NSView::initWithFrame_(
+                        view,
+                        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0)),
+                    );
                     view.setWantsLayer(YES);
                     parent.addSubview_(view.autorelease());
                     self.backdrops.push((view, -1.0));
@@ -857,24 +905,30 @@ impl MacGpuiSurface {
                 let width = logical(bounds.size.width.0).max(0.0);
                 let rect_height = logical(bounds.size.height.0).max(0.0);
                 let frame = NSRect::new(
-                    NSPoint::new(logical(bounds.origin.x.0), height - logical(bounds.origin.y.0) - rect_height),
+                    NSPoint::new(
+                        logical(bounds.origin.x.0),
+                        height - logical(bounds.origin.y.0) - rect_height,
+                    ),
                     NSSize::new(width, rect_height),
                 );
                 let _: () = msg_send![view, setFrame: frame];
                 let layer: id = msg_send![view, layer];
                 let radius = logical(blur.blur_radius.0);
                 if *previous_radius != radius {
-                    let filter: id = msg_send![class!(CAFilter), filterWithType: ns_string("gaussianBlur")];
+                    let filter: id =
+                        msg_send![class!(CAFilter), filterWithType: ns_string("gaussianBlur")];
                     let value: id = msg_send![class!(NSNumber), numberWithDouble: radius];
                     let yes: id = msg_send![class!(NSNumber), numberWithBool: YES];
                     let _: () = msg_send![filter, setValue: value forKey: ns_string("inputRadius")];
-                    let _: () = msg_send![filter, setValue: yes forKey: ns_string("inputNormalizeEdges")];
+                    let _: () =
+                        msg_send![filter, setValue: yes forKey: ns_string("inputNormalizeEdges")];
                     let filters: id = msg_send![class!(NSArray), arrayWithObject: filter];
                     let _: () = msg_send![layer, setFilters: filters];
                     *previous_radius = radius;
                 }
                 let _: () = msg_send![layer, setMasksToBounds: YES];
-                let _: () = msg_send![layer, setCornerRadius: logical(blur.corner_radii.top_left.0)];
+                let _: () =
+                    msg_send![layer, setCornerRadius: logical(blur.corner_radii.top_left.0)];
                 let _: () = msg_send![parent, addSubview: view positioned: NSWindowOrderingMode::NSWindowBelow relativeTo: overlay];
             }
         }
@@ -1428,6 +1482,7 @@ impl MacWindow {
                 last_key_equivalent: None,
                 last_left_mouse_down_event: None,
                 synthetic_drag_counter: 0,
+                pointer_lock: None,
                 traffic_light_position: titlebar
                     .as_ref()
                     .and_then(|titlebar| titlebar.traffic_light_position),
@@ -1684,6 +1739,7 @@ impl MacWindow {
 impl Drop for MacWindow {
     fn drop(&mut self) {
         let mut this = self.0.lock();
+        this.release_pointer_lock().log_err();
         // `accesskit_macos::SubclassingAdapter::for_window` strong-retains the
         // window's content view, and that content view keeps the `GPUIView` it
         // hosts alive. Together with the `Arc<Mutex<MacWindowState>>` parked in
@@ -1970,6 +2026,42 @@ impl PlatformWindow for MacWindow {
                 .mouseLocationOutsideOfEventStream()
         };
         convert_mouse_position(position, self.content_size().height)
+    }
+
+    fn supports_pointer_lock(&self) -> bool { true }
+
+    fn lock_pointer(&mut self, session: u64) -> anyhow::Result<()> {
+        let mut state = self.0.lock();
+        anyhow::ensure!(unsafe { state.native_window.isKeyWindow() == YES }, "pointer lock requires an active window: session={session}");
+        anyhow::ensure!(!state.closed.load(Ordering::Acquire), "pointer lock requires an open window: session={session}");
+        let mut owner = POINTER_LOCK_OWNER.lock();
+        anyhow::ensure!(owner.is_none() && state.pointer_lock.is_none(), "pointer lock already owned: owner={owner:?}, requested={session}");
+        let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
+            .map_err(|_| anyhow::anyhow!("cannot create pointer location event source: session={session}"))?;
+        let origin = CGEvent::new(source)
+            .map_err(|_| anyhow::anyhow!("cannot read global pointer location: session={session}"))?.location();
+        CGDisplay::associate_mouse_and_mouse_cursor_position(false)
+            .map_err(|status| anyhow::anyhow!("cannot disassociate pointer: session={session}, status={status}"))?;
+        state.synthetic_drag_counter = state.synthetic_drag_counter.wrapping_add(1);
+        state.pointer_lock = Some(MacPointerLock { session, origin });
+        *owner = Some(session);
+        let executor = state.foreground_executor.clone();
+        let timer = state.background_executor.clone();
+        let window = Arc::downgrade(&self.0);
+        drop(owner);
+        drop(state);
+        executor.spawn(monitor_pointer_lock(window, session, timer)).detach();
+        Ok(())
+    }
+
+    fn unlock_pointer(&mut self, session: u64) -> anyhow::Result<()> {
+        let mut state = self.0.lock();
+        anyhow::ensure!(state.pointer_lock.as_ref().is_some_and(|lock| lock.session == session), "stale native pointer unlock: session={session}");
+        state.release_pointer_lock()
+    }
+
+    fn pointer_lock(&self) -> Option<u64> {
+        self.0.lock().pointer_lock.as_ref().map(|lock| lock.session)
     }
 
     fn modifiers(&self) -> Modifiers {
@@ -2470,7 +2562,9 @@ impl PlatformWindow for MacWindow {
         bounds: Bounds<Pixels>,
     ) -> anyhow::Result<()> {
         let state = self.0.lock();
-        let surface = state.gpui_composition_surfaces.get(&id)
+        let surface = state
+            .gpui_composition_surfaces
+            .get(&id)
             .context("GPUI composition surface is missing")?;
         surface.input.lock().bounds = Some(bounds);
         Ok(())
@@ -3018,17 +3112,72 @@ fn add_mouse_tracking_area(native_view: &Objc2NSView) {
     native_view.addTrackingArea(&tracking_area);
 }
 
-extern "C" fn reset_cursor_rects(this: &Object, _: Sel) {
-    // SAFETY: AppKit invokes cursor-rect updates on the main thread for GPUIView instances,
-    // whose WINDOW_STATE_IVAR is initialized when the view is created. The cursor registered
-    // below is a valid NSCursor.
+thread_local! {
+    static INVISIBLE_CURSOR: OnceCell<StrongPtr> = const { OnceCell::new() };
+}
+
+/// A transparent cursor image participates in AppKit's ordinary window cursor rectangles.
+/// Unlike `hide`/`unhide`, it does not alter the process-wide cursor visibility count.
+unsafe fn invisible_cursor() -> *mut Object {
+    debug_assert!(MainThreadMarker::new().is_some());
+    INVISIBLE_CURSOR.with(|cached| {
+        **cached.get_or_init(|| unsafe {
+            let planes: *mut *mut u8 = ptr::null_mut();
+            let representation: *mut Object = msg_send![class!(NSBitmapImageRep), alloc];
+            let representation: *mut Object = msg_send![representation,
+                initWithBitmapDataPlanes: planes
+                pixelsWide: 1_isize pixelsHigh: 1_isize
+                bitsPerSample: 8_isize samplesPerPixel: 4_isize
+                hasAlpha: YES isPlanar: NO
+                colorSpaceName: ns_string("NSDeviceRGBColorSpace")
+                bytesPerRow: 4_isize bitsPerPixel: 32_isize
+            ];
+            assert!(
+                !representation.is_null(),
+                "Failed to allocate transparent cursor RGBA representation"
+            );
+            let representation = StrongPtr::new(representation);
+            let data: *mut u8 = msg_send![*representation, bitmapData];
+            assert!(
+                !data.is_null(),
+                "Transparent cursor representation has no RGBA storage"
+            );
+            ptr::write_bytes(data, 0, 4);
+            let image: *mut Object = msg_send![class!(NSImage), alloc];
+            let image: *mut Object = msg_send![image, initWithSize: NSSize::new(1., 1.)];
+            assert!(
+                !image.is_null(),
+                "Failed to allocate transparent cursor image"
+            );
+            let image = StrongPtr::new(image);
+            let _: () = msg_send![*image, addRepresentation: *representation];
+            let cursor: *mut Object = msg_send![class!(NSCursor), alloc];
+            let cursor: *mut Object =
+                msg_send![cursor, initWithImage: *image hotSpot: NSPoint::new(0., 0.)];
+            assert!(
+                !cursor.is_null(),
+                "Failed to allocate transparent window cursor"
+            );
+            StrongPtr::new(cursor)
+        })
+    })
+}
+
+/// Reads only our transparent cursor identity; ordinary native cursor visibility is separate.
+pub(crate) unsafe fn is_invisible_cursor_current() -> bool {
+    INVISIBLE_CURSOR.with(|cached| {
+        cached.get().is_some_and(|cursor| unsafe {
+            let current: *mut Object = msg_send![class!(NSCursor), currentCursor];
+            current == **cursor
+        })
+    })
+}
+
+// SAFETY: Callers run on the AppKit main thread and use the returned cursor there.
+unsafe fn native_cursor_for_style(style: CursorStyle) -> *mut Object {
     unsafe {
-        let _: () = msg_send![super(this, class!(NSView)), resetCursorRects];
-
-        let window_state = get_window_state(this);
-        let cursor_style = window_state.lock().cursor_style;
-
-        let cursor: id = match cursor_style {
+        match style {
+            CursorStyle::None => invisible_cursor(),
             CursorStyle::Arrow => msg_send![class!(NSCursor), arrowCursor],
             CursorStyle::IBeam => msg_send![class!(NSCursor), IBeamCursor],
             CursorStyle::Crosshair => msg_send![class!(NSCursor), crosshairCursor],
@@ -3062,10 +3211,46 @@ extern "C" fn reset_cursor_rects(this: &Object, _: Sel) {
             CursorStyle::DragLink => msg_send![class!(NSCursor), dragLinkCursor],
             CursorStyle::DragCopy => msg_send![class!(NSCursor), dragCopyCursor],
             CursorStyle::ContextualMenu => msg_send![class!(NSCursor), contextualMenuCursor],
-        };
+        }
+    }
+}
+
+fn trace_native_cursor(phase: &str, stored: CursorStyle, requested: CursorStyle) {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ENABLED.get_or_init(|| matches!(std::env::var("KINU_CURSOR_TRACE").as_deref(), Ok("1"))) {
+        return;
+    }
+    static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let elapsed = STARTED.get_or_init(std::time::Instant::now).elapsed();
+    // SAFETY: All callers are AppKit cursor/event callbacks on the main thread.
+    unsafe {
+        let current: *mut Object = msg_send![class!(NSCursor), currentCursor];
+        let arrow: *mut Object = msg_send![class!(NSCursor), arrowCursor];
+        let expected = native_cursor_for_style(requested);
+        eprintln!(
+            "kinu-cursor at_ms={:.3} phase={phase} stored={stored:?} requested={requested:?} native_matches={} native_arrow={}",
+            elapsed.as_secs_f64() * 1000.,
+            current == expected,
+            current == arrow
+        );
+    }
+}
+
+extern "C" fn reset_cursor_rects(this: &Object, _: Sel) {
+    // SAFETY: AppKit invokes cursor-rect updates on the main thread for GPUIView instances,
+    // whose WINDOW_STATE_IVAR is initialized when the view is created. The cursor registered
+    // below is a valid NSCursor.
+    unsafe {
+        let _: () = msg_send![super(this, class!(NSView)), resetCursorRects];
+
+        let window_state = get_window_state(this);
+        let cursor_style = window_state.lock().cursor_style;
+
+        let cursor = native_cursor_for_style(cursor_style);
 
         let bounds = NSView::bounds(this as *const Object as id);
         let _: () = msg_send![this, addCursorRect: bounds cursor: cursor];
+        trace_native_cursor("reset-rects", cursor_style, cursor_style);
     }
 }
 
@@ -3307,6 +3492,17 @@ extern "C" fn handle_view_event(this: &Object, _: Sel, native_event: id) {
     let event = unsafe { platform_input_from_native(native_event, Some(window_height)) };
 
     if let Some(mut event) = event {
+        if lock.pointer_lock.is_some() {
+            if let PlatformInput::MouseMove(mouse) = &event {
+                let dx: f64 = unsafe { msg_send![native_event, deltaX] };
+                let dy: f64 = unsafe { msg_send![native_event, deltaY] };
+                event = PlatformInput::RelativeMouseMove(gpui::RelativeMouseMoveEvent {
+                    delta: point(px(dx as f32), px(dy as f32)),
+                    pressed_button: mouse.pressed_button,
+                    modifiers: mouse.modifiers,
+                });
+            }
+        }
         // AppKit unhides the cursor on the next mouse movement; mirror that here.
         if matches!(
             event,
@@ -3436,10 +3632,23 @@ extern "C" fn handle_view_event(this: &Object, _: Sel, native_event: id) {
             _ => {}
         }
 
+        let release_lock = matches!(&event, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, .. }))
+            || matches!(&event, PlatformInput::RelativeMouseMove(move_event) if move_event.pressed_button != Some(MouseButton::Left));
+        let trace_move = matches!(&event, PlatformInput::MouseMove(_));
+        if trace_move {
+            trace_native_cursor("move-before", lock.cursor_style, lock.cursor_style);
+        }
         if let Some(mut callback) = lock.event_callback.take() {
             drop(lock);
             callback(event);
-            window_state.lock().event_callback = Some(callback);
+            let mut state = window_state.lock();
+            state.event_callback = Some(callback);
+            if release_lock { state.release_pointer_lock().log_err(); }
+            if trace_move {
+                trace_native_cursor("move-after", state.cursor_style, state.cursor_style);
+            }
+        } else if release_lock {
+            lock.release_pointer_lock().log_err();
         }
     }
 }
@@ -3656,8 +3865,9 @@ fn report_display_change(window_state: &Arc<Mutex<MacWindowState>>) {
 extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id) {
     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
     let window_state = unsafe { get_window_state(this) };
-    let lock = window_state.lock();
+    let mut lock = window_state.lock();
     let is_active = unsafe { lock.native_window.isKeyWindow() == YES };
+    if !is_active { lock.release_pointer_lock().log_err(); }
 
     // AppKit also unhides the cursor on activation changes, so mirror that here.
     lock.cursor_visible.store(true, Ordering::Relaxed);
@@ -3758,6 +3968,7 @@ extern "C" fn close_window(this: &Object, _: Sel) {
         let (close_callback, simple_fullscreen_state) = {
             let window_state = get_window_state(this);
             let mut lock = window_state.as_ref().lock();
+            lock.release_pointer_lock().log_err();
             lock.closed.store(true, Ordering::Release);
             (
                 lock.close_callback.take(),
@@ -4220,6 +4431,37 @@ fn synthetic_drag_button_is_pressed(button: Option<MouseButton>, pressed: NSUInt
         None => return false,
     };
     pressed & (1 << bit) != 0
+}
+
+// A native menu may consume mouse-up without producing another movement event.
+// Check only physical ownership here: never replay movement or manufacture a commit.
+async fn monitor_pointer_lock(
+    window: Weak<Mutex<MacWindowState>>,
+    session: u64,
+    timer: BackgroundExecutor,
+) {
+    loop {
+        timer.timer(Duration::from_millis(16)).await;
+        let Some(window) = window.upgrade() else { break; };
+        let mut state = window.lock();
+        if state.pointer_lock.as_ref().map(|lock| lock.session) != Some(session) {
+            break;
+        }
+        let pressed: usize = unsafe { msg_send![class!(NSEvent), pressedMouseButtons] };
+        if pressed & 1 == 0 {
+            state.release_pointer_lock().log_err();
+            if state.pointer_lock.is_some() {
+                // A failed native reassociation retains ownership and is retried.
+                continue;
+            }
+            if let Some(mut callback) = state.request_frame_callback.take() {
+                drop(state);
+                callback(RequestFrameOptions { force_render: true, ..Default::default() });
+                window.lock().request_frame_callback = Some(callback);
+            }
+            break;
+        }
+    }
 }
 
 async fn synthetic_drag(

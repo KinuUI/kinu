@@ -332,6 +332,7 @@ struct ViewElementCacheKey {
     a11y_owners: crate::window::A11yOwnerSnapshot,
     rounded_masks: Vec<crate::RoundedContentMask>,
     inert: bool,
+    pointer_events_disabled: bool,
     scale: crate::scene::ElementScale,
     bounds: Bounds<Pixels>,
     content_mask: ContentMask<Pixels>,
@@ -553,6 +554,8 @@ fn prepaint_view(
                     && element_state.cache_key.a11y_owners == window.a11y_owners
                     && element_state.cache_key.rounded_masks == window.rounded_content_masks
                     && element_state.cache_key.inert == window.is_content_inert()
+                    && element_state.cache_key.pointer_events_disabled
+                        == window.are_pointer_events_disabled()
                     && element_state.cache_key.scale == window.element_scale
                     && element_state.cache_key.bounds == bounds
                     && element_state.cache_key.content_mask == content_mask
@@ -593,6 +596,7 @@ fn prepaint_view(
                             a11y_owners: window.a11y_owners.clone(),
                             rounded_masks: window.rounded_content_masks.clone(),
                             inert: window.is_content_inert(),
+                            pointer_events_disabled: window.are_pointer_events_disabled(),
                             scale: window.element_scale,
                             bounds,
                             content_mask,

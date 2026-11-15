@@ -533,6 +533,19 @@ pub trait Platform: 'static {
     fn on_open_urls(&self, callback: Box<dyn FnMut(Vec<String>)>);
     fn register_url_scheme(&self, url: &str) -> Task<Result<()>>;
 
+    /// Whether the platform can present an interactive screen-color sampler.
+    fn supports_color_sampling(&self) -> bool {
+        false
+    }
+
+    /// Presents the system color sampler and returns bounded sRGB components.
+    /// Cancellation returns `Ok(None)`; unsupported platforms return an error.
+    fn sample_color(&self) -> Task<Result<Option<crate::Rgba>>> {
+        Task::ready(Err(anyhow::anyhow!(
+            "interactive screen-color sampling is not supported by this platform"
+        )))
+    }
+
     fn prompt_for_paths(
         &self,
         options: PathPromptOptions,
@@ -1321,6 +1334,18 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn appearance(&self) -> WindowAppearance;
     fn display(&self) -> Option<Rc<dyn PlatformDisplay>>;
     fn mouse_position(&self) -> Point<Pixels>;
+    /// Whether this backend supports native unbounded relative pointer motion.
+    fn supports_pointer_lock(&self) -> bool { false }
+    /// Acquires process-wide native pointer ownership for a unique session.
+    fn lock_pointer(&mut self, session: u64) -> anyhow::Result<()> {
+        anyhow::bail!("native pointer lock is unsupported (session={session})")
+    }
+    /// Releases only the specified native session and restores the pointer.
+    fn unlock_pointer(&mut self, session: u64) -> anyhow::Result<()> {
+        anyhow::bail!("native pointer unlock is unsupported (session={session})")
+    }
+    /// Returns the backend's active session, including immediate native cleanup.
+    fn pointer_lock(&self) -> Option<u64> { None }
     fn modifiers(&self) -> Modifiers;
     fn capslock(&self) -> Capslock;
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler);
@@ -3076,6 +3101,10 @@ pub enum CursorStyle {
     /// The default cursor
     #[default]
     Arrow,
+
+    /// No visible pointer image, scoped to the hovered or capturing window.
+    /// Corresponds to the CSS cursor value `none`.
+    None,
 
     /// A text input cursor
     /// corresponds to the CSS cursor value `text`

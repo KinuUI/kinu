@@ -557,6 +557,29 @@ pub(crate) enum PendingActivation {
 }
 
 impl WaylandClientState {
+    /// Applies a window-scoped image, including the null surface used by `cursor: none`.
+    fn apply_cursor_style(&mut self, style: CursorStyle, serial: u32) {
+        let Some(shape) = to_shape(style) else {
+            if let Some(pointer) = &self.wl_pointer {
+                pointer.set_cursor(serial, None, 0, 0);
+            }
+            return;
+        };
+        if let Some(device) = &self.cursor_shape_device {
+            device.set_shape(serial, shape);
+            return;
+        }
+        let (Some(window), Some(pointer)) = (&self.mouse_focused_window, &self.wl_pointer) else {
+            return;
+        };
+        self.cursor.set_icon(
+            pointer,
+            serial,
+            cursor_style_to_icon_names(style),
+            window.primary_output_scale(),
+        );
+    }
+
     fn consume_startup_activation_token(&mut self, surface: &wl_surface::WlSurface) {
         let Some(startup_activation_token) = self.startup_activation_token.take() else {
             return;
@@ -844,31 +867,7 @@ impl WaylandClientState {
             return;
         };
         let serial = self.serial_tracker.get(SerialKind::MouseEnter);
-        if let Some(cursor_shape_device) = &self.cursor_shape_device {
-            cursor_shape_device.set_shape(serial.as_raw(), to_shape(style));
-            return;
-        }
-        let Some(focused_window) = self.mouse_focused_window.clone() else {
-            log::warn!(
-                "wayland: no focused surface to restore cursor style {:?} after hide; cursor may stay invisible",
-                style
-            );
-            return;
-        };
-        let Some(wl_pointer) = self.wl_pointer.clone() else {
-            log::warn!(
-                "wayland: no wl_pointer to restore cursor style {:?} after hide; cursor may stay invisible",
-                style
-            );
-            return;
-        };
-        let scale = focused_window.primary_output_scale();
-        self.cursor.set_icon(
-            &wl_pointer,
-            serial.as_raw(),
-            cursor_style_to_icon_names(style),
-            scale,
-        );
+        self.apply_cursor_style(style, serial.as_raw());
     }
 }
 
@@ -1371,22 +1370,7 @@ impl WaylandConnection {
         }
 
         let serial = state.serial_tracker.get(SerialKind::MouseEnter);
-        if let Some(cursor_shape_device) = &state.cursor_shape_device {
-            cursor_shape_device.set_shape(serial.as_raw(), to_shape(style));
-        } else if let Some(focused_window) = &state.mouse_focused_window {
-            // cursor-shape-v1 isn't supported, set the cursor using a surface.
-            let wl_pointer = state
-                .wl_pointer
-                .clone()
-                .expect("window is focused by pointer");
-            let scale = focused_window.primary_output_scale();
-            state.cursor.set_icon(
-                &wl_pointer,
-                serial.as_raw(),
-                cursor_style_to_icon_names(style),
-                scale,
-            );
-        }
+        state.apply_cursor_style(style, serial.as_raw());
     }
 
     pub(crate) fn hide_cursor_until_mouse_moves(&self) {
@@ -1394,7 +1378,10 @@ impl WaylandConnection {
     }
 
     pub(crate) fn is_cursor_visible(&self) -> bool {
-        self.0.borrow().cursor_hidden_window.is_none()
+        let state = self.0.borrow();
+        state.cursor_hidden_window.is_none()
+            && (state.mouse_focused_window.is_none()
+                || state.cursor_style != Some(CursorStyle::None))
     }
 
     pub(crate) fn open_uri(&self, uri: &str) {
@@ -2411,17 +2398,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     }
                     state.restore_cursor_after_hide();
                     if let Some(style) = state.cursor_style {
-                        if let Some(cursor_shape_device) = &state.cursor_shape_device {
-                            cursor_shape_device.set_shape(serial, to_shape(style));
-                        } else {
-                            let scale = window.primary_output_scale();
-                            state.cursor.set_icon(
-                                wl_pointer,
-                                serial,
-                                cursor_style_to_icon_names(style),
-                                scale,
-                            );
-                        }
+                        state.apply_cursor_style(style, serial);
                     }
                     let modifiers = state.modifiers;
                     drop(state);
@@ -2472,23 +2449,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                             let serial = state.serial_tracker.get(SerialKind::MouseEnter);
                             state.cursor_style = Some(default_style);
 
-                            if let Some(cursor_shape_device) = &state.cursor_shape_device {
-                                cursor_shape_device
-                                    .set_shape(serial.as_raw(), to_shape(default_style));
-                            } else {
-                                // cursor-shape-v1 isn't supported, set the cursor using a surface.
-                                let wl_pointer = state
-                                    .wl_pointer
-                                    .clone()
-                                    .expect("window is focused by pointer");
-                                let scale = window.primary_output_scale();
-                                state.cursor.set_icon(
-                                    &wl_pointer,
-                                    serial.as_raw(),
-                                    cursor_style_to_icon_names(default_style),
-                                    scale,
-                                );
-                            }
+                            state.apply_cursor_style(default_style, serial.as_raw());
                         }
                     }
                     if state

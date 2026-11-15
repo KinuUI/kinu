@@ -1921,6 +1921,19 @@ impl App {
         self.platform.register_url_scheme(scheme)
     }
 
+    /// Whether this platform can present an interactive screen-color sampler.
+    pub fn supports_color_sampling(&self) -> bool {
+        self.platform.supports_color_sampling()
+    }
+
+    /// Lets the user select an onscreen color through the platform's sampler.
+    ///
+    /// Returns bounded sRGB components, `Ok(None)` on cancellation, and an error
+    /// when sampling is unsupported or the platform cannot complete the request.
+    pub fn sample_color(&self) -> Task<Result<Option<crate::Rgba>>> {
+        self.platform.sample_color()
+    }
+
     /// Sets the application's process-wide identity and user-visible name.
     ///
     /// The identifier is used for platform identity mechanisms such as the
@@ -3858,6 +3871,16 @@ mod test {
         });
 
         assert_eq!(*observation_count.borrow(), 2);
+    }
+
+    #[gpui::test]
+    async fn color_sampling_reports_unsupported_platform(cx: &mut TestAppContext) {
+        let sampling = cx.update(|cx| {
+            assert!(!cx.supports_color_sampling());
+            cx.sample_color()
+        });
+        let error = sampling.await.expect_err("TestPlatform has no system color sampler");
+        assert!(error.to_string().contains("screen-color sampling is not supported"));
     }
 
     #[gpui::test]

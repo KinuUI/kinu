@@ -18,6 +18,16 @@ use core_graphics::event::CGKeyCode;
 use objc::{msg_send, sel, sel_impl};
 use std::{borrow::Cow, ffi::c_void};
 
+fn scroll_source(phase: NSEventPhase, momentum_phase: NSEventPhase) -> ScrollSource {
+    if phase == NSEventPhase::NSEventPhaseNone
+        && momentum_phase == NSEventPhase::NSEventPhaseNone
+    {
+        ScrollSource::DiscretePointer
+    } else {
+        ScrollSource::Pointer
+    }
+}
+
 const BACKSPACE_KEY: u16 = 0x7f;
 const SPACE_KEY: u16 = b' ' as u16;
 const ENTER_KEY: u16 = 0x0d;
@@ -283,7 +293,7 @@ pub(crate) unsafe fn platform_input_from_native(
                     delta,
                     touch_phase: phase,
                     modifiers: read_modifiers(native_event),
-                    source: ScrollSource::Pointer,
+                    source: scroll_source(native_event.phase(), native_event.momentumPhase()),
                 })
             }),
             NSEventType::NSLeftMouseDragged
@@ -572,4 +582,32 @@ fn chars_for_modified_key(code: CGKeyCode, modifiers: u32) -> String {
         let _: () = msg_send![keyboard, release];
     }
     String::from_utf16(&buffer[..buffer_size]).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod scroll_source_tests {
+    use super::*;
+
+    #[test]
+    fn independent_wheel_is_distinct_from_contact_and_momentum() {
+        let none = NSEventPhase::NSEventPhaseNone;
+        assert_eq!(scroll_source(none, none), ScrollSource::DiscretePointer);
+        for phase in [
+            NSEventPhase::NSEventPhaseMayBegin,
+            NSEventPhase::NSEventPhaseBegan,
+            NSEventPhase::NSEventPhaseChanged,
+            NSEventPhase::NSEventPhaseEnded,
+            NSEventPhase::NSEventPhaseCancelled,
+        ] {
+            assert_eq!(scroll_source(phase, none), ScrollSource::Pointer);
+        }
+        for momentum in [
+            NSEventPhase::NSEventPhaseBegan,
+            NSEventPhase::NSEventPhaseChanged,
+            NSEventPhase::NSEventPhaseEnded,
+            NSEventPhase::NSEventPhaseCancelled,
+        ] {
+            assert_eq!(scroll_source(none, momentum), ScrollSource::Pointer);
+        }
+    }
 }

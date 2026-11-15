@@ -55,7 +55,7 @@ impl OngoingScroll {
         line_height: Pixels,
     ) -> Point<Pixels> {
         let mut delta = event.delta.pixel_delta(line_height);
-        if event.delta.precise() {
+        if event.is_continuous() {
             self.filter(&mut delta, event.touch_phase);
         }
         delta

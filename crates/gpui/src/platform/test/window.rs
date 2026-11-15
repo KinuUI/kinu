@@ -59,6 +59,8 @@ pub(crate) struct TestWindowState {
     appearance: WindowAppearance,
     external_drag_files: Vec<(PathBuf, bool)>,
     start_external_drag_result: bool,
+    pointer_lock_supported: bool,
+    pointer_lock: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -83,6 +85,16 @@ impl HasDisplayHandle for TestWindow {
 }
 
 impl TestWindow {
+    /// Enables a simulated pointer-lock backend for input-contract tests only.
+    pub fn simulate_pointer_lock_support(&self, supported: bool) {
+        let mut state = self.0.lock();
+        state.pointer_lock_supported = supported;
+        if !supported { state.pointer_lock = None; }
+    }
+
+    /// Simulates native deactivation without manufacturing a physical release.
+    pub fn simulate_pointer_lock_loss(&self) { self.0.lock().pointer_lock = None; }
+
     pub(crate) fn new(
         handle: AnyWindowHandle,
         params: WindowParams,
@@ -135,6 +147,8 @@ impl TestWindow {
             appearance: WindowAppearance::Light,
             external_drag_files: Vec::new(),
             start_external_drag_result: false,
+            pointer_lock_supported: false,
+            pointer_lock: None,
         })))
     }
     #[cfg(not(target_family = "wasm"))]
@@ -386,6 +400,22 @@ impl PlatformWindow for TestWindow {
     fn mouse_position(&self) -> Point<Pixels> {
         Point::default()
     }
+
+    fn supports_pointer_lock(&self) -> bool { self.0.lock().pointer_lock_supported }
+    fn lock_pointer(&mut self, session: u64) -> anyhow::Result<()> {
+        let mut state = self.0.lock();
+        anyhow::ensure!(state.pointer_lock_supported, "test pointer lock is unsupported");
+        anyhow::ensure!(state.pointer_lock.is_none(), "test pointer lock already owned");
+        state.pointer_lock = Some(session);
+        Ok(())
+    }
+    fn unlock_pointer(&mut self, session: u64) -> anyhow::Result<()> {
+        let mut state = self.0.lock();
+        anyhow::ensure!(state.pointer_lock == Some(session), "stale test pointer unlock: session={session}");
+        state.pointer_lock = None;
+        Ok(())
+    }
+    fn pointer_lock(&self) -> Option<u64> { self.0.lock().pointer_lock }
 
     fn modifiers(&self) -> crate::Modifiers {
         crate::Modifiers::default()

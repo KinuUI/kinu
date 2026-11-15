@@ -47,7 +47,8 @@ use objc::{
 };
 use objc2::{MainThreadMarker, runtime::AnyObject};
 use objc2_app_kit::{
-    NSModalResponse, NSModalResponseOK, NSOpenPanel, NSSavePanel, NSWorkspace,
+    NSColor, NSColorSampler, NSColorSpace, NSModalResponse, NSModalResponseOK, NSOpenPanel,
+    NSSavePanel, NSWorkspace,
     NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::NSActivityOptions;
@@ -67,6 +68,31 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+
+fn sampled_srgb_color(color: Option<&NSColor>) -> Result<Option<gpui::Rgba>> {
+    let Some(color) = color else {
+        return Ok(None);
+    };
+    let color = color
+        .colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
+        .context("macOS sampled color could not be converted to sRGB")?;
+    let components = [
+        color.redComponent(),
+        color.greenComponent(),
+        color.blueComponent(),
+        color.alphaComponent(),
+    ];
+    anyhow::ensure!(
+        components.iter().all(|value| value.is_finite()),
+        "macOS sampled color contains non-finite sRGB components: {components:?}"
+    );
+    Ok(Some(gpui::Rgba {
+        r: components[0].clamp(0., 1.) as f32,
+        g: components[1].clamp(0., 1.) as f32,
+        b: components[2].clamp(0., 1.) as f32,
+        a: components[3].clamp(0., 1.) as f32,
+    }))
+}
 
 #[allow(non_upper_case_globals)]
 const NSUTF8StringEncoding: NSUInteger = 4;
@@ -891,6 +917,43 @@ impl Platform for MacPlatform {
         self.background_executor().spawn(async { done_rx.await? })
     }
 
+    fn supports_color_sampling(&self) -> bool {
+        !self.0.lock().headless && Self::os_version() >= Version::new(10, 15, 0)
+    }
+
+    fn sample_color(&self) -> Task<Result<Option<gpui::Rgba>>> {
+        if !self.supports_color_sampling() {
+            return Task::ready(Err(anyhow!(
+                "interactive screen-color sampling requires a windowed macOS 10.15 or later application"
+            )));
+        }
+        self.foreground_executor().spawn(async move {
+            let _main_thread = MainThreadMarker::new()
+                .context("macOS screen-color sampling must start on the main thread")?;
+            let sampler = NSColorSampler::new();
+            let (done_tx, done_rx) = oneshot::channel();
+            let done_tx = Cell::new(Some(done_tx));
+            let handler = RcBlock::new(move |color: *mut NSColor| {
+                let Some(done_tx) = done_tx.take() else {
+                    return;
+                };
+                // AppKit owns the callback's optional color for this invocation.
+                let result = sampled_srgb_color(unsafe { color.as_ref() });
+                // A caller may stop awaiting while the system sampler is still open.
+                let _ = done_tx.send(result);
+            });
+            // AppKit retains the sampler until selection/cancellation. The task
+            // also keeps both objects alive until the response is delivered.
+            unsafe { sampler.showSamplerWithSelectionHandler(&handler) };
+            let result = done_rx
+                .await
+                .context("macOS screen-color sampling ended without a selection response")?;
+            drop(handler);
+            drop(sampler);
+            result
+        })
+    }
+
     fn on_open_urls(&self, callback: Box<dyn FnMut(Vec<String>)>) {
         self.0.lock().open_urls = Some(callback);
     }
@@ -1237,6 +1300,7 @@ impl Platform for MacPlatform {
 
     fn is_cursor_visible(&self) -> bool {
         self.0.lock().cursor_visible.load(Ordering::Relaxed)
+            && !unsafe { crate::window::is_invisible_cursor_current() }
     }
 
     fn should_auto_hide_scrollbars(&self) -> bool {
@@ -1619,4 +1683,28 @@ unsafe extern "C" {
     pub(super) static kTISPropertyInputSourceIsASCIICapable: CFStringRef;
     pub(super) static kTISPropertyInputSourceType: CFStringRef;
     pub(super) static kTISTypeKeyboardInputMode: CFStringRef;
+}
+
+#[cfg(test)]
+mod color_sampling_tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_returns_no_color() {
+        assert_eq!(sampled_srgb_color(None).unwrap(), None);
+    }
+
+    #[test]
+    fn sampled_color_uses_srgb_components_and_preserves_alpha() {
+        let source = NSColor::colorWithSRGBRed_green_blue_alpha(0.2, 0.4, 0.6, 0.5);
+        let sampled = sampled_srgb_color(Some(&source)).unwrap().unwrap();
+        for (actual, expected) in [
+            (sampled.r, 0.2_f32),
+            (sampled.g, 0.4_f32),
+            (sampled.b, 0.6_f32),
+            (sampled.a, 0.5_f32),
+        ] {
+            assert!((actual - expected).abs() < 0.00001);
+        }
+    }
 }

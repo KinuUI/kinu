@@ -489,6 +489,27 @@ pub enum NavigationDirection {
     Forward,
 }
 
+/// Relative motion delivered only while the window owns a native pointer lock.
+/// The delta uses logical pixels with positive X rightward and positive Y downward.
+/// It never changes the absolute mouse position or participates in drag replay.
+#[derive(Clone, Debug, Default)]
+pub struct RelativeMouseMoveEvent {
+    /// Native movement since the preceding physical event, in logical pixels.
+    pub delta: Point<Pixels>,
+    /// The currently pressed mouse button, if any.
+    pub pressed_button: Option<MouseButton>,
+    /// Modifiers held during the physical movement.
+    pub modifiers: Modifiers,
+}
+
+impl Sealed for RelativeMouseMoveEvent {}
+impl InputEvent for RelativeMouseMoveEvent {
+    fn to_platform_input(self) -> PlatformInput {
+        PlatformInput::RelativeMouseMove(self)
+    }
+}
+impl MouseEvent for RelativeMouseMoveEvent {}
+
 /// A mouse move event from the platform.
 #[derive(Clone, Debug, Default)]
 pub struct MouseMoveEvent {
@@ -537,6 +558,14 @@ pub struct ScrollEvent {
     pub source: ScrollSource,
 }
 
+impl ScrollEvent {
+    /// Whether this event belongs to a continuous contact or momentum gesture.
+    /// Pixel precision alone does not establish a gesture lifecycle.
+    pub fn is_continuous(&self) -> bool {
+        self.delta.precise() && self.source != ScrollSource::DiscretePointer
+    }
+}
+
 /// The former name of [`ScrollEvent`].
 #[deprecated(note = "renamed to `ScrollEvent`")]
 pub type ScrollWheelEvent = ScrollEvent;
@@ -549,6 +578,9 @@ pub enum ScrollSource {
     /// apart from wheel notches.
     #[default]
     Pointer,
+    /// An independent pointer scroll without contact or momentum phases.
+    /// Its delta may still retain exact pixel precision.
+    DiscretePointer,
     /// A pan of a finger on a touchscreen, recognized by GPUI, including the
     /// momentum GPUI synthesizes after the finger lifts.
     Touch,
@@ -804,6 +836,8 @@ pub enum PlatformInput {
     MousePressure(MousePressureEvent),
     /// The mouse was moved.
     MouseMove(MouseMoveEvent),
+    /// Relative motion from the active pointer-lock session.
+    RelativeMouseMove(RelativeMouseMoveEvent),
     /// The mouse exited the window.
     MouseExited(MouseExitEvent),
     /// A mouse wheel or trackpad scrolled. Touch pans reach the window as
@@ -832,6 +866,7 @@ impl PlatformInput {
             PlatformInput::MouseDown(event) => Some(event),
             PlatformInput::MouseUp(event) => Some(event),
             PlatformInput::MouseMove(event) => Some(event),
+            PlatformInput::RelativeMouseMove(event) => Some(event),
             PlatformInput::MousePressure(event) => Some(event),
             PlatformInput::MouseExited(event) => Some(event),
             PlatformInput::Scroll(event) => Some(event),
@@ -852,6 +887,7 @@ impl PlatformInput {
             PlatformInput::MouseDown(_) => None,
             PlatformInput::MouseUp(_) => None,
             PlatformInput::MouseMove(_) => None,
+            PlatformInput::RelativeMouseMove(_) => None,
             PlatformInput::MousePressure(_) => None,
             PlatformInput::MouseExited(_) => None,
             PlatformInput::Scroll(_) => None,
@@ -875,6 +911,7 @@ impl PlatformInput {
             PlatformInput::MouseUp(_) => "mouse_up",
             PlatformInput::MousePressure(_) => "mouse_pressure",
             PlatformInput::MouseMove(_) => "mouse_move",
+            PlatformInput::RelativeMouseMove(_) => "relative_mouse_move",
             PlatformInput::MouseExited(_) => "mouse_exited",
             PlatformInput::Scroll(_) => "scroll",
             PlatformInput::Pinch(_) => "pinch",

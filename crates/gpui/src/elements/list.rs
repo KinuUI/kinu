@@ -20,6 +20,13 @@ use sum_tree::{Bias, Dimensions, SumTree};
 
 type RenderItemFn = dyn FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static;
 
+fn list_item_available_space(width: Option<Pixels>, padding: &Edges<Pixels>) -> Size<AvailableSpace> {
+    size(
+        width.map_or(AvailableSpace::MaxContent, |width| AvailableSpace::Definite((width - padding.left - padding.right).max(px(0.)))),
+        AvailableSpace::MinContent,
+    )
+}
+
 /// Construct a new list element
 pub fn list(
     state: ListState,
@@ -27,7 +34,11 @@ pub fn list(
 ) -> List {
     List {
         state,
-        render_item: Box::new(render_item),
+        render_item: Rc::new(RefCell::new(ListItemRenderer {
+            render: Box::new(render_item),
+            prepared: Default::default(),
+        })),
+        layout_session: None,
         style: StyleRefinement::default(),
         sizing_behavior: ListSizingBehavior::default(),
     }
@@ -36,16 +47,243 @@ pub fn list(
 /// A list element
 pub struct List {
     state: ListState,
-    render_item: Box<RenderItemFn>,
+    render_item: Rc<RefCell<ListItemRenderer>>,
+    layout_session: Option<Rc<RefCell<ListLayoutSession>>>,
     style: StyleRefinement,
     sizing_behavior: ListSizingBehavior,
 }
 
 impl List {
+    /// Bind a current-frame preparation handle to this list element.
+    pub fn track_layout(mut self, handle: &ListLayoutHandle) -> Self {
+        let session = Rc::new(RefCell::new(ListLayoutSession {
+            state: self.state.clone(),
+            renderer: self.render_item.clone(),
+            style: self.style.clone(),
+            layout: None,
+            context: None,
+            prepainted: false,
+            target_indices: Vec::new(),
+        }));
+        *handle.0.borrow_mut() = Rc::downgrade(&session);
+        self.layout_session = Some(session);
+        self
+    }
     /// Set the sizing behavior for the list.
     pub fn with_sizing_behavior(mut self, behavior: ListSizingBehavior) -> Self {
         self.sizing_behavior = behavior;
         self
+    }
+}
+
+/// A descendant inside a list item to measure before the list's first prepaint.
+#[derive(Clone)]
+pub struct ListLayoutTarget {
+    /// Index in the caller-owned list projection.
+    pub index: usize,
+    /// Registered by the item's existing layout wrapper during request_layout.
+    pub layout: Rc<std::cell::Cell<Option<crate::LayoutId>>>,
+}
+
+/// Current-frame geometry prepared using the list's existing size model.
+#[derive(Clone, Copy, Debug)]
+pub struct PreparedListLayout {
+    /// Viewport in element coordinates, including the current element offset.
+    pub viewport: Bounds<Pixels>,
+    /// Accepted logical scroll offset; negative means scrolled down.
+    pub offset: Point<Pixels>,
+    /// Maximum logical scroll offset using measured heights and explicit hints.
+    pub maximum: Point<Pixels>,
+    /// Unscrolled descendant bounds in the viewport's coordinate space.
+    pub target: Option<Bounds<Pixels>>,
+}
+
+impl PreparedListLayout {
+    /// Compute a reveal goal without applying it to the live scroll owner.
+    pub fn reveal_offset(&self, strategy: crate::ScrollStrategy, padding: Edges<Pixels>) -> Point<Pixels> {
+        let target = self.target.expect("list reveal requires a prepared descendant target");
+        point(px(0.), crate::elements::div::scroll_strategy_offset(
+            strategy, target.top(), target.bottom(), self.viewport.top() + padding.top,
+            self.viewport.bottom() - padding.bottom, self.offset.y,
+        ).clamp(-self.maximum.y, px(0.)))
+    }
+}
+
+/// A weak binding to one mounted list element's layout session.
+///
+/// Factories and unpainted elements live on the element, never in ListState.
+/// Preparation is valid after request_layout and before the first prepaint.
+#[derive(Clone, Default)]
+pub struct ListLayoutHandle(Rc<RefCell<std::rc::Weak<RefCell<ListLayoutSession>>>>);
+
+struct ListItemRenderer {
+    render: Box<RenderItemFn>,
+    prepared: std::collections::HashMap<usize, AnyElement>,
+}
+impl ListItemRenderer {
+    fn take(&mut self, index: usize, window: &mut Window, cx: &mut App) -> AnyElement {
+        self.prepared
+            .remove(&index)
+            .unwrap_or_else(|| (self.render)(index, window, cx))
+    }
+    fn retain(&mut self, response: LayoutItemsResponse) {
+        for item in response.item_layouts {
+            assert!(
+                self.prepared.insert(item.index, item.element).is_none(),
+                "list item was prepared twice without consumption"
+            );
+        }
+    }
+}
+
+struct ListLayoutContext {
+    ids: crate::window::ElementIdStack,
+    text: Vec<crate::TextStyleRefinement>,
+    contexts: crate::window::ElementContextSnapshot,
+    owners: crate::window::A11yOwnerSnapshot,
+    views: Vec<EntityId>,
+    rem_size: Pixels,
+}
+impl ListLayoutContext {
+    fn capture(window: &Window) -> Self {
+        Self {
+            ids: window.element_id_stack.clone(),
+            text: window.text_style_stack.clone(),
+            contexts: window.element_contexts.clone(),
+            owners: window.a11y_owners.clone(),
+            views: window.rendered_entity_stack.clone(),
+            rem_size: window.rem_size(),
+        }
+    }
+    fn enter<R>(&self, window: &mut Window, run: impl FnOnce(&mut Window) -> R) -> R {
+        let ids = std::mem::replace(&mut window.element_id_stack, self.ids.clone());
+        let text = std::mem::replace(&mut window.text_style_stack, self.text.clone());
+        let contexts = std::mem::replace(&mut window.element_contexts, self.contexts.clone());
+        let owners = std::mem::replace(&mut window.a11y_owners, self.owners.clone());
+        let views = std::mem::replace(&mut window.rendered_entity_stack, self.views.clone());
+        let result = window.with_rem_size(Some(self.rem_size), run);
+        window.element_id_stack = ids;
+        window.text_style_stack = text;
+        window.element_contexts = contexts;
+        window.a11y_owners = owners;
+        window.rendered_entity_stack = views;
+        result
+    }
+}
+struct ListLayoutSession {
+    state: ListState,
+    renderer: Rc<RefCell<ListItemRenderer>>,
+    style: StyleRefinement,
+    layout: Option<crate::LayoutId>,
+    context: Option<ListLayoutContext>,
+    prepainted: bool,
+    target_indices: Vec<usize>,
+}
+impl ListLayoutHandle {
+    /// Measure the viewport and an optional target without temporarily scrolling.
+    /// Repeated preparations reuse unprepainted elements from this same session.
+    pub fn prepare(
+        &self,
+        target: Option<&ListLayoutTarget>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> PreparedListLayout {
+        let session = self
+            .0
+            .borrow()
+            .upgrade()
+            .expect("list layout handle has no mounted element");
+        let mut session = session.borrow_mut();
+        if let Some(target) = target {
+            if !session.target_indices.contains(&target.index) { session.target_indices.push(target.index); }
+        }
+        assert!(
+            !session.prepainted,
+            "list layout preparation must precede child prepaint"
+        );
+        let layout = session
+            .layout
+            .expect("list layout preparation requires request_layout");
+        let context = session
+            .context
+            .as_ref()
+            .expect("list layout context must be registered");
+        let viewport = window.layout_bounds(layout);
+        let mut style = Style::default();
+        style.refine(&session.style);
+        let padding = style
+            .padding
+            .to_pixels(viewport.size.into(), window.rem_size());
+        context.enter(window, |window| {
+            let mut state = session.state.0.borrow_mut();
+            state.prepare_geometry(viewport, padding);
+            let renderer = session.renderer.clone();
+            let mut render = move |index, window: &mut Window, cx: &mut App| {
+                renderer.borrow_mut().take(index, window, cx)
+            };
+            let response = state.layout_items(
+                Some(viewport.size.width),
+                viewport.size.height,
+                &padding,
+                &mut render,
+                window,
+                cx,
+            );
+            session.renderer.borrow_mut().retain(response);
+            let target = target.map(|target| {
+                assert!(
+                    target.index < state.items.summary().count,
+                    "list layout target index is out of range: {}",
+                    target.index
+                );
+                let mut element = session.renderer.borrow_mut().take(target.index, window, cx);
+                let measured = element.layout_as_root(
+                    list_item_available_space(Some(viewport.size.width), &padding),
+                    window,
+                    cx,
+                );
+                let layout = target
+                    .layout
+                    .get()
+                    .expect("list target descendant was not registered by its factory");
+                let local = window.with_absolute_element_offset(Point::default(), |window| window.layout_bounds(layout));
+                let mut cursor = state.items.cursor::<Count>(());
+                let mut items = cursor.slice(&Count(target.index), Bias::Right);
+                let focus_handle = cursor.item().and_then(ListItem::focus_handle);
+                cursor.seek_forward(&Count(target.index + 1), Bias::Right);
+                items.extend(
+                    [ListItem::Measured {
+                        size: measured,
+                        focus_handle,
+                    }],
+                    (),
+                );
+                items.append(cursor.suffix(), ());
+                drop(cursor);
+                state.items = items;
+                let origin = viewport.origin
+                    + point(
+                        padding.left,
+                        padding.top
+                            + state.scroll_top(&ListOffset {
+                                item_ix: target.index,
+                                offset_in_item: px(0.),
+                            }),
+                    );
+                session
+                    .renderer
+                    .borrow_mut()
+                    .prepared
+                    .insert(target.index, element);
+                Bounds::new(origin + local.origin, local.size)
+            });
+            PreparedListLayout {
+                viewport,
+                offset: point(px(0.), -state.scroll_top(&state.logical_scroll_top())),
+                maximum: point(px(0.), state.max_scroll_offset()),
+                target,
+            }
+        })
     }
 }
 
@@ -72,6 +310,7 @@ struct StateInner {
     scroll_handler: Option<Box<dyn FnMut(&ListScrollEvent, &mut Window, &mut App)>>,
     scrollbar_drag_start_height: Option<Pixels>,
     measuring_behavior: ListMeasuringBehavior,
+    uniform_item_height: Option<Pixels>,
     pending_scroll: Option<PendingScroll>,
     follow_state: FollowState,
 }
@@ -325,6 +564,7 @@ impl ListState {
             reset: false,
             scrollbar_drag_start_height: None,
             measuring_behavior: ListMeasuringBehavior::default(),
+            uniform_item_height: None,
             pending_scroll: None,
             follow_state: FollowState::default(),
         })));
@@ -359,6 +599,7 @@ impl ListState {
             let state = &mut *self.0.borrow_mut();
             state.reset = true;
             state.measuring_behavior.reset();
+            state.uniform_item_height = None;
             state.logical_scroll_top = None;
             state.pending_scroll = None;
             state.scrollbar_drag_start_height = None;
@@ -382,11 +623,12 @@ impl ListState {
             height,
         };
         let mut state = self.0.borrow_mut();
+        state.uniform_item_height = Some(height);
         let new_items = state
             .items
             .iter()
             .map(|item| ListItem::Unmeasured {
-                size_hint: Some(item.size_hint().unwrap_or(size_hint)),
+                size_hint: Some(item.size().unwrap_or(size_hint)),
                 focus_handle: item.focus_handle(),
             })
             .collect::<Vec<_>>();
@@ -517,6 +759,7 @@ impl ListState {
     ) {
         let state = &mut *self.0.borrow_mut();
 
+        let size_hint = state.uniform_item_height.map(|height|size(Pixels::ZERO,height));
         let mut old_items = state.items.cursor::<Count>(());
         let mut new_items = old_items.slice(&Count(old_range.start), Bias::Right);
         old_items.seek_forward(&Count(old_range.end), Bias::Right);
@@ -526,7 +769,7 @@ impl ListState {
             focus_handles.into_iter().map(|focus_handle| {
                 spliced_count += 1;
                 ListItem::Unmeasured {
-                    size_hint: None,
+                    size_hint,
                     focus_handle,
                 }
             }),
@@ -715,23 +958,19 @@ impl ListState {
 
         let bounds = state.last_layout_bounds.unwrap_or_default();
         let scroll_top = state.logical_scroll_top();
-        if ix < scroll_top.item_ix {
-            return None;
-        }
-
         let mut cursor = state.items.cursor::<Dimensions<Count, Height>>(());
         cursor.seek(&Count(scroll_top.item_ix), Bias::Right);
 
         let scroll_top = cursor.start().1.0 + scroll_top.offset_in_item;
 
-        cursor.seek_forward(&Count(ix), Bias::Right);
+        cursor.seek(&Count(ix), Bias::Right);
         if let Some(&ListItem::Measured { size, .. }) = cursor.item() {
             let &Dimensions(Count(count), Height(top), _) = cursor.start();
             if count == ix {
-                let top = bounds.top() + top - scroll_top;
-                return Some(Bounds::from_corners(
-                    point(bounds.left(), top),
-                    point(bounds.right(), top + size.height),
+                let top = bounds.top() + state.last_padding.unwrap_or_default().top + top - scroll_top;
+                return Some(Bounds::new(
+                    point(bounds.left() + state.last_padding.unwrap_or_default().left, top),
+                    size,
                 ));
             }
         }
@@ -844,6 +1083,29 @@ impl ListState {
 }
 
 impl StateInner {
+    fn prepare_geometry(&mut self, bounds: Bounds<Pixels>, padding: Edges<Pixels>) {
+        if self.last_layout_bounds.is_none_or(|previous| {
+            previous.size.width != bounds.size.width
+                || self.last_padding.is_none_or(|previous_padding| {
+                    previous_padding.left + previous_padding.right != padding.left + padding.right
+                })
+        })
+        {
+            let size_hint = self
+                .uniform_item_height
+                .map(|height| size(Pixels::ZERO, height));
+            self.items = SumTree::from_iter(
+                self.items.iter().map(|item| ListItem::Unmeasured {
+                    size_hint,
+                    focus_handle: item.focus_handle(),
+                }),
+                (),
+            );
+            self.measuring_behavior.reset();
+        }
+        self.last_layout_bounds = Some(bounds);
+        self.last_padding = Some(padding);
+    }
     /// Re-anchor a pending scroll adjustment from a remeasure onto a newly set
     /// scroll position, so it clamps to the remeasured item's new height on
     /// the next layout instead of reverting the scroll.
@@ -882,7 +1144,8 @@ impl StateInner {
         let height = self
             .scrollbar_drag_start_height
             .unwrap_or_else(|| self.items.summary().height);
-        (height - bounds.size.height).max(px(0.))
+        let padding = self.last_padding.unwrap_or_default();
+        (height + padding.top + padding.bottom - bounds.size.height).max(px(0.))
     }
 
     fn visible_range(
@@ -1052,12 +1315,7 @@ impl StateInner {
 
         let mut rendered_focused_item = false;
 
-        let available_item_space = size(
-            available_width.map_or(AvailableSpace::MaxContent, |width| {
-                AvailableSpace::Definite(width)
-            }),
-            AvailableSpace::MinContent,
-        );
+        let available_item_space = list_item_available_space(available_width, padding);
 
         let mut cursor = old_items.cursor::<Count>(());
 
@@ -1255,6 +1513,7 @@ impl StateInner {
         bounds: Bounds<Pixels>,
         padding: Edges<Pixels>,
         autoscroll: bool,
+        retained_targets: &[usize],
         render_item: &mut RenderItemFn,
         window: &mut Window,
         cx: &mut App,
@@ -1262,7 +1521,7 @@ impl StateInner {
         window.transact(|window| {
             match self.measuring_behavior {
                 ListMeasuringBehavior::Measure(has_measured) if !has_measured => {
-                    self.layout_all_items(bounds.size.width, render_item, window, cx);
+                    self.layout_all_items((bounds.size.width - padding.left - padding.right).max(px(0.)), render_item, window, cx);
                 }
                 _ => {}
             }
@@ -1304,14 +1563,35 @@ impl StateInner {
                 self.overdraw = overdraw;
             }
 
+            for &index in retained_targets {
+                if !layout_response.item_layouts.iter().any(|item| item.index == index) {
+                    let mut element = render_item(index, window, cx);
+                    let size = element.layout_as_root(list_item_available_space(Some(bounds.size.width), &padding), window, cx);
+                    layout_response.item_layouts.push_back(ItemLayout { index, element, size });
+                }
+            }
+
             // Avoid honoring autoscroll requests from elements other than our children.
             window.take_autoscroll();
 
             // Only paint the visible items, if there is actually any space for them (taking padding into account)
             if bounds.size.height > padding.top + padding.bottom {
-                let mut item_origin = bounds.origin + Point::new(px(0.), padding.top) + elastic;
+                let mut item_origin = bounds.origin + Point::new(padding.left, padding.top) + elastic;
                 item_origin.y -= layout_response.scroll_top.offset_in_item;
+                let logical_scroll_top = self.scroll_top(&layout_response.scroll_top);
+                let mut next_item_index = layout_response.scroll_top.item_ix;
                 for item in &mut layout_response.item_layouts {
+                    if item.index != next_item_index {
+                        // Focused off-screen items are appended for input and accessibility
+                        // registration, not as consecutive visible content.
+                        let logical_item_top = self.scroll_top(&ListOffset {
+                            item_ix: item.index,
+                            offset_in_item: Pixels::ZERO,
+                        });
+                        item_origin.y = bounds.top() + padding.top + elastic.y + logical_item_top
+                            - logical_scroll_top;
+                    }
+                    next_item_index = item.index + 1;
                     window.with_content_mask(Some(ContentMask { bounds }), |window| {
                         item.element.prepaint_at(item_origin, window, cx);
                     });
@@ -1338,10 +1618,7 @@ impl StateInner {
                                     };
                                     let size = prev_item.size().unwrap_or_else(|| {
                                         let mut element = render_item(cursor.start().0, window, cx);
-                                        let item_available_size = size(
-                                            bounds.size.width.into(),
-                                            AvailableSpace::MinContent,
-                                        );
+                                        let item_available_size = list_item_available_space(Some(bounds.size.width), &padding);
                                         element.layout_as_root(item_available_size, window, cx)
                                     });
                                     item_ix = cursor.start().0;
@@ -1369,7 +1646,7 @@ impl StateInner {
                                 let size = item.size().unwrap_or_else(|| {
                                     let mut item = render_item(cursor.start().0, window, cx);
                                     let item_available_size =
-                                        size(bounds.size.width.into(), AvailableSpace::MinContent);
+                                        list_item_available_space(Some(bounds.size.width), &padding);
                                     item.layout_as_root(item_available_size, window, cx)
                                 });
                                 height -= size.height;
@@ -1506,11 +1783,15 @@ impl Element for List {
                         window.rem_size(),
                     );
 
+                    let renderer = self.render_item.clone();
+                    let mut render = move |index, window: &mut Window, cx: &mut App| {
+                        renderer.borrow_mut().take(index, window, cx)
+                    };
                     let layout_response = state.layout_items(
                         None,
                         available_height,
                         &padding,
-                        &mut self.render_item,
+                        &mut render,
                         window,
                         cx,
                     );
@@ -1526,7 +1807,7 @@ impl Element for List {
                                 known_dimensions
                                     .width
                                     .unwrap_or(match available_space.width {
-                                        AvailableSpace::Definite(x) => x,
+                                        AvailableSpace::Definite(x) => max_element_width.min(x),
                                         AvailableSpace::MinContent | AvailableSpace::MaxContent => {
                                             max_element_width
                                         }
@@ -1550,6 +1831,12 @@ impl Element for List {
                 })
             }
         };
+        if let Some(session) = &self.layout_session {
+            let mut session = session.borrow_mut();
+            session.layout = Some(layout_id);
+            session.style = self.style.clone();
+            session.context = Some(ListLayoutContext::capture(window));
+        }
         (layout_id, ())
     }
 
@@ -1570,36 +1857,27 @@ impl Element for List {
 
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
 
-        // If the width of the list has changed, invalidate all cached item heights
-        if state
-            .last_layout_bounds
-            .is_none_or(|last_bounds| last_bounds.size.width != bounds.size.width)
-        {
-            let new_items = SumTree::from_iter(
-                state.items.iter().map(|item| ListItem::Unmeasured {
-                    size_hint: None,
-                    focus_handle: item.focus_handle(),
-                }),
-                (),
-            );
-
-            state.items = new_items;
-            state.measuring_behavior.reset();
-        }
-
         let padding = style
             .padding
             .to_pixels(bounds.size.into(), window.rem_size());
-        let layout =
-            match state.prepaint_items(bounds, padding, true, &mut self.render_item, window, cx) {
-                Ok(layout) => layout,
-                Err(autoscroll_request) => {
-                    state.logical_scroll_top = Some(autoscroll_request);
-                    state
-                        .prepaint_items(bounds, padding, false, &mut self.render_item, window, cx)
-                        .unwrap()
-                }
-            };
+        state.prepare_geometry(bounds, padding);
+        if let Some(session) = &self.layout_session {
+            session.borrow_mut().prepainted = true;
+        }
+        let renderer = self.render_item.clone();
+        let mut render = move |index, window: &mut Window, cx: &mut App| {
+            renderer.borrow_mut().take(index, window, cx)
+        };
+        let retained_targets = self.layout_session.as_ref().map(|session| session.borrow().target_indices.clone()).unwrap_or_default();
+        let layout = match state.prepaint_items(bounds, padding, true, &retained_targets, &mut render, window, cx) {
+            Ok(layout) => layout,
+            Err(autoscroll_request) => {
+                state.logical_scroll_top = Some(autoscroll_request);
+                state
+                    .prepaint_items(bounds, padding, false, &retained_targets, &mut render, window, cx)
+                    .unwrap()
+            }
+        };
 
         state.last_layout_bounds = Some(bounds);
         state.last_padding = Some(padding);
@@ -1636,7 +1914,7 @@ impl Element for List {
             if phase == DispatchPhase::Capture {
                 filtered = if hitbox.should_handle_scroll(window)
                     && restrict_scroll_to_axis
-                    && event.delta.precise()
+                    && event.is_continuous()
                 {
                     scroll.filter_scroll_delta(event, px(20.))
                 } else {
@@ -1666,7 +1944,10 @@ impl Element for List {
                 );
                 let after = list_state.scroll_px_offset_for_scrollbar();
                 scroll.set_offset(after);
-                if after != before {
+                if after != before && event.is_continuous() {
+                    window.claim_scroll_gesture(&scroll);
+                }
+                if after != before || (event.is_continuous() && window.owns_scroll_gesture(&scroll)) {
                     cx.stop_propagation();
                 }
             }
@@ -1784,9 +2065,146 @@ mod test {
 
     use crate::{
         self as gpui, AppContext, Bounds, Context, Element, FollowMode, InteractiveElement,
-        IntoElement, ListState, Render, Styled, TestAppContext, Window, canvas, div, list, point,
+        IntoElement, ListState, Render, StatefulInteractiveElement, Styled, TestAppContext, Window, canvas, div, list, point,
         px, size,
     };
+
+    #[gpui::test]
+    fn independent_precise_wheel_switches_between_div_and_list(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::{ParentElement, ScrollHandle, ScrollSource, TouchPhase};
+
+        struct TwoViewports {
+            sidebar: ScrollHandle,
+            document: ListState,
+        }
+        impl Render for TwoViewports {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .flex()
+                    .gap(px(20.))
+                    .child(
+                        div()
+                            .id("gesture-sidebar")
+                            .w(px(100.))
+                            .h(px(100.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.sidebar)
+                            .child(div().h(px(800.)).flex_none()),
+                    )
+                    .child(
+                        list(self.document.clone(), |_, _, _| {
+                            div().h(px(20.)).into_any_element()
+                        })
+                        .with_sizing_behavior(crate::ListSizingBehavior::Auto)
+                        .w(px(100.))
+                        .h(px(100.)),
+                    )
+            }
+        }
+
+        let sidebar = ScrollHandle::new();
+        let document = ListState::new(40, crate::ListAlignment::Top, px(0.)).measure_all();
+        let (_, cx) = cx.add_window_view(|_, _| TwoViewports {
+            sidebar: sidebar.clone(),
+            document: document.clone(),
+        });
+        cx.simulate_resize(size(px(240.), px(120.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let sidebar_before = sidebar.offset().y;
+        cx.simulate_event(ScrollEvent {
+            position: point(px(50.), px(50.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-20.))),
+            modifiers: Default::default(),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::DiscretePointer,
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(sidebar.offset().y < sidebar_before, "The sidebar must actually scroll");
+
+        let document_before = document.scroll_px_offset_for_scrollbar().y;
+        cx.simulate_event(ScrollEvent {
+            position: point(px(170.), px(50.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-20.))),
+            modifiers: Default::default(),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::DiscretePointer,
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let document_after_moved = document.scroll_px_offset_for_scrollbar().y;
+        assert!(
+            document_after_moved < document_before,
+            "An independent precise wheel must scroll the list after the sidebar",
+        );
+        cx.update(|window, _| {
+            assert!(window.accepts_scroll_gesture(&sidebar));
+        });
+    }
+
+    #[gpui::test]
+    fn nested_contact_and_momentum_keep_the_child_viewport_owner(cx: &mut TestAppContext) {
+        use crate::{ParentElement, ScrollHandle, ScrollSource, TouchPhase};
+        struct NestedViewports {
+            child: ScrollHandle,
+            outer: ListState,
+        }
+        impl Render for NestedViewports {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let child = self.child.clone();
+                list(self.outer.clone(), move |index, _, _| {
+                    if index == 0 {
+                        div()
+                            .h(px(100.))
+                            .child(
+                                div()
+                                    .id("nested-gesture-child")
+                                    .w(px(100.))
+                                    .h(px(100.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&child)
+                                    .child(div().h(px(400.)).flex_none()),
+                            )
+                            .into_any_element()
+                    } else {
+                        div().h(px(100.)).into_any_element()
+                    }
+                })
+                .with_sizing_behavior(crate::ListSizingBehavior::Auto)
+                .w(px(120.))
+                .h(px(120.))
+            }
+        }
+        let child = ScrollHandle::new();
+        let outer = ListState::new(10, crate::ListAlignment::Top, px(0.)).measure_all();
+        let (_, cx) = cx.add_window_view(|_, _| NestedViewports {
+            child: child.clone(),
+            outer: outer.clone(),
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let outer_before = outer.scroll_px_offset_for_scrollbar();
+        for (delta, touch_phase) in [
+            (-20., TouchPhase::Started),
+            (-1000., TouchPhase::Moved),
+            (0., TouchPhase::Ended),
+            (-40., TouchPhase::Moved),
+        ] {
+            cx.simulate_event(ScrollEvent {
+                position: point(px(50.), px(50.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
+                modifiers: Default::default(),
+                touch_phase,
+                source: ScrollSource::Pointer,
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(outer.scroll_px_offset_for_scrollbar(), outer_before);
+            cx.update(|window, _| {
+                assert!(window.owns_scroll_gesture(&child));
+            });
+        }
+        assert!(child.offset().y < px(0.), "The child must actually scroll");
+    }
 
     #[gpui::test]
     fn unrelated_scroll_does_not_lock_list_axis(cx: &mut TestAppContext) {
@@ -1834,6 +2252,176 @@ mod test {
             state.scroll_px_offset_for_scrollbar().y,
             before - px(4.),
             "An outside gesture must not suppress the list's next vertical input"
+        );
+    }
+
+    #[gpui::test]
+    fn bottom_bounce_keeps_a_focused_first_item_at_its_logical_position(cx: &mut TestAppContext) {
+        use crate::{FocusHandle, ListAlignment, ScrollSource, TouchPhase};
+        struct FocusedList {
+            state: ListState,
+            first: FocusHandle,
+        }
+        impl Render for FocusedList {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let first = self.first.clone();
+                list(self.state.clone(), move |index, _, _| {
+                    let mut row = div()
+                        .id(index)
+                        .w_full()
+                        .h(px(80. + (index % 3) as f32 * 10.));
+                    if index == 0 {
+                        row = row
+                            .track_focus(&first)
+                            .bg(crate::red())
+                            .debug_selector(|| "offscreen-focused-first".into());
+                    }
+                    row.into_any_element()
+                })
+                .w(px(200.))
+                .h(px(120.))
+                .into_any_element()
+            }
+        }
+        let state = ListState::new(0, ListAlignment::Top, px(10.)).measure_all();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let first = cx.focus_handle();
+            state.splice_focusable(
+                0..0,
+                (0..20).map(|index| {
+                    if index == 0 {
+                        Some(first.clone())
+                    } else {
+                        None
+                    }
+                }),
+            );
+            FocusedList {
+                state: state.clone(),
+                first,
+            }
+        });
+        cx.update(|window, cx| {
+            view.read(cx).first.clone().focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+        state.scroll_to_end();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let viewport = state.0.borrow().last_layout_bounds.unwrap();
+        cx.simulate_event(ScrollEvent {
+            position: viewport.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
+            modifiers: Default::default(),
+            touch_phase: TouchPhase::Started,
+            source: ScrollSource::Pointer,
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let first = cx
+            .debug_bounds("offscreen-focused-first")
+            .expect("focused item remains registered");
+        let scroll = state.0.borrow().scroll.clone();
+        assert!(
+            scroll.overscroll_offset().y < px(0.),
+            "the fixture must exercise bottom overscroll"
+        );
+        assert!(
+            first.bottom() < viewport.top(),
+            "offscreen focused item must retain its logical position: first={first:?}, viewport={viewport:?}, elastic={:?}",
+            scroll.overscroll_offset()
+        );
+        cx.update(|window, _| {
+            assert!(
+                !window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.background.as_solid() == Some(crate::red())
+                        && !quad.bounds.intersect(&quad.content_mask.bounds).is_empty()),
+                "the focused first row must not paint into the bottom bounce gap"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn top_bounce_keeps_a_focused_last_item_at_its_logical_position(cx: &mut TestAppContext) {
+        use crate::{FocusHandle, ListAlignment, ListOffset, Pixels, ScrollSource, TouchPhase};
+        struct FocusedTail {
+            state: ListState,
+            tail: FocusHandle,
+        }
+        impl Render for FocusedTail {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let tail = self.tail.clone();
+                list(self.state.clone(), move |index, _, _| {
+                    let mut row = div()
+                        .id(index)
+                        .w_full()
+                        .h(px(80. + (index % 3) as f32 * 10.));
+                    if index == 19 {
+                        row = row
+                            .track_focus(&tail)
+                            .debug_selector(|| "offscreen-focused-last".into());
+                    }
+                    row.into_any_element()
+                })
+                .w(px(200.))
+                .h(px(120.))
+                .into_any_element()
+            }
+        }
+        let state = ListState::new(0, ListAlignment::Top, px(10.)).measure_all();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let tail = cx.focus_handle();
+            state.splice_focusable(
+                0..0,
+                (0..20).map(|index| {
+                    if index == 19 {
+                        Some(tail.clone())
+                    } else {
+                        None
+                    }
+                }),
+            );
+            FocusedTail {
+                state: state.clone(),
+                tail,
+            }
+        });
+        cx.update(|window, cx| {
+            view.read(cx).tail.clone().focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+        state.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: Pixels::ZERO,
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let viewport = state.0.borrow().last_layout_bounds.unwrap();
+        cx.simulate_event(ScrollEvent {
+            position: viewport.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(120.))),
+            modifiers: Default::default(),
+            touch_phase: TouchPhase::Started,
+            source: ScrollSource::Pointer,
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let tail = cx
+            .debug_bounds("offscreen-focused-last")
+            .expect("focused tail remains registered");
+        let scroll = state.0.borrow().scroll.clone();
+        assert!(
+            scroll.overscroll_offset().y > px(0.),
+            "the fixture must exercise top overscroll"
+        );
+        let logical_tail_top = (0..19).fold(Pixels::ZERO, |height, index| {
+            height + px(80. + (index % 3) as f32 * 10.)
+        });
+        assert_eq!(
+            tail.top(),
+            viewport.top() + logical_tail_top + scroll.overscroll_offset().y
+        );
+        assert!(
+            tail.top() > viewport.bottom(),
+            "focused tail must stay below the viewport"
         );
     }
 
@@ -3179,5 +3767,615 @@ mod test {
              the bottom of its track, even when content has grown during the drag \
              (so frozen_bottom < live_bottom)"
         );
+    }
+}
+#[cfg(test)]
+mod uniform_height_estimate_tests {
+    use super::*;
+    use crate::{AppContext, Context, Render, TestAppContext, div, px};
+    use std::cell::Cell;
+    struct Fixture {
+        state: ListState,
+        width: Pixels,
+        first_height: Rc<Cell<Pixels>>,
+        calls: Rc<Cell<usize>>,
+        padding: Pixels,
+    }
+    impl Render for Fixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let calls = self.calls.clone();
+            let first_height = self.first_height.clone();
+            list(self.state.clone(), move |index, _, _| {
+                calls.set(calls.get() + 1);
+                div()
+                    .w_full()
+                    .h(if index == 0 {
+                        first_height.get()
+                    } else {
+                        px(20.)
+                    })
+                    .into_any_element()
+            })
+            .with_sizing_behavior(ListSizingBehavior::Auto)
+            .w(self.width)
+            .h(px(100.))
+            .px(self.padding)
+        }
+    }
+    #[crate::test]
+    fn explicit_uniform_estimate_survives_the_first_viewport_width_without_measuring_all_rows(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = cx.add_empty_window();
+        let state =
+            ListState::new(1000, ListAlignment::Top, px(0.)).with_uniform_item_height(px(20.));
+        let calls = Rc::new(Cell::new(0));
+        let view = cx.new(|_| Fixture {
+            state: state.clone(),
+            width: px(200.),
+            first_height: Rc::new(Cell::new(px(20.))),
+            calls: calls.clone(),
+            padding: px(0.),
+        });
+        cx.draw(point(px(0.), px(0.)), size(px(300.), px(100.)), |_, _| {
+            view.clone().into_any_element()
+        });
+        assert_eq!(state.viewport_bounds().size, size(px(200.), px(100.)));
+        assert_eq!(state.max_offset_for_scrollbar().y, px(19900.));
+        assert!(
+            calls.get() < 40,
+            "A uniform estimate must not trigger an eager scan: {}",
+            calls.get()
+        );
+        let before = calls.get();
+        state.splice(1000..1000, 1000);
+        assert_eq!(state.max_offset_for_scrollbar().y, px(39900.));
+        assert_eq!(
+            calls.get(),
+            before,
+            "Appending estimated metadata must not construct Elements"
+        );
+    }
+    #[crate::test]
+    fn viewport_width_change_discards_measured_heights_but_keeps_explicit_uniform_estimate(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = cx.add_empty_window();
+        let state =
+            ListState::new(1000, ListAlignment::Top, px(0.)).with_uniform_item_height(px(20.));
+        let calls = Rc::new(Cell::new(0));
+        let first_height = Rc::new(Cell::new(px(40.)));
+        let view = cx.new(|_| Fixture {
+            state: state.clone(),
+            width: px(200.),
+            first_height: first_height.clone(),
+            calls: calls.clone(),
+            padding: px(0.),
+        });
+        cx.draw(point(px(0.), px(0.)), size(px(300.), px(100.)), |_, _| {
+            view.clone().into_any_element()
+        });
+        assert_eq!(state.max_offset_for_scrollbar().y, px(19920.));
+        state.scroll_to(ListOffset {
+            item_ix: 500,
+            offset_in_item: px(0.),
+        });
+        cx.draw(point(px(0.), px(0.)), size(px(300.), px(100.)), |_, _| {
+            view.clone().into_any_element()
+        });
+        first_height.set(px(60.));
+        calls.set(0);
+        view.update(cx, |view, cx| {
+            view.width = px(100.);
+            cx.notify();
+        });
+        cx.draw(point(px(0.), px(0.)), size(px(300.), px(100.)), |_, _| {
+            view.clone().into_any_element()
+        });
+        assert_eq!(state.viewport_bounds().size.width, px(100.));
+        assert_eq!(
+            state.max_offset_for_scrollbar().y,
+            px(19900.),
+            "Offscreen measured height40 is width-dependent and must revert to explicit estimate20 until measured again"
+        );
+        assert!(
+            calls.get() < 40,
+            "Resizing must not measure every row: {}",
+            calls.get()
+        );
+        state.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        });
+        cx.draw(point(px(0.), px(0.)), size(px(300.), px(100.)), |_, _| {
+            view.into_any_element()
+        });
+        assert_eq!(
+            state.max_offset_for_scrollbar().y,
+            px(19940.),
+            "A visible row's actual height60 must replace its estimate20"
+        );
+    }
+    #[crate::test]
+    fn horizontal_padding_change_invalidates_width_dependent_offscreen_measurements(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let state = ListState::new(1000, ListAlignment::Top, px(0.)).with_uniform_item_height(px(20.));
+        let view = cx.new(|_| Fixture { state: state.clone(), width: px(200.), first_height: Rc::new(Cell::new(px(40.))), calls: Rc::default(), padding: px(0.) });
+        cx.draw(point(px(0.), px(0.)), size(px(300.), px(100.)), |_, _| view.clone().into_any_element());
+        assert_eq!(state.max_offset_for_scrollbar().y, px(19920.));
+        state.scroll_to(ListOffset { item_ix: 500, offset_in_item: px(0.) });
+        view.update(cx, |_, cx| cx.notify());
+        cx.draw(point(px(0.), px(0.)), size(px(300.), px(100.)), |_, _| view.clone().into_any_element());
+        view.update(cx, |view, cx| { view.padding = px(10.); cx.notify(); });
+        cx.draw(point(px(0.), px(0.)), size(px(300.), px(100.)), |_, _| view.into_any_element());
+        assert_eq!(state.viewport_bounds().size.width, px(200.));
+        assert_eq!(state.max_offset_for_scrollbar().y, px(19900.), "Changing the content width must discard offscreen measured heights even when outer width stays unchanged");
+        assert_eq!(state.bounds_for_item(500).unwrap().size.width, px(180.));
+    }
+
+}
+#[cfg(test)]
+mod scrollbar_padding_tests {
+    use super::*;
+    use crate::{Context, InteractiveElement, Render, TestAppContext, div, px};
+    struct Fixture {
+        state: ListState,
+    }
+    impl Render for Fixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            list(self.state.clone(), |index, _, _| {
+                div()
+                    .id(index)
+                    .h(px(20.))
+                    .w_full()
+                    .debug_selector(move || format!("padded-list-row-{index}"))
+                    .into_any_element()
+            })
+            .with_sizing_behavior(ListSizingBehavior::Auto)
+            .w(px(200.))
+            .h(px(100.))
+            .py(px(4.))
+            .pl(px(7.))
+            .pr(px(11.))
+        }
+    }
+    #[crate::test]
+    fn scrollbar_range_includes_viewport_padding_and_reaches_the_whole_last_row(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, _| Fixture {
+            state: ListState::new(100, ListAlignment::Top, px(0.))
+                .with_uniform_item_height(px(20.)),
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        let viewport = state.viewport_bounds();
+        assert_eq!(viewport.size, size(px(200.), px(100.)));
+        assert_eq!(
+            state.max_offset_for_scrollbar().y,
+            px(1908.),
+            "The native list's two 4px padding edges are part of its scrollable extent"
+        );
+        state.set_offset_from_scrollbar(point(px(0.), -state.max_offset_for_scrollbar().y));
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let last = cx
+            .debug_bounds("padded-list-row-99")
+            .expect("The last row must be rendered at the scrollbar endpoint");
+        assert_eq!(state.scroll_px_offset_for_scrollbar().y, px(-1908.));
+        let reported = state.bounds_for_item(99).expect("The measured endpoint row must have bounds");
+        assert_eq!(reported, last, "List bounds must include the same leading padding as actual prepaint");
+        assert!(state.bounds_for_item(100).is_none(), "Out-of-range rows have no bounds");
+        assert_eq!(
+            last.bottom(),
+            viewport.bottom() - px(4.),
+            "The entire last row and the trailing padding must fit the viewport"
+        );
+        assert!(last.top() >= viewport.top());
+        assert_eq!(last.left(), viewport.left() + px(7.));
+        assert_eq!(last.right(), viewport.right() - px(11.));
+        assert_eq!(last.size.width, px(182.));
+    }
+}
+
+#[cfg(test)]
+mod prepared_layout_tests {
+    use super::*;
+    use crate::{AppContext, Context, InteractiveElement, ParentElement, Render, TestAppContext, div};
+    use std::cell::Cell;
+
+    struct Descendant {
+        child: AnyElement,
+        layout: Rc<Cell<Option<crate::LayoutId>>>,
+    }
+    impl IntoElement for Descendant {
+        type Element = Self;
+        fn into_element(self) -> Self {
+            self
+        }
+    }
+    impl Element for Descendant {
+        type RequestLayoutState = ();
+        type PrepaintState = ();
+        fn id(&self) -> Option<crate::ElementId> {
+            None
+        }
+        fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+            None
+        }
+        fn request_layout(
+            &mut self,
+            _: Option<&GlobalElementId>,
+            _: Option<&InspectorElementId>,
+            window: &mut Window,
+            cx: &mut App,
+        ) -> (crate::LayoutId, ()) {
+            let layout = self.child.request_layout(window, cx);
+            self.layout.set(Some(layout));
+            (layout, ())
+        }
+        fn prepaint(
+            &mut self,
+            _: Option<&GlobalElementId>,
+            _: Option<&InspectorElementId>,
+            _: Bounds<Pixels>,
+            _: &mut (),
+            window: &mut Window,
+            cx: &mut App,
+        ) {
+            self.child.prepaint(window, cx);
+        }
+        fn paint(
+            &mut self,
+            _: Option<&GlobalElementId>,
+            _: Option<&InspectorElementId>,
+            _: Bounds<Pixels>,
+            _: &mut (),
+            _: &mut (),
+            window: &mut Window,
+            cx: &mut App,
+        ) {
+            self.child.paint(window, cx);
+        }
+    }
+    struct PrepareBeforeChild {
+        child: AnyElement,
+        handle: ListLayoutHandle,
+        target: ListLayoutTarget,
+        snapshots: Rc<RefCell<Vec<PreparedListLayout>>>,
+        calls: Rc<Cell<usize>>,
+    }
+    impl IntoElement for PrepareBeforeChild {
+        type Element = Self;
+        fn into_element(self) -> Self {
+            self
+        }
+    }
+    impl Element for PrepareBeforeChild {
+        type RequestLayoutState = ();
+        type PrepaintState = ();
+        fn id(&self) -> Option<crate::ElementId> {
+            None
+        }
+        fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+            None
+        }
+        fn request_layout(
+            &mut self,
+            _: Option<&GlobalElementId>,
+            _: Option<&InspectorElementId>,
+            window: &mut Window,
+            cx: &mut App,
+        ) -> (crate::LayoutId, ()) {
+            (self.child.request_layout(window, cx), ())
+        }
+        fn prepaint(
+            &mut self,
+            _: Option<&GlobalElementId>,
+            _: Option<&InspectorElementId>,
+            _: Bounds<Pixels>,
+            _: &mut (),
+            window: &mut Window,
+            cx: &mut App,
+        ) {
+            let first = self.handle.prepare(Some(&self.target), window, cx);
+            let calls = self.calls.get();
+            let second = self.handle.prepare(Some(&self.target), window, cx);
+            assert_eq!(
+                self.calls.get(),
+                calls,
+                "Repeated preparation must reuse unprepainted Elements"
+            );
+            assert_eq!(first.target, second.target);
+            assert_eq!(first.offset, second.offset, "Repeated preparation must preserve normalized scroll position");
+            assert_eq!(first.maximum, second.maximum);
+            self.snapshots.borrow_mut().push(second);
+            self.child.prepaint(window, cx);
+        }
+        fn paint(
+            &mut self,
+            _: Option<&GlobalElementId>,
+            _: Option<&InspectorElementId>,
+            _: Bounds<Pixels>,
+            _: &mut (),
+            _: &mut (),
+            window: &mut Window,
+            cx: &mut App,
+        ) {
+            self.child.paint(window, cx);
+        }
+    }
+    struct Fixture {
+        state: ListState,
+        width: Pixels,
+        snapshots: Rc<RefCell<Vec<PreparedListLayout>>>,
+        calls: Rc<Cell<usize>>,
+        target_index: usize,
+        autoscroll: bool,
+        actual: Rc<Cell<Option<Bounds<Pixels>>>>,
+    }
+    impl Render for Fixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let handle = ListLayoutHandle::default();
+            let target = ListLayoutTarget {
+                index: self.target_index,
+                layout: Rc::default(),
+            };
+            let target_layout = target.layout.clone();
+            let calls = self.calls.clone();
+            let target_index = self.target_index;
+            let autoscroll = self.autoscroll;
+            let actual = self.actual.clone();
+            let child = list(self.state.clone(), move |index, _, _| {
+                calls.set(calls.get() + 1);
+                let mut row = div().id(index).flex().flex_col().w_full();
+                if index == target_index {
+                    row = row.child(div().h(px(10.))).child(Descendant {
+                        child: div().h(px(20.)).w_full().on_prepainted({
+                            let actual = actual.clone();
+                            move |bounds, _, _| actual.set(Some(bounds))
+                        }).into_any_element(),
+                        layout: target_layout.clone(),
+                    });
+                } else {
+                    row = row.h(px(20.));
+                }
+                if autoscroll && index == target_index {
+                    row = row.on_prepainted(|bounds, window, _| window.request_autoscroll(Bounds::from_corners(
+                        point(bounds.left(), bounds.top() - px(30.)), point(bounds.right(), bounds.top() + px(5.)),
+                    )));
+                }
+                row.into_any_element()
+            })
+            .track_layout(&handle)
+            .pl(px(7.))
+            .w(self.width)
+            .h(px(100.))
+            .into_any_element();
+            PrepareBeforeChild {
+                child,
+                handle,
+                target,
+                snapshots: self.snapshots.clone(),
+                calls: self.calls.clone(),
+            }
+        }
+    }
+    #[crate::test]
+    fn prepare_measures_actual_descendant_without_scrolling_and_reuses_elements(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = cx.add_empty_window();
+        let state =
+            ListState::new(1000, ListAlignment::Top, px(0.)).with_uniform_item_height(px(20.));
+        let snapshots = Rc::new(RefCell::new(Vec::new()));
+        let calls = Rc::new(Cell::new(0));
+        let view = cx.new(|_| Fixture {
+            state: state.clone(),
+            width: px(200.),
+            snapshots: snapshots.clone(),
+            calls: calls.clone(),
+            target_index: 500,
+            autoscroll: false,
+            actual: Rc::default(),
+        });
+        cx.draw(point(px(0.), px(0.)), size(px(300.), px(100.)), |_, _| {
+            view.clone().into_any_element()
+        });
+        let metrics = snapshots.borrow()[0];
+        assert_eq!(metrics.target.unwrap().top(), px(10010.));
+        assert_eq!(metrics.target.unwrap().size.height, px(20.));
+        assert_eq!(metrics.offset.y, px(0.));
+        assert_eq!(state.scroll_px_offset_for_scrollbar().y, px(0.));
+        assert_eq!(metrics.maximum.y, px(19910.));
+        assert!(
+            calls.get() < 20,
+            "Target preparation must not scan all rows: {}",
+            calls.get()
+        );
+        view.update(cx, |view, cx| {
+            view.width = px(120.);
+            cx.notify();
+        });
+        cx.draw(point(px(0.), px(0.)), size(px(300.), px(100.)), |_, _| {
+            view.into_any_element()
+        });
+        assert_eq!(snapshots.borrow()[1].target.unwrap().size.width, px(113.));
+    }
+    #[crate::test]
+    fn prepared_target_survives_existing_autoscroll_retry(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let state = ListState::new(1000, ListAlignment::Top, px(0.)).with_uniform_item_height(px(20.));
+        state.scroll_to(ListOffset { item_ix: 2, offset_in_item: px(0.) });
+        let view = cx.new(|_| Fixture { state: state.clone(), width: px(200.), snapshots: Rc::default(), calls: Rc::default(), target_index: 2, autoscroll: true, actual: Rc::default() });
+        cx.draw(point(px(0.), px(0.)), size(px(200.), px(100.)), |_, _| view.into_any_element());
+        let offset = state.logical_scroll_top();
+        assert_eq!(offset.item_ix, 0);
+        assert_eq!(offset.offset_in_item, px(10.));
+    }
+    #[crate::test]
+    fn prepared_sessions_do_not_share_targets_or_namespaces(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let snapshots_a = Rc::new(RefCell::new(Vec::new()));
+        let snapshots_b = Rc::new(RefCell::new(Vec::new()));
+        let a = cx.new(|_| Fixture { state: ListState::new(1000, ListAlignment::Top, px(0.)).with_uniform_item_height(px(20.)), width: px(120.), snapshots: snapshots_a.clone(), calls: Rc::default(), target_index: 100, autoscroll: false, actual: Rc::default() });
+        let b = cx.new(|_| Fixture { state: ListState::new(1000, ListAlignment::Top, px(0.)).with_uniform_item_height(px(20.)), width: px(180.), snapshots: snapshots_b.clone(), calls: Rc::default(), target_index: 300, autoscroll: false, actual: Rc::default() });
+        cx.draw(point(px(0.), px(0.)), size(px(300.), px(100.)), |_, _| div().flex().child(a).child(b).into_any_element());
+        assert_eq!(snapshots_a.borrow()[0].target.unwrap().top(), px(2010.));
+        assert_eq!(snapshots_a.borrow()[0].target.unwrap().size.width, px(113.));
+        assert_eq!(snapshots_b.borrow()[0].target.unwrap().top(), px(6010.));
+        assert_eq!(snapshots_b.borrow()[0].target.unwrap().size.width, px(173.));
+    }
+
+    #[crate::test]
+    fn prepared_descendant_matches_actual_prepaint_under_a_translated_parent(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let state = ListState::new(1000, ListAlignment::Top, px(0.)).with_uniform_item_height(px(20.));
+        let snapshots = Rc::new(RefCell::new(Vec::new()));
+        let actual = Rc::new(Cell::new(None));
+        let view = cx.new(|_| Fixture {
+            state, width: px(200.), snapshots: snapshots.clone(), calls: Rc::default(),
+            target_index: 500, autoscroll: false, actual: actual.clone(),
+        });
+        cx.draw(point(px(17.), px(23.)), size(px(300.), px(100.)), |_, _| view.into_any_element());
+        let prepared = snapshots.borrow()[0];
+        let expected = prepared.target.unwrap();
+        let actual = actual.get().expect("Explicit offscreen target must be prepainted once for AX ownership");
+        assert_eq!(prepared.viewport.origin, point(px(17.), px(23.)));
+        assert_eq!(expected.origin + prepared.offset, actual.origin);
+        assert_eq!(expected.size, actual.size);
+    }
+
+    struct TwoTargetFixture {
+        state: ListState,
+        painted: Rc<RefCell<Vec<usize>>>,
+    }
+    impl Render for TwoTargetFixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let handle = ListLayoutHandle::default();
+            let first = ListLayoutTarget { index: 2, layout: Rc::default() };
+            let second = ListLayoutTarget { index: 500, layout: Rc::default() };
+            let first_layout = first.layout.clone();
+            let second_layout = second.layout.clone();
+            let painted = self.painted.clone();
+            let calls = Rc::new(Cell::new(0));
+            let factory_calls = calls.clone();
+            let child = list(self.state.clone(), move |index, _, _| {
+                factory_calls.set(factory_calls.get() + 1);
+                let child = div().id(index).h(px(20.)).w_full().on_prepainted({
+                    let painted = painted.clone();
+                    move |_, _, _| { if index == 2 || index == 500 { painted.borrow_mut().push(index); } }
+                });
+                match index {
+                    2 => Descendant { child: child.into_any_element(), layout: first_layout.clone() }.into_any_element(),
+                    500 => Descendant { child: child.into_any_element(), layout: second_layout.clone() }.into_any_element(),
+                    _ => child.into_any_element(),
+                }
+            }).track_layout(&handle).w(px(200.)).h(px(100.));
+            let inner = PrepareBeforeChild { child: child.into_any_element(), handle: handle.clone(), target: second, snapshots: Rc::default(), calls: calls.clone() };
+            PrepareBeforeChild { child: inner.into_any_element(), handle, target: first, snapshots: Rc::default(), calls }
+        }
+    }
+    #[crate::test]
+    fn independent_alignment_and_reveal_targets_keep_their_real_subtrees_alive(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let painted = Rc::new(RefCell::new(Vec::new()));
+        let view = cx.new(|_| TwoTargetFixture { state: ListState::new(1000, ListAlignment::Top, px(0.)).with_uniform_item_height(px(20.)), painted: painted.clone() });
+        cx.draw(point(px(0.), px(0.)), size(px(200.), px(100.)), |_, _| view.into_any_element());
+        assert_eq!(painted.borrow().iter().filter(|&&index| index == 2).count(), 1);
+        assert_eq!(painted.borrow().iter().filter(|&&index| index == 500).count(), 1);
+    }
+
+    #[crate::test]
+    fn measured_row_before_logical_top_matches_its_real_retained_prepaint_bounds(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let state = ListState::new(1000, ListAlignment::Top, px(100.)).with_uniform_item_height(px(20.));
+        state.scroll_to(ListOffset { item_ix: 501, offset_in_item: px(0.) });
+        let actual = Rc::new(Cell::new(None));
+        let view = cx.new(|_| Fixture { state: state.clone(), width: px(200.), snapshots: Rc::default(), calls: Rc::default(), target_index: 500, autoscroll: false, actual: actual.clone() });
+        cx.draw(point(px(13.), px(17.)), size(px(200.), px(100.)), |_, _| view.into_any_element());
+        let actual = actual.get().expect("The explicit previous target must be prepainted");
+        let reported = state.bounds_for_item(500).expect("Measured leading-overdraw row must retain its known bounds");
+        assert_eq!(reported.top() + px(10.), actual.top());
+        assert_eq!(reported.left(), actual.left());
+        assert_eq!(reported.size.height, px(30.));
+        assert!(state.bounds_for_item(900).is_none(), "A height estimate must not become fabricated actual bounds");
+        let current = state.bounds_for_item(state.logical_scroll_top().item_ix).unwrap();
+        assert!(current.top() >= state.viewport_bounds().top() - px(20.));
+    }
+
+    #[crate::test]
+    fn preparation_consumes_existing_pending_remeasurement_once_without_target_jumps(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let state = ListState::new(1000, ListAlignment::Top, px(0.)).with_uniform_item_height(px(20.));
+        state.scroll_to(ListOffset { item_ix: 501, offset_in_item: px(5.) });
+        let view = cx.new(|_| Fixture { state: state.clone(), width: px(200.), snapshots: Rc::default(), calls: Rc::default(), target_index: 500, autoscroll: false, actual: Rc::default() });
+        cx.draw(point(px(0.), px(0.)), size(px(200.), px(100.)), |_, _| view.clone().into_any_element());
+        state.remeasure_items(501..502);
+        assert!(state.0.borrow().pending_scroll.is_some());
+        view.update(cx, |_, cx| cx.notify());
+        cx.draw(point(px(0.), px(0.)), size(px(200.), px(100.)), |_, _| view.into_any_element());
+        assert!(state.0.borrow().pending_scroll.is_none(), "Preparation consumes the ordinary layout remeasurement exactly once");
+        assert_eq!(state.logical_scroll_top().item_ix, 501);
+        assert_eq!(state.logical_scroll_top().offset_in_item, px(5.));
+    }
+    #[crate::test]
+    fn preparation_preserves_the_existing_pause_and_reengage_follow_tail_policy(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let state = ListState::new(1000, ListAlignment::Top, px(0.)).with_uniform_item_height(px(20.));
+        state.set_follow_mode(FollowMode::Tail);
+        let view = cx.new(|_| Fixture { state: state.clone(), width: px(200.), snapshots: Rc::default(), calls: Rc::default(), target_index: 500, autoscroll: false, actual: Rc::default() });
+        cx.draw(point(px(0.), px(0.)), size(px(200.), px(100.)), |_, _| view.clone().into_any_element());
+        assert!(state.is_following_tail());
+        state.pause_following_tail();
+        state.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+        view.update(cx, |_, cx| cx.notify());
+        cx.draw(point(px(0.), px(0.)), size(px(200.), px(100.)), |_, _| view.clone().into_any_element());
+        assert!(!state.is_following_tail(), "A distant prepared target must not resume paused tail following");
+        state.scroll_to_end();
+        view.update(cx, |_, cx| cx.notify());
+        cx.draw(point(px(0.), px(0.)), size(px(200.), px(100.)), |_, _| view.into_any_element());
+        assert!(state.is_following_tail(), "Ordinary list layout resumes following when the accepted position reaches the tail");
+    }
+
+}
+
+#[cfg(test)]
+mod inferred_width_tests {
+    use super::*;
+    use crate::{Context, InteractiveElement, ParentElement, Render, TestAppContext, div};
+    struct Fixture {
+        parent_width: Option<Pixels>,
+        row_width: Pixels,
+        state: ListState,
+    }
+    impl Render for Fixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let row_width = self.row_width;
+            let child = list(self.state.clone(), move |index, _, _| {
+                div().id(index).flex().w_full().child(div().w(row_width).h(px(20.))).into_any_element()
+            }).with_sizing_behavior(ListSizingBehavior::Infer).w_full().flex_1().min_h_0();
+            let mut parent = div().id("inferred-popup").debug_selector(|| "inferred-popup".to_owned())
+                .absolute().flex().flex_col().min_w(px(160.)).max_h(px(100.)).child(child);
+            if let Some(width) = self.parent_width { parent = parent.w(width); }
+            div().size_full().child(parent)
+        }
+    }
+    #[crate::test]
+    fn inferred_list_uses_intrinsic_width_inside_a_shrink_to_content_popup(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| Fixture {
+            parent_width: None, row_width: px(72.), state: ListState::new(1000, ListAlignment::Top, px(400.)).with_uniform_item_height(px(20.)),
+        });
+        cx.simulate_resize(size(px(1000.), px(600.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.debug_bounds("inferred-popup").unwrap().size.width, px(160.));
+        view.update(cx, |view, cx| { view.row_width = px(240.); view.state.remeasure(); cx.notify(); });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.debug_bounds("inferred-popup").unwrap().size.width, px(240.));
+        view.update(cx, |view, cx| { view.parent_width = Some(px(300.)); cx.notify(); });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.debug_bounds("inferred-popup").unwrap().size.width, px(300.));
     }
 }

@@ -147,6 +147,7 @@ struct CachedA11yFrame {
     nodes: Vec<(NodeId, accesskit::Node)>,
     focus_ids: FxHashMap<NodeId, FocusId>,
     controls: FxHashMap<NodeId, Vec<SharedString>>,
+    explicit_active_descendants: FxHashMap<NodeId, SharedString>,
     labelled_by: FxHashMap<NodeId, Vec<SharedString>>,
     described_by: FxHashMap<NodeId, Vec<SharedString>>,
     owned_relations: Vec<OwnedRelation>,
@@ -158,6 +159,34 @@ struct CachedA11yFrame {
     node_info: FxHashMap<NodeId, debug::NodeDebugInfo>,
 }
 
+enum FrameUndo {
+    Focus(NodeId, Option<FocusId>),
+    Controls(NodeId, Option<Vec<SharedString>>),
+    ActiveDescendant(NodeId, Option<SharedString>),
+    LabelledBy(NodeId, Option<Vec<SharedString>>),
+    DescribedBy(NodeId, Option<Vec<SharedString>>),
+    Bounds(NodeId, Option<Bounds<Pixels>>),
+    Actions(NodeId, Option<A11yActionHandlers>),
+}
+fn frame_insert<V>(
+    map: &mut FxHashMap<NodeId, V>,
+    id: NodeId,
+    value: V,
+    undo: &mut Vec<FrameUndo>,
+    recording: bool,
+    entry: impl FnOnce(NodeId, Option<V>) -> FrameUndo,
+) {
+    let previous = map.insert(id, value);
+    if recording {
+        undo.push(entry(id, previous));
+    }
+}
+pub(crate) struct A11yCheckpoint {
+    nodes: NodeCheckpoint,
+    undo_index: usize,
+    owned_relation_index: usize,
+    last_focus_without_node: Option<FocusId>,
+}
 /// Per-window accessibility state.
 ///
 /// Manages the AccessKit tree that is built each frame and the mappings
@@ -187,12 +216,15 @@ pub(crate) struct A11y {
     pub(crate) nodes: A11yNodeBuilder,
     pub(crate) focus_ids: FxHashMap<NodeId, FocusId>,
     controls: FxHashMap<NodeId, Vec<SharedString>>,
+    explicit_active_descendants: FxHashMap<NodeId, SharedString>,
     labelled_by: FxHashMap<NodeId, Vec<SharedString>>,
     described_by: FxHashMap<NodeId, Vec<SharedString>>,
     owned_relations: Vec<OwnedRelation>,
     pub(crate) node_bounds: FxHashMap<NodeId, Bounds<Pixels>>,
     pub(crate) action_listeners: FxHashMap<NodeId, A11yActionHandlers>,
     cached: CachedA11yFrame,
+    transaction_depth: usize,
+    frame_undo: Vec<FrameUndo>,
     modal_action_nodes: Option<FxHashSet<NodeId>>,
     registration_order: FxHashMap<OwnedRelationKey, u64>,
     retained_owners: FxHashMap<SharedString, AnyWeakEntity>,
@@ -224,12 +256,15 @@ impl A11y {
             nodes: A11yNodeBuilder::new(),
             focus_ids: FxHashMap::default(),
             controls: FxHashMap::default(),
+            explicit_active_descendants: FxHashMap::default(),
             labelled_by: FxHashMap::default(),
             described_by: FxHashMap::default(),
             owned_relations: Vec::new(),
             node_bounds: FxHashMap::default(),
             action_listeners: FxHashMap::default(),
             cached: CachedA11yFrame::default(),
+            transaction_depth: 0,
+            frame_undo: Vec::new(),
             modal_action_nodes: None,
             registration_order: FxHashMap::default(),
             retained_owners: FxHashMap::default(),
@@ -242,6 +277,76 @@ impl A11y {
         }
     }
 
+    pub(crate) fn checkpoint(&mut self) -> Option<A11yCheckpoint> {
+        if !self.is_active() {
+            return None;
+        }
+        self.transaction_depth += 1;
+        Some(A11yCheckpoint {
+            nodes: self.nodes.checkpoint(),
+            undo_index: self.frame_undo.len(),
+            owned_relation_index: self.owned_relations.len(),
+            last_focus_without_node: self.last_focus_without_node,
+        })
+    }
+    pub(crate) fn commit(&mut self, checkpoint: Option<A11yCheckpoint>) {
+        let Some(checkpoint) = checkpoint else {
+            return;
+        };
+        self.nodes.commit(checkpoint.nodes);
+        self.transaction_depth -= 1;
+        if self.transaction_depth == 0 {
+            self.frame_undo.clear();
+        }
+    }
+    pub(crate) fn rollback(&mut self, checkpoint: Option<A11yCheckpoint>) {
+        let Some(checkpoint) = checkpoint else {
+            return;
+        };
+        macro_rules! restore {
+            ($map:expr, $id:expr, $value:expr) => {
+                match $value {
+                    Some(value) => {
+                        $map.insert($id, value);
+                    }
+                    None => {
+                        $map.remove(&$id);
+                    }
+                }
+            };
+        }
+        while self.frame_undo.len() > checkpoint.undo_index {
+            match self.frame_undo.pop().expect("AX frame undo entry") {
+                FrameUndo::Focus(id, old) => restore!(self.focus_ids, id, old),
+                FrameUndo::Controls(id, old) => restore!(self.controls, id, old),
+                FrameUndo::ActiveDescendant(id, old) => {
+                    restore!(self.explicit_active_descendants, id, old)
+                }
+                FrameUndo::LabelledBy(id, old) => restore!(self.labelled_by, id, old),
+                FrameUndo::DescribedBy(id, old) => restore!(self.described_by, id, old),
+                FrameUndo::Bounds(id, old) => restore!(self.node_bounds, id, old),
+                FrameUndo::Actions(id, old) => restore!(self.action_listeners, id, old),
+            }
+        }
+        self.owned_relations
+            .truncate(checkpoint.owned_relation_index);
+        self.last_focus_without_node = checkpoint.last_focus_without_node;
+        self.nodes.rollback(checkpoint.nodes);
+        self.transaction_depth -= 1;
+        if self.transaction_depth == 0 {
+            self.frame_undo.clear();
+        }
+    }
+    pub(crate) fn set_node_bounds(&mut self, id: NodeId, bounds: Bounds<Pixels>) {
+        frame_insert(
+            &mut self.node_bounds,
+            id,
+            bounds,
+            &mut self.frame_undo,
+            self.transaction_depth > 0,
+            FrameUndo::Bounds,
+        );
+    }
     /// Logs (once per focus change) that the focused element is not exposed to
     /// assistive technology because it has no accessibility node. When this
     /// happens, screen readers fall back to announcing the whole window instead
@@ -279,7 +384,14 @@ impl A11y {
     }
 
     pub(crate) fn set_focusable(&mut self, node_id: NodeId, focus_id: FocusId) {
-        self.focus_ids.insert(node_id, focus_id);
+        frame_insert(
+            &mut self.focus_ids,
+            node_id,
+            focus_id,
+            &mut self.frame_undo,
+            self.transaction_depth > 0,
+            FrameUndo::Focus,
+        );
     }
 
     /// Report `node_id` as the currently-focused node, if it is present in the
@@ -327,11 +439,29 @@ impl A11y {
             self.nodes.set_active_descendant(node_id);
         }
     }
+    pub(crate) fn set_active_descendant_for(&mut self, node_id: NodeId, owner: SharedString) {
+        assert!(
+            self.explicit_active_descendants
+                .get(&node_id)
+                .is_none_or(|previous| previous == &owner),
+            "active item {node_id:?} registered with different accessibility owners"
+        );
+        frame_insert(
+            &mut self.explicit_active_descendants,
+            node_id,
+            owner,
+            &mut self.frame_undo,
+            self.transaction_depth > 0,
+            FrameUndo::ActiveDescendant,
+        );
+    }
 
     /// Clear per-frame state and push the root node to start a new frame.
     pub(crate) fn begin_frame(&mut self) {
         self.cached.focus_ids = std::mem::take(&mut self.focus_ids);
         self.cached.controls = std::mem::take(&mut self.controls);
+        self.cached.explicit_active_descendants =
+            std::mem::take(&mut self.explicit_active_descendants);
         self.cached.labelled_by = std::mem::take(&mut self.labelled_by);
         self.cached.described_by = std::mem::take(&mut self.described_by);
         self.cached.owned_relations = std::mem::take(&mut self.owned_relations);
@@ -390,32 +520,88 @@ impl A11y {
             }
             self.nodes.all_nodes.push((*id, node.clone()));
             if let Some(focus_id) = self.cached.focus_ids.get(id) {
-                self.focus_ids.insert(*id, *focus_id);
+                frame_insert(
+                    &mut self.focus_ids,
+                    *id,
+                    *focus_id,
+                    &mut self.frame_undo,
+                    self.transaction_depth > 0,
+                    FrameUndo::Focus,
+                );
                 if Some(*focus_id) == focused {
                     self.nodes.set_focus(*id);
                 }
             }
             if let Some(value) = self.cached.controls.get(id) {
-                self.controls.insert(*id, value.clone());
+                frame_insert(
+                    &mut self.controls,
+                    *id,
+                    value.clone(),
+                    &mut self.frame_undo,
+                    self.transaction_depth > 0,
+                    FrameUndo::Controls,
+                );
+            }
+            if let Some(owner) = self.cached.explicit_active_descendants.get(id) {
+                frame_insert(
+                    &mut self.explicit_active_descendants,
+                    *id,
+                    owner.clone(),
+                    &mut self.frame_undo,
+                    self.transaction_depth > 0,
+                    FrameUndo::ActiveDescendant,
+                );
             }
             if let Some(value) = self.cached.labelled_by.get(id) {
-                self.labelled_by.insert(*id, value.clone());
+                frame_insert(
+                    &mut self.labelled_by,
+                    *id,
+                    value.clone(),
+                    &mut self.frame_undo,
+                    self.transaction_depth > 0,
+                    FrameUndo::LabelledBy,
+                );
             }
             if let Some(value) = self.cached.described_by.get(id) {
-                self.described_by.insert(*id, value.clone());
+                frame_insert(
+                    &mut self.described_by,
+                    *id,
+                    value.clone(),
+                    &mut self.frame_undo,
+                    self.transaction_depth > 0,
+                    FrameUndo::DescribedBy,
+                );
             }
             if let Some(value) = self.cached.node_bounds.get(id) {
-                self.node_bounds.insert(*id, *value);
+                frame_insert(
+                    &mut self.node_bounds,
+                    *id,
+                    *value,
+                    &mut self.frame_undo,
+                    self.transaction_depth > 0,
+                    FrameUndo::Bounds,
+                );
             }
             if let Some(value) = self.cached.action_listeners.get(id) {
-                self.action_listeners.insert(*id, value.clone());
+                frame_insert(
+                    &mut self.action_listeners,
+                    *id,
+                    value.clone(),
+                    &mut self.frame_undo,
+                    self.transaction_depth > 0,
+                    FrameUndo::Actions,
+                );
             }
             #[cfg(debug_assertions)]
             if let Some(value) = self.cached.node_info.get(id) {
-                self.nodes.node_info.insert(*id, value.clone());
+                self.nodes.record_node_info(*id, value.clone());
             }
         }
         if let Some(active) = self.cached.active_descendant
+            && !self
+                .cached
+                .explicit_active_descendants
+                .contains_key(&active)
             && nodes.iter().any(|(id, _)| *id == active)
             && self.nodes.focus == self.cached.focus
             && self.nodes.focus.is_some_and(|focus| {
@@ -471,14 +657,35 @@ impl A11y {
     }
 
     pub(crate) fn set_controls(&mut self, id: NodeId, targets: Vec<SharedString>) {
-        self.controls.insert(id, targets);
+        frame_insert(
+            &mut self.controls,
+            id,
+            targets,
+            &mut self.frame_undo,
+            self.transaction_depth > 0,
+            FrameUndo::Controls,
+        );
     }
     pub(crate) fn set_labelled_by(&mut self, id: NodeId, targets: Vec<SharedString>) {
-        self.labelled_by.insert(id, targets);
+        frame_insert(
+            &mut self.labelled_by,
+            id,
+            targets,
+            &mut self.frame_undo,
+            self.transaction_depth > 0,
+            FrameUndo::LabelledBy,
+        );
     }
 
     pub(crate) fn set_described_by(&mut self, id: NodeId, targets: Vec<SharedString>) {
-        self.described_by.insert(id, targets);
+        frame_insert(
+            &mut self.described_by,
+            id,
+            targets,
+            &mut self.frame_undo,
+            self.transaction_depth > 0,
+            FrameUndo::DescribedBy,
+        );
     }
 
     pub(crate) fn retain_owner(&mut self, owner: SharedString, lifetime: AnyWeakEntity) {
@@ -523,6 +730,7 @@ impl A11y {
             .flatten()
             .cloned()
             .collect::<FxHashSet<_>>();
+        referenced.extend(self.explicit_active_descendants.values().cloned());
         for relation in &self.owned_relations {
             referenced.insert(relation.key.owner.clone());
             referenced.insert(relation.key.target.clone());
@@ -618,6 +826,15 @@ impl A11y {
                 node.set_labelled_by(Vec::new());
             }
         }
+        if let Some(active) = resolve_active_descendant_owner(
+            &update.nodes,
+            &self.explicit_active_descendants,
+            self.nodes.focus,
+        ) {
+            self.nodes.set_active_descendant(active);
+            update.focus = active;
+        }
+        self.cached.active_descendant = self.nodes.active_descendant;
         let (update, modal_action_nodes) = isolate_modal_tree(update);
         self.modal_action_nodes = modal_action_nodes;
         self.debug.capture(
@@ -641,9 +858,68 @@ impl A11y {
     pub(crate) fn debug_tree_json(&self) -> Option<String> {
         self.debug.to_json()
     }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn debug_node(&self, id: NodeId) -> Option<accesskit::Node> {
+        self.debug.node(id)
+    }
 }
 
 /// Projects a completed accessibility tree without changing the raw replay journal.
+fn resolve_active_descendant_owner(
+    frame_nodes: &[(NodeId, accesskit::Node)],
+    claims: &FxHashMap<NodeId, SharedString>,
+    focus: Option<NodeId>,
+) -> Option<NodeId> {
+    if claims.is_empty() {
+        return None;
+    }
+    let focused = focus?;
+    let nodes: FxHashMap<_, _> = frame_nodes.iter().map(|(id, node)| (*id, node)).collect();
+    let owner = nodes.get(&focused)?;
+    let owner_id = owner.author_id()?;
+    let mut active = None;
+    for (candidate, registered_owner) in claims {
+        if registered_owner.as_ref() != owner_id
+            || *candidate == focused
+            || !nodes.contains_key(candidate)
+        {
+            continue;
+        }
+        let reachable = std::iter::once(focused)
+            .chain(owner.controls().iter().copied())
+            .any(|root| accessibility_subtree_contains(&nodes, root, *candidate));
+        if reachable {
+            assert!(
+                active.is_none_or(|existing| existing == *candidate),
+                "multiple active items registered for focused accessibility owner {owner_id}"
+            );
+            active = Some(*candidate);
+        }
+    }
+    active
+}
+fn accessibility_subtree_contains(
+    nodes: &FxHashMap<NodeId, &accesskit::Node>,
+    root: NodeId,
+    target: NodeId,
+) -> bool {
+    let mut pending = vec![root];
+    let mut visited = FxHashSet::default();
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        if id == target {
+            return true;
+        }
+        if let Some(node) = nodes.get(&id) {
+            pending.extend(node.children());
+        }
+    }
+    false
+}
+
 fn isolate_modal_tree(mut update: TreeUpdate) -> (TreeUpdate, Option<FxHashSet<NodeId>>) {
     if !update.nodes.iter().any(|(_, node)| node.is_modal()) {
         return (update, None);
@@ -887,7 +1163,25 @@ impl A11yParentPath {
     }
 }
 
+enum NodeUndo {
+    Registered(NodeId),
+    Children(NodeId, usize),
+    Changed(NodeId, accesskit::Node),
+    #[cfg(debug_assertions)]
+    DebugInfo(NodeId, Option<debug::NodeDebugInfo>),
+}
+struct NodeCheckpoint {
+    all_nodes_len: usize,
+    ids_stack: SmallVec<[NodeId; 16]>,
+    deferred_parent: A11yParentPath,
+    undo_index: usize,
+    focus: Option<NodeId>,
+    active_descendant: Option<NodeId>,
+}
 pub(crate) struct A11yNodeBuilder {
+    transaction_depth: usize,
+    checkpoint_depths: SmallVec<[usize; 4]>,
+    undo: Vec<NodeUndo>,
     ids_stack: SmallVec<[NodeId; 16]>,
     deferred_parent: A11yParentPath,
     nodes_stack: SmallVec<[accesskit::Node; 16]>,
@@ -911,6 +1205,9 @@ impl A11yNodeBuilder {
     fn new() -> Self {
         Self {
             ids_stack: SmallVec::new(),
+            transaction_depth: 0,
+            checkpoint_depths: SmallVec::new(),
+            undo: Vec::new(),
             deferred_parent: A11yParentPath::default(),
             nodes_stack: SmallVec::new(),
             all_nodes: Vec::new(),
@@ -922,10 +1219,92 @@ impl A11yNodeBuilder {
         }
     }
 
+    fn checkpoint(&mut self) -> NodeCheckpoint {
+        self.transaction_depth += 1;
+        self.checkpoint_depths.push(self.nodes_stack.len());
+        NodeCheckpoint {
+            all_nodes_len: self.all_nodes.len(),
+            ids_stack: self.ids_stack.clone(),
+            deferred_parent: self.deferred_parent.clone(),
+            undo_index: self.undo.len(),
+            focus: self.focus,
+            active_descendant: self.active_descendant,
+        }
+    }
+    fn commit(&mut self, checkpoint: NodeCheckpoint) {
+        assert_eq!(
+            self.checkpoint_depths.pop(),
+            Some(checkpoint.ids_stack.len()),
+            "AX transactions must commit in nested order"
+        );
+        self.transaction_depth -= 1;
+        if self.transaction_depth == 0 {
+            self.undo.clear();
+        }
+    }
+    fn node_mut(&mut self, id: NodeId) -> &mut accesskit::Node {
+        if let Some(index) = self.ids_stack.iter().position(|current| *current == id) {
+            return &mut self.nodes_stack[index];
+        }
+        &mut self
+            .all_nodes
+            .iter_mut()
+            .find(|(current, _)| *current == id)
+            .expect("AX undo target remains in the current frame")
+            .1
+    }
+    fn rollback(&mut self, checkpoint: NodeCheckpoint) {
+        while self.undo.len() > checkpoint.undo_index {
+            match self.undo.pop().expect("AX node undo entry") {
+                NodeUndo::Registered(id) => {
+                    self.seen_ids.remove(&id);
+                }
+                NodeUndo::Children(id, count) => {
+                    let node = self.node_mut(id);
+                    let children = node.children()[..count].to_vec();
+                    node.set_children(children);
+                }
+                NodeUndo::Changed(id, previous) => {
+                    *self.node_mut(id) = previous;
+                }
+                #[cfg(debug_assertions)]
+                NodeUndo::DebugInfo(id, previous) => match previous {
+                    Some(info) => {
+                        self.node_info.insert(id, info);
+                    }
+                    None => {
+                        self.node_info.remove(&id);
+                    }
+                },
+            }
+        }
+        self.all_nodes.truncate(checkpoint.all_nodes_len);
+        assert!(
+            self.nodes_stack.len() >= checkpoint.ids_stack.len(),
+            "prepaint transaction must not pop an enclosing AX node"
+        );
+        self.nodes_stack.truncate(checkpoint.ids_stack.len());
+        assert_eq!(
+            self.checkpoint_depths.pop(),
+            Some(checkpoint.ids_stack.len()),
+            "AX transactions must roll back in nested order"
+        );
+        self.ids_stack = checkpoint.ids_stack;
+        self.deferred_parent = checkpoint.deferred_parent;
+        self.focus = checkpoint.focus;
+        self.active_descendant = checkpoint.active_descendant;
+        self.transaction_depth -= 1;
+        if self.transaction_depth == 0 {
+            self.undo.clear();
+        }
+    }
     /// Records provenance for a node already pushed this frame. Debug builds only.
     #[cfg(debug_assertions)]
     pub(crate) fn record_node_info(&mut self, id: NodeId, info: debug::NodeDebugInfo) {
-        self.node_info.insert(id, info);
+        let previous = self.node_info.insert(id, info);
+        if self.transaction_depth > 0 {
+            self.undo.push(NodeUndo::DebugInfo(id, previous));
+        }
     }
 
     #[must_use]
@@ -940,6 +1319,9 @@ impl A11yNodeBuilder {
             return false;
         }
 
+        if self.transaction_depth > 0 {
+            self.undo.push(NodeUndo::Registered(id));
+        }
         true
     }
 
@@ -975,6 +1357,10 @@ impl A11yNodeBuilder {
         // Cached parents already retain their deferred edge. The node itself must
         // still pass can_push, so replay never permits duplicate live nodes.
         if !node.children().contains(&child) {
+            if self.transaction_depth > 0 {
+                self.undo
+                    .push(NodeUndo::Children(parent, node.children().len()));
+            }
             node.push_child(child);
         }
     }
@@ -1010,6 +1396,15 @@ impl A11yNodeBuilder {
     }
 
     pub(crate) fn current_node_mut(&mut self) -> Option<&mut accesskit::Node> {
+        if self
+            .checkpoint_depths
+            .last()
+            .is_some_and(|depth| self.nodes_stack.len() <= *depth)
+        {
+            if let (Some(id), Some(node)) = (self.ids_stack.last(), self.nodes_stack.last()) {
+                self.undo.push(NodeUndo::Changed(*id, node.clone()));
+            }
+        }
         self.nodes_stack.last_mut()
     }
 
@@ -1211,6 +1606,139 @@ mod tests {
         a11y.sync_active_flag();
         a11y.begin_frame();
         a11y
+    }
+
+    fn push_query_owner(a11y: &mut A11y) {
+        let mut input = accesskit::Node::new(Role::ComboBox);
+        input.set_author_id("query");
+        a11y.nodes.push(NodeId(1), input);
+        a11y.nodes.pop();
+        a11y.set_focusable(NodeId(1), FocusId::default());
+        a11y.set_controls(NodeId(1), vec!["choices".into()]);
+    }
+    fn push_query_choices(a11y: &mut A11y) {
+        let mut list = accesskit::Node::new(Role::ListBox);
+        list.set_author_id("choices");
+        a11y.nodes.push(NodeId(2), list);
+        a11y.nodes
+            .push(NodeId(3), accesskit::Node::new(Role::ListBoxOption));
+        a11y.nodes.pop();
+        a11y.nodes
+            .push(NodeId(4), accesskit::Node::new(Role::ListBoxOption));
+        a11y.nodes.pop();
+        a11y.nodes.pop();
+    }
+    #[test]
+    fn explicit_active_owner_resolves_controlled_sibling_after_late_input_registration() {
+        let mut a11y = new_a11y();
+        push_query_choices(&mut a11y);
+        a11y.set_active_descendant_for(NodeId(3), "query".into());
+        push_query_owner(&mut a11y);
+        a11y.set_focus(NodeId(1));
+        let update = a11y.end_frame(Default::default());
+        assert_eq!(update.focus, NodeId(3));
+        assert_eq!(a11y.nodes.focus, Some(NodeId(1)));
+    }
+    #[test]
+    fn explicit_active_owner_ignores_missing_unfocused_and_uncontrolled_owners() {
+        let mut missing = new_a11y();
+        push_query_choices(&mut missing);
+        missing.set_active_descendant_for(NodeId(3), "query".into());
+        assert_ne!(missing.end_frame(Default::default()).focus, NodeId(3));
+
+        let mut other_window = new_a11y();
+        push_query_owner(&mut other_window);
+        push_query_choices(&mut other_window);
+        other_window.set_focus(NodeId(1));
+        assert_eq!(other_window.end_frame(Default::default()).focus, NodeId(1));
+
+        let mut unfocused = new_a11y();
+        push_query_owner(&mut unfocused);
+        push_query_choices(&mut unfocused);
+        unfocused
+            .nodes
+            .push(NodeId(9), accesskit::Node::new(Role::Button));
+        unfocused.nodes.pop();
+        unfocused.set_focusable(NodeId(9), FocusId::default());
+        unfocused.set_focus(NodeId(9));
+        unfocused.set_active_descendant_for(NodeId(3), "query".into());
+        assert_eq!(unfocused.end_frame(Default::default()).focus, NodeId(9));
+
+        let mut uncontrolled = new_a11y();
+        push_query_owner(&mut uncontrolled);
+        push_query_choices(&mut uncontrolled);
+        uncontrolled.set_controls(NodeId(1), vec!["another-list".into()]);
+        uncontrolled.set_focus(NodeId(1));
+        uncontrolled.set_active_descendant_for(NodeId(3), "query".into());
+        assert_eq!(uncontrolled.end_frame(Default::default()).focus, NodeId(1));
+    }
+    #[test]
+    #[should_panic(expected = "multiple active items registered for focused accessibility owner")]
+    fn explicit_active_owner_rejects_two_candidates_in_one_frame() {
+        let mut a11y = new_a11y();
+        push_query_owner(&mut a11y);
+        push_query_choices(&mut a11y);
+        a11y.set_focus(NodeId(1));
+        a11y.set_active_descendant_for(NodeId(3), "query".into());
+        a11y.set_active_descendant_for(NodeId(4), "query".into());
+        a11y.end_frame(Default::default());
+    }
+    #[test]
+    fn explicit_active_owner_revalidates_cached_choices_after_owner_release() {
+        let mut a11y = new_a11y();
+        push_query_owner(&mut a11y);
+        a11y.set_focus(NodeId(1));
+        let start = a11y.prepaint_index();
+        push_query_choices(&mut a11y);
+        let end = a11y.prepaint_index();
+        a11y.set_active_descendant_for(NodeId(3), "query".into());
+        assert_eq!(a11y.end_frame(Default::default()).focus, NodeId(3));
+
+        a11y.begin_frame();
+        push_query_owner(&mut a11y);
+        a11y.set_focus(NodeId(1));
+        a11y.reuse_prepaint(start..end, Some(FocusId::default()));
+        assert_eq!(a11y.end_frame(Default::default()).focus, NodeId(3));
+
+        a11y.begin_frame();
+        a11y.nodes
+            .push(NodeId(9), accesskit::Node::new(Role::Button));
+        a11y.nodes.pop();
+        a11y.set_focusable(NodeId(9), FocusId::default());
+        a11y.set_focus(NodeId(9));
+        a11y.reuse_prepaint(start..end, Some(FocusId::default()));
+        let update = a11y.end_frame(Default::default());
+        assert_eq!(update.focus, NodeId(9));
+        assert!(a11y.nodes.active_descendant.is_none());
+    }
+    #[test]
+    fn explicit_active_owner_resolves_deferred_item_in_controlled_list() {
+        let mut a11y = new_a11y();
+        push_query_owner(&mut a11y);
+        a11y.set_focus(NodeId(1));
+        let mut list = accesskit::Node::new(Role::ListBox);
+        list.set_author_id("choices");
+        a11y.nodes.push(NodeId(2), list);
+        let path = a11y.parent_path();
+        a11y.nodes.pop();
+        let previous = a11y.replace_parent_path(path);
+        a11y.nodes
+            .push(NodeId(3), accesskit::Node::new(Role::ListBoxOption));
+        a11y.nodes.pop();
+        a11y.replace_parent_path(previous);
+        a11y.set_active_descendant_for(NodeId(3), "query".into());
+        let update = a11y.end_frame(Default::default());
+        assert_eq!(update.focus, NodeId(3));
+        assert!(
+            update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == NodeId(2))
+                .unwrap()
+                .1
+                .children()
+                .contains(&NodeId(3))
+        );
     }
 
     #[test]
@@ -1707,6 +2235,57 @@ mod tests {
         assert_eq!(node.controls(), &[NodeId(3)]);
         assert_eq!(node.labelled_by(), &[NodeId(3)]);
         assert_eq!(node.described_by(), &[NodeId(3)]);
+    }
+
+    #[test]
+    fn cached_current_page_metadata_survives_replay_without_cross_window_state() {
+        let mut a11y = new_a11y();
+        let mut current = accesskit::Node::new(accesskit::Role::Link);
+        current.set_label("Current page");
+        current.set_aria_current(accesskit::AriaCurrent::Page);
+        current.set_disabled();
+        let start = a11y.prepaint_index();
+        a11y.nodes.push(NodeId(1), current);
+        a11y.nodes.pop();
+        let end = a11y.prepaint_index();
+        a11y.end_frame(Default::default());
+        a11y.begin_frame();
+        a11y.reuse_prepaint(start..end, None);
+        let update = a11y.end_frame(Default::default());
+        let node = &update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == NodeId(1))
+            .unwrap()
+            .1;
+        assert_eq!(node.aria_current(), Some(accesskit::AriaCurrent::Page));
+        assert_eq!(node.label(), Some("Current page"));
+        assert!(node.is_disabled());
+        assert!(!node.supports_action(accesskit::Action::Focus));
+        assert!(node.url().is_none());
+        a11y.begin_frame();
+        a11y.nodes
+            .push(NodeId(1), accesskit::Node::new(accesskit::Role::Link));
+        a11y.nodes.pop();
+        let rebuilt = a11y.end_frame(Default::default());
+        assert!(
+            rebuilt
+                .nodes
+                .iter()
+                .all(|(_, node)| node.aria_current().is_none())
+        );
+        let mut other = new_a11y();
+        other
+            .nodes
+            .push(NodeId(1), accesskit::Node::new(accesskit::Role::Link));
+        other.nodes.pop();
+        let update = other.end_frame(Default::default());
+        assert!(
+            update
+                .nodes
+                .iter()
+                .all(|(_, node)| node.aria_current().is_none())
+        );
     }
 
     #[test]
@@ -2229,5 +2808,230 @@ mod tests {
             assert!(window.a11y.retained_owners.is_empty());
             assert!(window.a11y.registration_order.is_empty());
         });
+    }
+    #[test]
+    fn transaction_restores_existing_nodes_maps_relations_focus_and_nested_commits() {
+        let mut a11y = new_a11y();
+        assert!(a11y.nodes.push(NodeId(1), test_node()));
+        a11y.nodes.pop();
+        a11y.set_focusable(NodeId(1), FocusId::default());
+        a11y.set_controls(NodeId(1), vec![crate::SharedString::from("original")]);
+        a11y.set_labelled_by(NodeId(1), vec![crate::SharedString::from("name")]);
+        a11y.set_described_by(NodeId(1), vec![crate::SharedString::from("description")]);
+        let initial_bounds = crate::Bounds::new(
+            crate::point(crate::px(1.), crate::px(2.)),
+            crate::size(crate::px(3.), crate::px(4.)),
+        );
+        a11y.set_node_bounds(NodeId(1), initial_bounds);
+        let outer = a11y.checkpoint();
+        a11y.nodes
+            .current_node_mut()
+            .unwrap()
+            .set_label("Rejected root mutation");
+        a11y.set_controls(NodeId(1), vec!["replacement".into()]);
+        a11y.set_labelled_by(NodeId(1), vec!["replacement".into()]);
+        a11y.set_described_by(NodeId(1), vec!["replacement".into()]);
+        a11y.set_node_bounds(NodeId(1), crate::Bounds::default());
+        let inner = a11y.checkpoint();
+        assert!(a11y.nodes.push(NodeId(2), test_node()));
+        a11y.set_focusable(NodeId(2), FocusId::default());
+        a11y.set_focus(NodeId(2));
+        a11y.nodes.set_active_descendant(NodeId(2));
+        a11y.set_active_descendant_for(NodeId(2), "query".into());
+        a11y.register_name("owner".into(), "title".into(), true);
+        a11y.nodes.pop();
+        a11y.commit(inner);
+        a11y.rollback(outer);
+        assert!(!a11y.nodes.has_node(NodeId(2)));
+        assert!(a11y.nodes.focus.is_none());
+        assert!(a11y.nodes.active_descendant.is_none());
+        assert!(a11y.explicit_active_descendants.is_empty());
+        assert_eq!(a11y.focus_ids.len(), 1);
+        assert_eq!(
+            a11y.controls[&NodeId(1)],
+            vec![crate::SharedString::from("original")]
+        );
+        assert_eq!(
+            a11y.labelled_by[&NodeId(1)],
+            vec![crate::SharedString::from("name")]
+        );
+        assert_eq!(
+            a11y.described_by[&NodeId(1)],
+            vec![crate::SharedString::from("description")]
+        );
+        assert_eq!(a11y.node_bounds[&NodeId(1)], initial_bounds);
+        assert!(a11y.owned_relations.is_empty());
+        assert_ne!(
+            a11y.nodes.nodes_stack[0].label(),
+            Some("Rejected root mutation")
+        );
+        assert_eq!(a11y.nodes.nodes_stack[0].children(), &[NodeId(1)]);
+        assert!(a11y.frame_undo.is_empty());
+        assert!(a11y.nodes.undo.is_empty());
+        let outer = a11y.checkpoint();
+        assert!(a11y.nodes.push_leaf(NodeId(2), test_node()));
+        let inner = a11y.checkpoint();
+        assert!(a11y.nodes.push_leaf(NodeId(3), test_node()));
+        a11y.rollback(inner);
+        a11y.commit(outer);
+        assert!(a11y.nodes.has_node(NodeId(2)));
+        assert!(!a11y.nodes.has_node(NodeId(3)));
+        assert_eq!(
+            a11y.nodes.nodes_stack[0].children(),
+            &[NodeId(1), NodeId(2)]
+        );
+    }
+    #[test]
+    fn transaction_restores_deferred_finalized_parent_children_before_retry() {
+        let mut a11y = new_a11y();
+        assert!(a11y.nodes.push(NodeId(1), test_node()));
+        let path = a11y.nodes.parent_path();
+        a11y.nodes.pop();
+        a11y.nodes.deferred_parent = path;
+        let checkpoint = a11y.checkpoint();
+        assert!(a11y.nodes.push_leaf(NodeId(2), test_node()));
+        a11y.rollback(checkpoint);
+        let parent = &a11y
+            .nodes
+            .all_nodes
+            .iter()
+            .find(|(id, _)| *id == NodeId(1))
+            .unwrap()
+            .1;
+        assert!(parent.children().is_empty());
+        assert!(a11y.nodes.push_leaf(NodeId(2), test_node()));
+        let parent = &a11y
+            .nodes
+            .all_nodes
+            .iter()
+            .find(|(id, _)| *id == NodeId(1))
+            .unwrap()
+            .1;
+        assert_eq!(parent.children(), &[NodeId(2)]);
+    }
+    #[test]
+    fn transaction_replays_cached_nodes_and_focus_once_after_rollback() {
+        let mut a11y = new_a11y();
+        let start = a11y.prepaint_index();
+        push_query_owner(&mut a11y);
+        push_query_choices(&mut a11y);
+        a11y.set_active_descendant_for(NodeId(3), "query".into());
+        a11y.set_focus(NodeId(1));
+        let end = a11y.prepaint_index();
+        let first = a11y.end_frame(Default::default());
+        assert_eq!(first.focus, NodeId(3));
+        a11y.begin_frame();
+        let checkpoint = a11y.checkpoint();
+        a11y.reuse_prepaint(start..end, Some(FocusId::default()));
+        a11y.rollback(checkpoint);
+        assert!(a11y.focus_ids.is_empty());
+        assert!(a11y.controls.is_empty());
+        assert!(a11y.explicit_active_descendants.is_empty());
+        assert!(a11y.nodes.focus.is_none());
+        a11y.reuse_prepaint(start..end, Some(FocusId::default()));
+        let retry = a11y.end_frame(Default::default());
+        assert_eq!(retry.focus, NodeId(3));
+        assert_eq!(retry.nodes.len(), first.nodes.len());
+    }
+    #[test]
+    fn inactive_accessibility_does_not_open_or_allocate_transaction_journals() {
+        let mut a11y = new_a11y();
+        a11y.active_flag
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        a11y.sync_active_flag();
+        let checkpoint = a11y.checkpoint();
+        assert!(checkpoint.is_none());
+        a11y.commit(checkpoint);
+        assert_eq!(a11y.transaction_depth, 0);
+        assert_eq!(a11y.frame_undo.capacity(), 0);
+        assert_eq!(a11y.nodes.undo.capacity(), 0);
+    }
+    #[gpui::test]
+    fn transaction_keeps_live_owner_binding_for_retry_cached_names_and_release_cleanup(
+        cx: &mut TestAppContext,
+    ) {
+        let lifetime = cx.new(|_| ());
+        let mut a11y = new_a11y();
+        let checkpoint = a11y.checkpoint();
+        a11y.retain_owner("owner".into(), lifetime.downgrade().into());
+        push_authored_node(&mut a11y, 1, Role::Dialog, "owner");
+        push_authored_node(&mut a11y, 2, Role::Heading, "title");
+        a11y.register_name("owner".into(), "title".into(), true);
+        a11y.rollback(checkpoint);
+        assert_eq!(a11y.retained_owners.len(), 1);
+        assert!(a11y.owned_relations.is_empty());
+        let start = a11y.prepaint_index();
+        push_authored_node(&mut a11y, 1, Role::Dialog, "owner");
+        push_authored_node(&mut a11y, 2, Role::Heading, "title");
+        a11y.register_name("owner".into(), "title".into(), true);
+        let end = a11y.prepaint_index();
+        let first = a11y.end_frame(Default::default());
+        let first_name = first
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == NodeId(1))
+            .unwrap()
+            .1
+            .labelled_by()
+            .to_vec();
+        assert!(!first_name.is_empty());
+        a11y.begin_frame();
+        a11y.reuse_prepaint(start..end, None);
+        a11y.reuse_owned_relations(0..1);
+        let cached = a11y.end_frame(Default::default());
+        assert_eq!(
+            cached
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == NodeId(1))
+                .unwrap()
+                .1
+                .labelled_by(),
+            first_name.as_slice()
+        );
+        assert_eq!(a11y.registration_order.len(), 1);
+        drop(lifetime);
+        a11y.prune_released_owners();
+        assert!(a11y.retained_owners.is_empty());
+        assert!(a11y.registration_order.is_empty());
+    }
+    #[test]
+    fn transaction_snapshots_only_nodes_that_existed_at_the_innermost_checkpoint() {
+        let mut a11y = new_a11y();
+        let outer = a11y.checkpoint();
+        assert!(a11y.nodes.push(NodeId(1), test_node()));
+        a11y.nodes
+            .current_node_mut()
+            .unwrap()
+            .set_label("Outer-created node");
+        assert!(
+            !a11y
+                .nodes
+                .undo
+                .iter()
+                .any(|entry| matches!(entry, super::NodeUndo::Changed(..)))
+        );
+        let inner = a11y.checkpoint();
+        a11y.nodes
+            .current_node_mut()
+            .unwrap()
+            .set_label("Inner mutation");
+        assert_eq!(
+            a11y.nodes
+                .undo
+                .iter()
+                .filter(|entry| matches!(entry, super::NodeUndo::Changed(..)))
+                .count(),
+            1
+        );
+        a11y.rollback(inner);
+        assert_eq!(
+            a11y.nodes.nodes_stack.last().unwrap().label(),
+            Some("Outer-created node")
+        );
+        a11y.nodes.pop();
+        a11y.rollback(outer);
+        assert!(!a11y.nodes.has_node(NodeId(1)));
+        assert!(a11y.nodes.checkpoint_depths.is_empty());
     }
 }

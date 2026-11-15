@@ -96,6 +96,17 @@ impl A11yDebug {
         self.last_node_info = node_info.clone();
     }
 
+    /// Clones an actual node from the last completed tree update.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn node(&self, id: NodeId) -> Option<accesskit::Node> {
+        self.last_tree_update
+            .as_ref()?
+            .nodes
+            .iter()
+            .find(|(candidate, _)| *candidate == id)
+            .map(|(_, node)| node.clone())
+    }
+
     /// Serialize the last tree update to a readable JSON string. Node ids are
     /// replaced with short ephemeral ids (`a`, `b`, ..., `z`, `aa`, ...).
     pub(crate) fn to_json(&self) -> Option<String> {
@@ -213,6 +224,8 @@ fn node_to_json(
     // Accessibility semantics for this node, grouped together.
     let mut aria = serde_json::Map::new();
     aria.insert("role".into(), json!(format!("{:?}", node.role())));
+    aria.insert("busy".into(), json!(node.is_busy()));
+    aria.insert("disabled".into(), json!(node.is_disabled()));
 
     // Which action types the node supports. AccessKit keeps these in a private
     // bitset with no getter or iterator, so we probe each variant. `Action::n`
@@ -235,6 +248,9 @@ fn node_to_json(
     // String properties.
     if let Some(v) = node.label() {
         aria.insert("label".into(), json!(v));
+    }
+    if let Some(url) = node.url() {
+        aria.insert("url".into(), json!(url));
     }
     if let Some(v) = node.description() {
         aria.insert("description".into(), json!(v));
@@ -281,6 +297,9 @@ fn node_to_json(
     // Boolean / enum states.
     if let Some(v) = node.is_selected() {
         aria.insert("selected".into(), json!(v));
+    }
+    if let Some(v) = node.aria_current() {
+        aria.insert("current".into(), json!(format!("{v:?}")));
     }
     if let Some(v) = node.is_expanded() {
         aria.insert("expanded".into(), json!(v));

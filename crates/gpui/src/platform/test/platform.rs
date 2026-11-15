@@ -743,7 +743,7 @@ impl Platform for TestPlatform {
     fn hide_cursor_until_mouse_moves(&self) {}
 
     fn is_cursor_visible(&self) -> bool {
-        true
+        *self.active_cursor.lock() != CursorStyle::None
     }
 
     fn should_auto_hide_scrollbars(&self) -> bool {
@@ -808,6 +808,28 @@ impl TestScreenCaptureSource {
 }
 
 struct TestKeyboardLayout;
+
+#[cfg(test)]
+mod cursor_visibility_tests {
+    #[gpui::test]
+    fn explicit_none_cursor_changes_visibility_without_a_hide_counter(
+        cx: &mut crate::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            for (style, visible) in [
+                (crate::CursorStyle::None, false),
+                (crate::CursorStyle::None, false),
+                (crate::CursorStyle::Arrow, true),
+                (crate::CursorStyle::PointingHand, true),
+                (crate::CursorStyle::None, false),
+                (crate::CursorStyle::Arrow, true),
+            ] {
+                cx.platform.set_cursor_style(style);
+                assert_eq!(cx.is_cursor_visible(), visible, "cursor style {style:?}");
+            }
+        });
+    }
+}
 
 impl PlatformKeyboardLayout for TestKeyboardLayout {
     fn id(&self) -> &str {

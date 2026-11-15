@@ -808,6 +808,19 @@ pub enum WindowControlArea {
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct HitboxId(u64);
 
+/// An opaque, process-unique pointer-lock ownership token.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct PointerLockId(u64);
+
+#[derive(Copy, Clone, Debug)]
+struct PointerLockState {
+    id: PointerLockId,
+    owner: HitboxId,
+}
+
+static NEXT_POINTER_LOCK_ID: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
 #[cfg(feature = "test-support")]
 impl HitboxId {
     /// A placeholder HitboxId exclusively for integration testing API's that
@@ -875,11 +888,32 @@ impl HitboxId {
 /// A rounded clip captured in window coordinates for descendant painting and hit testing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct RoundedContentMask {
+    pub shape_axes: Point<f32>,
     pub bounds: Bounds<Pixels>,
     pub radii: crate::Corners<Pixels>,
 }
 impl RoundedContentMask {
+    fn transformed(self, transform: crate::scene::ElementScale) -> Self {
+        let factor = transform.shape_length_factor();
+        let axes = transform.shape_axes();
+        Self {
+            bounds: transform.bounds(self.bounds),
+            radii: self.radii.map(|radius| *radius * factor),
+            shape_axes: point(self.shape_axes.x * axes.x, self.shape_axes.y * axes.y),
+        }
+    }
     fn contains(self, point: Point<Pixels>) -> bool {
+        if self.shape_axes.x <= 0. || self.shape_axes.y <= 0. { return false; }
+        let local_point = crate::point(
+            self.bounds.origin.x + (point.x - self.bounds.origin.x) / self.shape_axes.x,
+            self.bounds.origin.y + (point.y - self.bounds.origin.y) / self.shape_axes.y,
+        );
+        let local = Self { bounds: Bounds::new(self.bounds.origin,
+            size(self.bounds.size.width / self.shape_axes.x, self.bounds.size.height / self.shape_axes.y)),
+            shape_axes: crate::point(1., 1.), ..self };
+        local.contains_local(local_point)
+    }
+    fn contains_local(self, point: Point<Pixels>) -> bool {
         if !self.bounds.contains(&point) {
             return false;
         }
@@ -992,6 +1026,10 @@ pub enum HitboxBehavior {
     /// Normal hitbox mouse behavior, doesn't affect mouse handling for other hitboxes.
     #[default]
     Normal,
+
+    /// Excludes only this hitbox from pointer targeting. Child and sibling hitboxes,
+    /// keyboard focus, and accessibility registration remain independent.
+    IgnorePointer,
 
     /// All hitboxes behind this hitbox will be ignored and so will have `hitbox.is_hovered() ==
     /// false` and `hitbox.should_handle_scroll() == false`. Typically for elements this causes
@@ -1167,6 +1205,7 @@ pub(crate) struct DeferredDraw {
     transform: crate::scene::ElementScale,
     rounded_masks: Vec<RoundedContentMask>,
     inert_content_depth: usize,
+    pointer_events_disabled_depth: usize,
     current_view: EntityId,
     priority: usize,
     parent_node: DispatchNodeId,
@@ -1320,6 +1359,9 @@ impl Frame {
         let mut set_hover_hitbox_count = false;
         let mut hit_test = HitTest::default();
         for hitbox in self.hitboxes.iter().rev() {
+            if hitbox.behavior == HitboxBehavior::IgnorePointer {
+                continue;
+            }
             let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
             if !bounds.is_empty()
                 && bounds.contains(&position)
@@ -1770,6 +1812,35 @@ pub struct LayoutConstraints {
     pub containing_block: Size<Pixels>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct StickyScrollport(Bounds<Pixels>);
+
+fn sticky_axis_offset(
+    normal: Range<Pixels>,
+    containing: Range<Pixels>,
+    viewport: Range<Pixels>,
+    insets: (Option<Pixels>, Option<Pixels>),
+) -> Pixels {
+    if insets.0.is_none() && insets.1.is_none() {
+        return Pixels::ZERO;
+    }
+    let start = viewport.start + insets.0.unwrap_or(Pixels::ZERO);
+    let end = (viewport.end - insets.1.unwrap_or(Pixels::ZERO))
+        .max(start + normal.end - normal.start);
+    let mut offset = Pixels::ZERO;
+    if insets.1.is_some() && normal.end > end {
+        offset = end - normal.end;
+    }
+    if insets.0.is_some() && normal.start + offset < start {
+        offset = start - normal.start;
+    }
+    if offset > Pixels::ZERO {
+        offset.min((containing.end - normal.end).max(Pixels::ZERO))
+    } else {
+        offset.max((containing.start - normal.start).min(Pixels::ZERO))
+    }
+}
+
 /// Holds the state for a specific window.
 pub struct Window {
     pub(crate) handle: AnyWindowHandle,
@@ -1802,6 +1873,7 @@ pub struct Window {
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     pub(crate) element_scale: crate::scene::ElementScale,
     inert_content_depth: usize,
+    pointer_events_disabled_depth: usize,
     pub(crate) element_opacity: f32,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
     pub(crate) rounded_content_masks: Vec<RoundedContentMask>,
@@ -1811,6 +1883,7 @@ pub struct Window {
     /// input session can restart the IME connection).
     last_text_input_configuration: Option<TextInputConfiguration>,
     focused_text_input: Option<FocusId>,
+    action_invocation: Option<ActionInvocation>,
     pub(crate) image_cache_stack: Vec<AnyImageCache>,
     pub(crate) rendered_frame: Frame,
     pub(crate) next_frame: Frame,
@@ -1865,6 +1938,7 @@ pub struct Window {
     /// The hitbox that has captured the pointer, if any.
     /// While captured, mouse events route to this hitbox regardless of hit testing.
     captured_hitbox: Option<HitboxId>,
+    pointer_lock: Option<PointerLockState>,
     #[cfg(any(feature = "inspector", debug_assertions))]
     inspector: Option<Entity<Inspector>>,
     #[cfg(feature = "profiler")]
@@ -2059,9 +2133,30 @@ impl PendingInputTimeout {
     }
 }
 
+/// The origin of the action currently being dispatched in this window.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ActionInvocation {
+    /// The initial press of a physical key or a replay of that press.
+    KeyPress,
+    /// A held key repeating, including a replay of that repeat.
+    KeyRepeat,
+    /// An action dispatched explicitly by application code.
+    Programmatic,
+}
+impl ActionInvocation {
+    fn from_key(is_held: bool) -> Self {
+        if is_held {
+            Self::KeyRepeat
+        } else {
+            Self::KeyPress
+        }
+    }
+}
+
 #[derive(Default, Debug)]
 struct PendingInput {
     keystrokes: SmallVec<[Keystroke; 1]>,
+    held: SmallVec<[bool; 1]>,
     focus: Option<FocusId>,
     timeout: Option<PendingInputTimeout>,
 }
@@ -2573,6 +2668,7 @@ impl Window {
                 handle
                     .update(&mut cx, |_, window, cx| {
                         window.active.set(active);
+                        if !active { window.cancel_pointer_lock(); }
                         window.modifiers = window.platform_window.modifiers();
                         window.capslock = window.platform_window.capslock();
                         window
@@ -2721,10 +2817,12 @@ impl Window {
             rounded_content_masks: Vec::new(),
             element_scale: crate::scene::ElementScale::IDENTITY,
             inert_content_depth: 0,
+            pointer_events_disabled_depth: 0,
             element_opacity: 1.0,
             requested_autoscroll: None,
             last_text_input_configuration: None,
             focused_text_input: None,
+            action_invocation: None,
             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame_callbacks,
@@ -2776,6 +2874,7 @@ impl Window {
             client_inset: None,
             image_cache_stack: Vec::new(),
             captured_hitbox: None,
+            pointer_lock: None,
             #[cfg(any(feature = "inspector", debug_assertions))]
             inspector: None,
             #[cfg(feature = "profiler")]
@@ -3087,6 +3186,7 @@ impl Window {
             return;
         }
 
+        self.cancel_pointer_lock();
         self.focus = Some(handle.id);
         self.focus_generation = self.focus_generation.wrapping_add(1);
         self.clear_pending_keystrokes(cx);
@@ -3096,6 +3196,7 @@ impl Window {
 
     /// Remove focus from all elements within this context's window.
     pub fn blur(&mut self, cx: &mut App) {
+        self.cancel_pointer_lock();
         self.clear_pending_keystrokes(cx);
 
         if !self.focus_enabled {
@@ -3571,6 +3672,35 @@ impl Window {
             .collect()
     }
 
+    /// Returns quad geometry from alpha-mask subtrees in the last rendered frame.
+    /// Includes nested mask and blend groups; ordinary content quads are excluded.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn painted_alpha_mask_quads(&self) -> Vec<Quad> {
+        fn visit(scene: &crate::Scene, mask_depth: usize, quads: &mut Vec<Quad>) {
+            if let Some(passes) = scene.compositing_passes() {
+                for pass in passes {
+                    match pass {
+                        crate::ScenePass::Paint(scene) => {
+                            if mask_depth > 0 {
+                                quads.extend(scene.quads.iter().copied());
+                            }
+                        }
+                        crate::ScenePass::AlphaMask { content, mask } => {
+                            visit(content, mask_depth, quads);
+                            visit(mask, mask_depth + 1, quads);
+                        }
+                        crate::ScenePass::Blend { content, .. } => visit(content, mask_depth, quads),
+                    }
+                }
+            } else if mask_depth > 0 {
+                quads.extend(scene.quads.iter().copied());
+            }
+        }
+        let mut quads = Vec::new();
+        visit(&self.rendered_frame.scene, 0, &mut quads);
+        quads
+    }
+
     /// Returns the underlines in the most recently rendered frame's scene.
     #[cfg(any(test, feature = "test-support"))]
     pub fn painted_underlines(&self) -> Vec<Underline> {
@@ -3613,6 +3743,46 @@ impl Window {
             .into_iter()
             .flat_map(|scene| scene.shadows.iter().cloned())
             .collect()
+    }
+
+    /// Visits painted content passes, excluding alpha-mask geometry.
+    #[cfg(any(test, feature = "test-support"))]
+    fn visit_painted_content_scenes(&self, mut observe: impl FnMut(&crate::Scene, usize)) {
+        fn visit(scene: &crate::Scene, depth: usize, observe: &mut impl FnMut(&crate::Scene, usize)) {
+            if let Some(passes) = scene.compositing_passes() {
+                for pass in passes {
+                    match pass {
+                        crate::ScenePass::Paint(scene) => observe(&scene, depth),
+                        crate::ScenePass::AlphaMask { content, .. } => visit(content, depth + 1, observe),
+                        crate::ScenePass::Blend { content, .. } => visit(content, depth, observe),
+                    }
+                }
+            } else {
+                observe(scene, depth);
+            }
+        }
+        visit(&self.rendered_frame.scene, 0, &mut observe);
+    }
+
+    /// Returns painted content quads paired with alpha-mask depth in paint-pass order.
+    /// Mask geometry is excluded; a zero depth identifies content outside alpha masks.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn painted_quads_with_mask_depths(&self) -> Vec<(Quad, usize)> {
+        let mut quads = Vec::new();
+        self.visit_painted_content_scenes(|scene, depth| {
+            quads.extend(scene.quads.iter().copied().map(|quad| (quad, depth)));
+        });
+        quads
+    }
+
+    /// Returns each painted shadow's alpha-mask nesting depth, excluding mask geometry.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn painted_shadow_mask_depths(&self) -> Vec<usize> {
+        let mut depths = Vec::new();
+        self.visit_painted_content_scenes(|scene, depth| {
+            depths.extend(std::iter::repeat_n(depth, scene.shadows.len()));
+        });
+        depths
     }
 
     /// Set the content size of the window.
@@ -4085,6 +4255,10 @@ impl Window {
         }
     }
 
+    pub(crate) fn owns_scroll_gesture(&self, viewport: &crate::ScrollHandle) -> bool {
+        self.scroll_gesture_owner.as_ref().is_some_and(|owner| owner.same_viewport(viewport))
+    }
+
     pub(crate) fn accepts_scroll_gesture(&self, viewport: &crate::ScrollHandle) -> bool {
         self.scroll_gesture_owner
             .as_ref()
@@ -4120,12 +4294,70 @@ impl Window {
     ///
     /// The capture is automatically released on mouse up.
     pub fn capture_pointer(&mut self, hitbox_id: HitboxId) {
+        if self.pointer_lock.is_some_and(|lock| lock.owner != hitbox_id) {
+            self.cancel_pointer_lock();
+        }
         self.captured_hitbox = Some(hitbox_id);
     }
 
     /// Releases any active pointer capture.
     pub fn release_pointer(&mut self) {
+        self.cancel_pointer_lock();
         self.captured_hitbox = None;
+    }
+
+    /// Whether the platform supports unbounded relative pointer input.
+    pub fn supports_pointer_lock(&self) -> bool {
+        self.platform_window.supports_pointer_lock()
+    }
+
+    /// Locks native motion to the current captured hitbox. Failure leaves it unlocked.
+    pub fn lock_pointer(&mut self, owner: HitboxId) -> Result<PointerLockId> {
+        anyhow::ensure!(self.captured_hitbox == Some(owner), "pointer lock requires capture: owner={owner:?}");
+        anyhow::ensure!(self.pointer_lock().is_none(), "pointer lock is already owned");
+        anyhow::ensure!(self.supports_pointer_lock(), "native pointer lock is unsupported");
+        let generation = NEXT_POINTER_LOCK_ID.fetch_update(
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+            |id| id.checked_add(1),
+        ).map_err(|_| anyhow!("pointer-lock generation space exhausted"))?;
+        let id = PointerLockId(generation);
+        self.platform_window.lock_pointer(generation)?;
+        self.pointer_lock = Some(PointerLockState { id, owner });
+        Ok(id)
+    }
+
+    /// Returns active ownership, including native deactivation cleanup.
+    pub fn pointer_lock(&self) -> Option<PointerLockId> {
+        self.pointer_lock.filter(|lock| self.platform_window.pointer_lock() == Some(lock.id.0))
+            .map(|lock| lock.id)
+    }
+
+    /// Transfers an existing session to the owner's regenerated hitbox during paint.
+    /// Cached frames retain their original hitbox and do not need a new call.
+    pub fn retain_pointer_lock(&mut self, id: PointerLockId, owner: HitboxId) -> Result<()> {
+        anyhow::ensure!(self.pointer_lock() == Some(id), "stale pointer-lock retention: session={id:?}");
+        self.pointer_lock.as_mut().unwrap().owner = owner;
+        self.captured_hitbox = Some(owner);
+        Ok(())
+    }
+
+    /// Releases exactly this session. A stale token cannot release another owner.
+    pub fn unlock_pointer(&mut self, id: PointerLockId) -> Result<()> {
+        anyhow::ensure!(self.pointer_lock.is_some_and(|lock| lock.id == id), "stale pointer unlock: session={id:?}");
+        let result = if self.platform_window.pointer_lock() == Some(id.0) {
+            self.platform_window.unlock_pointer(id.0)
+        } else { Ok(()) };
+        if self.platform_window.pointer_lock() != Some(id.0) {
+            self.pointer_lock = None;
+            self.captured_hitbox = None;
+            self.refresh();
+        }
+        result
+    }
+
+    fn cancel_pointer_lock(&mut self) {
+        if let Some(lock) = self.pointer_lock { self.unlock_pointer(lock.id).log_err(); }
     }
 
     /// Returns the hitbox that has captured the pointer, if any.
@@ -4263,6 +4495,11 @@ impl Window {
         let previous_window_active = self.rendered_frame.window_active;
         mem::swap(&mut self.rendered_frame, &mut self.next_frame);
         self.next_frame.clear();
+        if let Some(lock) = self.pointer_lock {
+            if self.platform_window.pointer_lock() != Some(lock.id.0)
+                || !self.rendered_frame.hitboxes.iter().any(|hitbox| hitbox.id == lock.owner)
+            { self.cancel_pointer_lock(); }
+        }
         self.a11y.prune_released_owners();
         let current_focus_path = self.rendered_frame.focus_path();
         let current_window_active = self.rendered_frame.window_active;
@@ -4690,6 +4927,7 @@ impl Window {
                     self.next_frame.deferred_draws[deferred_draw_ix].transform,
                 );
                 let inherited_inert = self.inert_content_depth;
+                let inherited_pointer_events = self.pointer_events_disabled_depth;
                 let inherited_contexts = mem::replace(
                     &mut self.element_contexts,
                     self.next_frame.deferred_draws[deferred_draw_ix]
@@ -4710,6 +4948,8 @@ impl Window {
                 );
                 self.inert_content_depth =
                     self.next_frame.deferred_draws[deferred_draw_ix].inert_content_depth;
+                self.pointer_events_disabled_depth =
+                    self.next_frame.deferred_draws[deferred_draw_ix].pointer_events_disabled_depth;
                 let (
                     element,
                     parent_node,
@@ -4758,6 +4998,7 @@ impl Window {
                 self.a11y.replace_parent_path(previous_a11y_parent);
                 self.element_scale = inherited_transform;
                 self.inert_content_depth = inherited_inert;
+                self.pointer_events_disabled_depth = inherited_pointer_events;
                 self.element_contexts = inherited_contexts;
                 self.a11y_owners = inherited_a11y_owners;
                 self.rounded_content_masks = inherited_masks;
@@ -4788,7 +5029,9 @@ impl Window {
             let inherited_transform =
                 mem::replace(&mut self.element_scale, deferred_draw.transform);
             let inherited_inert = self.inert_content_depth;
+            let inherited_pointer_events = self.pointer_events_disabled_depth;
             self.inert_content_depth = deferred_draw.inert_content_depth;
+            self.pointer_events_disabled_depth = deferred_draw.pointer_events_disabled_depth;
             let inherited_contexts = mem::replace(
                 &mut self.element_contexts,
                 deferred_draw.element_contexts.clone(),
@@ -4822,6 +5065,7 @@ impl Window {
             }
             self.element_scale = inherited_transform;
             self.inert_content_depth = inherited_inert;
+            self.pointer_events_disabled_depth = inherited_pointer_events;
             self.element_contexts = inherited_contexts;
             self.a11y_owners = inherited_a11y_owners;
             let paint_end = self.paint_index();
@@ -4935,6 +5179,7 @@ impl Window {
                     transform: deferred_draw.transform,
                     rounded_masks: deferred_draw.rounded_masks.clone(),
                     inert_content_depth: deferred_draw.inert_content_depth,
+                    pointer_events_disabled_depth: deferred_draw.pointer_events_disabled_depth,
                     current_view: deferred_draw.current_view,
                     parent_node: reused_subtree.refresh_node_id(deferred_draw.parent_node),
                     element_id_stack: deferred_draw.element_id_stack.clone(),
@@ -5069,31 +5314,47 @@ impl Window {
         id
     }
 
-    pub(crate) fn with_element_scale<R>(
+    /// Scales visual coordinates about `center` without changing layout.
+    /// Use the same scope during prepaint and paint so hitboxes and rendering agree.
+    pub fn with_element_scale<R>(
         &mut self,
         center: Point<Pixels>,
         factor: f32,
         draw: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        if factor == 1.0 {
-            return draw(self);
-        }
+        self.with_element_scale_xy(center, point(factor, factor), draw)
+    }
+
+    /// Scales each visual axis independently about `center`, without changing layout.
+    /// Both factors must be finite and nonnegative. Use this scope in prepaint and paint.
+    pub fn with_element_scale_xy<R>(
+        &mut self,
+        center: Point<Pixels>,
+        factor: Point<f32>,
+        draw: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        assert!(factor.x.is_finite() && factor.y.is_finite() && factor.x >= 0. && factor.y >= 0., "invalid visual scale");
+        if factor == point(1., 1.) { return draw(self); }
         let previous = self.element_scale;
-        self.element_scale.factor = previous.factor * factor;
-        self.element_scale.offset =
-            previous.offset + center.map(|value| value * ((1.0 - factor) * previous.factor));
+        self.element_scale.factor = point(previous.factor.x * factor.x, previous.factor.y * factor.y);
+        self.element_scale.offset = previous.offset + point(
+            center.x * ((1. - factor.x) * previous.factor.x),
+            center.y * ((1. - factor.y) * previous.factor.y),
+        );
         let result = draw(self);
         self.element_scale = previous;
         result
     }
 
-    pub(crate) fn with_element_translation<R>(
+    /// Translates visual coordinates without changing layout.
+    /// Apply the same scope to prepaint and paint.
+    pub fn with_element_translation<R>(
         &mut self,
         offset: Point<Pixels>,
         draw: impl FnOnce(&mut Self) -> R,
     ) -> R {
         let previous = self.element_scale;
-        self.element_scale.offset += offset.map(|value| value * previous.factor);
+        self.element_scale.offset += point(offset.x * previous.factor.x, offset.y * previous.factor.y);
         let result = draw(self);
         self.element_scale = previous;
         result
@@ -5105,7 +5366,7 @@ impl Window {
             self.element_scale
                 .primitive(&mut primitive, self.scale_factor());
         }
-        self.next_frame.scene.insert_primitive(primitive);
+        self.next_frame.scene.insert_primitive_with_axis(primitive, self.element_scale.shape_axes());
     }
 
     /// Invoke the given function with the given content mask after intersecting it
@@ -5137,10 +5398,7 @@ impl Window {
         f: impl FnOnce(&mut Window) -> R,
     ) -> R {
         if let Some(mask) = mask {
-            let mask = RoundedContentMask {
-                bounds: self.element_scale.bounds(mask.bounds),
-                radii: mask.radii.map(|radius| *radius * self.element_scale.factor),
-            };
+            let mask = mask.transformed(self.element_scale);
             self.rounded_content_masks.push(mask);
             let result = f(self);
             self.rounded_content_masks.pop();
@@ -5158,10 +5416,7 @@ impl Window {
     ) {
         let masks = masks
             .iter()
-            .map(|mask| RoundedContentMask {
-                bounds: self.element_scale.bounds(mask.bounds),
-                radii: mask.radii.map(|radius| *radius * self.element_scale.factor),
-            })
+            .map(|mask| mask.transformed(self.element_scale))
             .collect::<Vec<_>>();
         self.paint_absolute_rounded_masks(&masks, cx, draw);
     }
@@ -5180,14 +5435,16 @@ impl Window {
                         &mut window.element_scale,
                         crate::scene::ElementScale::IDENTITY,
                     );
-                    window.paint_quad(crate::quad(
-                        mask.bounds,
-                        mask.radii,
-                        crate::white(),
-                        crate::Edges::default(),
-                        crate::transparent_black(),
-                        crate::BorderStyle::default(),
-                    ));
+                    if mask.shape_axes.x > 0. && mask.shape_axes.y > 0. {
+                        window.with_element_scale_xy(mask.bounds.origin, mask.shape_axes, |window| {
+                            window.paint_quad(crate::quad(
+                                Bounds::new(mask.bounds.origin, size(mask.bounds.size.width / mask.shape_axes.x,
+                                    mask.bounds.size.height / mask.shape_axes.y)),
+                                mask.radii, crate::white(), crate::Edges::default(),
+                                crate::transparent_black(), crate::BorderStyle::default(),
+                            ));
+                        });
+                    }
                     window.element_scale = transform;
                 },
             )
@@ -5195,6 +5452,19 @@ impl Window {
         } else {
             draw(self, cx);
         }
+    }
+
+    /// Blends an isolated source group against the content already painted behind it.
+    pub fn paint_blend(&mut self, mode: crate::BlendMode, draw: impl FnOnce(&mut Self)) {
+        self.invalidator.debug_assert_paint();
+        let text_mode = self
+            .text_rendering_mode
+            .replace(TextRenderingMode::Grayscale);
+        let parent = std::mem::take(&mut self.next_frame.scene);
+        draw(self);
+        let content = std::mem::replace(&mut self.next_frame.scene, parent);
+        self.text_rendering_mode.set(text_mode);
+        self.next_frame.scene.insert_blend(content, mode);
     }
 
     /// Paints two isolated groups and composites the content through the mask's alpha.
@@ -5252,6 +5522,54 @@ impl Window {
         self.with_absolute_element_offset(abs_offset, f)
     }
 
+    pub(crate) fn with_sticky_scrollport<R>(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        overflow: Point<crate::Overflow>,
+        draw: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        if matches!(overflow.x, crate::Overflow::Scroll | crate::Overflow::Hidden)
+            || matches!(overflow.y, crate::Overflow::Scroll | crate::Overflow::Hidden)
+        {
+            let viewport = StickyScrollport(self.element_to_window(bounds));
+            self.with_element_context(viewport, draw)
+        } else {
+            draw(self)
+        }
+    }
+
+    pub(crate) fn is_sticky_layout(&mut self, layout_id: LayoutId) -> bool {
+        self.layout_engine.as_ref().unwrap().is_sticky(layout_id)
+    }
+
+    pub(crate) fn sticky_layout_offset(&mut self, layout_id: LayoutId) -> Point<Pixels> {
+        let scale = self.scale_factor();
+        let Some((insets, mut containing)) = self.layout_engine.as_mut().unwrap()
+            .sticky_geometry(layout_id, scale) else { return Point::default(); };
+        let bounds = self.layout_bounds(layout_id);
+        containing.origin += self.pixel_snap_point(self.element_offset());
+        let viewport = self.element_context::<StickyScrollport>()
+            .map(|port| port.0)
+            .unwrap_or_else(|| Bounds::new(Point::default(), self.viewport_size()));
+        let Some(viewport) = self.window_to_element(viewport) else {
+            // A zero-scale subtree has no visible position to constrain.
+            return Point::default();
+        };
+        let rem = self.rem_size();
+        let inset = |length: crate::Length, size: Pixels| match length {
+            crate::Length::Auto => None,
+            crate::Length::Definite(length) => Some(length.to_pixels(size.into(), rem)),
+        };
+        point(
+            sticky_axis_offset(bounds.left()..bounds.right(), containing.left()..containing.right(),
+                viewport.left()..viewport.right(),
+                (inset(insets.left, viewport.size.width), inset(insets.right, viewport.size.width))),
+            sticky_axis_offset(bounds.top()..bounds.bottom(), containing.top()..containing.bottom(),
+                viewport.top()..viewport.bottom(),
+                (inset(insets.top, viewport.size.height), inset(insets.bottom, viewport.size.height))),
+        )
+    }
+
     /// Updates the global element offset based on the given offset. This is used to implement
     /// drag handles and other manual painting of elements. This method should only be called during
     /// the prepaint phase of element drawing.
@@ -5267,7 +5585,40 @@ impl Window {
         result
     }
 
-    pub(crate) fn with_element_opacity<R>(
+    /// Composites all content painted by `draw` as one translucent group.
+    /// Unlike element opacity, overlapping children retain their original relative colors.
+    pub fn with_group_opacity<R>(
+        &mut self,
+        opacity: Option<f32>,
+        draw: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let opacity = opacity.unwrap_or(1.);
+        if opacity == 1. {
+            return draw(self);
+        }
+        let inherited = mem::replace(&mut self.element_opacity, 1.);
+        let mut result = None;
+        self.paint_alpha_mask(
+            |window| result = Some(draw(window)),
+            |window| {
+                let transform = mem::replace(
+                    &mut window.element_scale,
+                    crate::scene::ElementScale::IDENTITY,
+                );
+                window.paint_quad(fill(
+                    window.content_mask().bounds,
+                    crate::white().opacity(opacity * inherited),
+                ));
+                window.element_scale = transform;
+            },
+        )
+        .expect("group opacity requires alpha-mask rendering");
+        self.element_opacity = inherited;
+        result.expect("group opacity must draw its content once")
+    }
+
+    /// Multiplies opacity within a prepaint or paint scope.
+    pub fn with_element_opacity<R>(
         &mut self,
         opacity: Option<f32>,
         f: impl FnOnce(&mut Self) -> R,
@@ -5293,8 +5644,10 @@ impl Window {
     pub fn transact<T, U>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, U>) -> Result<T, U> {
         self.invalidator.debug_assert_prepaint();
         let index = self.prepaint_index();
+        let a11y_checkpoint = self.a11y.checkpoint();
         let result = f(self);
         if result.is_err() {
+            self.a11y.rollback(a11y_checkpoint);
             self.next_frame.hitboxes.truncate(index.hitboxes_index);
             self.next_frame
                 .tooltip_requests
@@ -5309,6 +5662,8 @@ impl Window {
                 .accessed_element_states
                 .truncate(index.accessed_element_states_index);
             self.text_system.truncate_layouts(index.line_layout_index);
+        } else {
+            self.a11y.commit(a11y_checkpoint);
         }
         result
     }
@@ -5436,12 +5791,14 @@ impl Window {
     pub fn window_to_element(&self, bounds: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
         self.invalidator.debug_assert_prepaint();
         let transform = self.element_scale;
-        if transform.factor <= 0.0 || !transform.factor.is_finite() {
+        if transform.factor.x <= 0. || transform.factor.y <= 0.
+            || !transform.factor.x.is_finite() || !transform.factor.y.is_finite() {
             return None;
         }
         Some(Bounds::new(
-            (bounds.origin - transform.offset).map(|value| value / transform.factor),
-            bounds.size.map(|value| value / transform.factor),
+            point((bounds.origin.x - transform.offset.x) / transform.factor.x,
+                (bounds.origin.y - transform.offset.y) / transform.factor.y),
+            size(bounds.size.width / transform.factor.x, bounds.size.height / transform.factor.y),
         ))
     }
 
@@ -5754,6 +6111,7 @@ impl Window {
             transform: self.element_scale,
             rounded_masks,
             inert_content_depth: self.inert_content_depth,
+            pointer_events_disabled_depth: self.pointer_events_disabled_depth,
             current_view: self.current_view(),
             parent_node,
             element_id_stack: self.element_id_stack.clone(),
@@ -5771,6 +6129,12 @@ impl Window {
         });
     }
 
+    /// Clips element-space paint bounds against the current window-space content mask.
+    pub(crate) fn clipped_paint_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+        self.invalidator.debug_assert_paint();
+        self.element_scale.bounds(bounds).intersect(&self.content_mask().bounds)
+    }
+
     /// Creates a new painting layer for the specified bounds. A "layer" is a batch
     /// of geometry that are non-overlapping and have the same draw order. This is typically used
     /// for performance reasons.
@@ -5779,11 +6143,7 @@ impl Window {
     pub fn paint_layer<R>(&mut self, bounds: Bounds<Pixels>, f: impl FnOnce(&mut Self) -> R) -> R {
         self.invalidator.debug_assert_paint();
 
-        let content_mask = self.content_mask();
-        let clipped_bounds = self
-            .element_scale
-            .bounds(bounds)
-            .intersect(&content_mask.bounds);
+        let clipped_bounds = self.clipped_paint_bounds(bounds);
         if !clipped_bounds.is_empty() {
             self.next_frame
                 .scene
@@ -5797,6 +6157,19 @@ impl Window {
         }
 
         result
+    }
+
+    fn spread_shadow_corner_radii(corners: Corners<Pixels>, spread: Pixels) -> Corners<Pixels> {
+        corners.map(|radius| {
+            // CSS preserves sharp corners and smoothly adjusts radii smaller than the spread.
+            let adjustment = if spread > *radius {
+                let ratio = *radius / spread;
+                spread * (1. + (ratio - 1.).powi(3))
+            } else {
+                spread
+            };
+            (*radius + adjustment).max(Pixels::ZERO)
+        })
     }
 
     /// Paint the drop (non-inset) shadows from `shadows` into the scene at the current
@@ -5827,7 +6200,8 @@ impl Window {
                 blur_radius: shadow.blur_radius.scale(scale_factor),
                 bounds: self.cover_bounds(shadow_bounds),
                 content_mask,
-                corner_radii: corner_radii.scale(scale_factor),
+                corner_radii: Self::spread_shadow_corner_radii(corner_radii, shadow.spread_radius)
+                    .scale(scale_factor),
                 color: shadow.color.opacity(opacity),
                 element_bounds,
                 element_corner_radii,
@@ -5858,15 +6232,8 @@ impl Window {
                 continue;
             }
             let hole = (bounds + shadow.offset).dilate(-shadow.spread_radius);
-            // Clamp at zero so a large spread can't produce negative radii, which would
-            // break the SDF in the shader.
-            let zero = Pixels::ZERO;
-            let hole_corner_radii = Corners {
-                top_left: (corner_radii.top_left - shadow.spread_radius).max(zero),
-                top_right: (corner_radii.top_right - shadow.spread_radius).max(zero),
-                bottom_right: (corner_radii.bottom_right - shadow.spread_radius).max(zero),
-                bottom_left: (corner_radii.bottom_left - shadow.spread_radius).max(zero),
-            };
+            let hole_corner_radii =
+                Self::spread_shadow_corner_radii(corner_radii, -shadow.spread_radius);
             self.insert_element_primitive(Shadow {
                 order: 0,
                 blur_radius: shadow.blur_radius.scale(scale_factor),
@@ -5918,7 +6285,7 @@ impl Window {
             corner_radii: scaled_corner_radii,
         };
         self.element_scale.blur(&mut blur, scale_factor);
-        self.next_frame.scene.insert_backdrop_blur(blur);
+        self.next_frame.scene.insert_backdrop_blur_with_axis(blur, self.element_scale.shape_axes());
     }
 
     fn largest_border_interior(quad: &Quad) -> Bounds<ScaledPixels> {
@@ -6026,7 +6393,11 @@ impl Window {
             ),
         ];
 
-        for strip in strips {
+        for mut strip in strips {
+            // The quad is transformed on insertion; its clipping strips must
+            // use the same visual coordinates before intersecting the mask.
+            self.element_scale
+                .scale_bounds(&mut strip, self.scale_factor());
             let content_mask_bounds = quad.content_mask.bounds.intersect(&strip);
             if !content_mask_bounds.is_empty() {
                 self.insert_element_primitive(Quad {
@@ -6273,11 +6644,29 @@ impl Window {
         &mut self,
         bounds: Bounds<Pixels>,
         path: SharedString,
-        mut data: Option<&[u8]>,
+        data: Option<&[u8]>,
         transformation: TransformationMatrix,
         color: Hsla,
         cx: &App,
     ) -> Result<()> {
+        self.paint_svg_with_stroke(bounds, path, data, transformation, color, None, cx)
+    }
+
+    /// Paints an SVG with an optional stroke width in its viewBox coordinate space.
+    pub fn paint_svg_with_stroke(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        path: SharedString,
+        mut data: Option<&[u8]>,
+        transformation: TransformationMatrix,
+        color: Hsla,
+        stroke_width: Option<f32>,
+        cx: &App,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            stroke_width.is_none_or(|width| width.is_finite() && width >= 0.),
+            "SVG stroke width must be finite and nonnegative: {stroke_width:?}"
+        );
         self.invalidator.debug_assert_paint();
 
         let element_opacity = self.element_opacity();
@@ -6285,6 +6674,7 @@ impl Window {
 
         let params = RenderSvgParams {
             path,
+            stroke_width: stroke_width.map(crate::SvgStrokeWidth::new),
             size: bounds.size.map(|pixels| {
                 DevicePixels::from((pixels.0 * SMOOTH_SVG_SCALE_FACTOR).ceil() as i32)
             }),
@@ -6328,6 +6718,64 @@ impl Window {
             transformation,
         });
 
+        Ok(())
+    }
+
+    /// Paints a stroke-only SVG with an optional arc-length reveal. Progress never enters the atlas key.
+    pub fn paint_svg_with_stroke_progress(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        path: SharedString,
+        data: Option<&[u8]>,
+        transformation: TransformationMatrix,
+        color: Hsla,
+        stroke_width: Option<f32>,
+        progress: Option<f32>,
+        direction: crate::SvgStrokeDirection,
+        cx: &App,
+    ) -> Result<()> {
+        let Some(progress) = progress else {
+            return self.paint_svg_with_stroke(
+                bounds,
+                path,
+                data,
+                transformation,
+                color,
+                stroke_width,
+                cx,
+            );
+        };
+        anyhow::ensure!(
+            progress.is_finite() && (0. ..=1.).contains(&progress),
+            "SVG stroke_progress must be between zero and one for {path}: {progress}"
+        );
+        anyhow::ensure!(
+            stroke_width.is_none_or(|width| width.is_finite() && width >= 0.),
+            "invalid SVG stroke width for {path}: {stroke_width:?}"
+        );
+        self.invalidator.debug_assert_paint();
+        let document = cx.svg_renderer.stroke_document(&path, data)?;
+        let device_scale = self.scale_factor();
+        let snapped = self.snap_bounds(bounds);
+        let bounds = Bounds::new(
+            snapped.origin.map(|value| px(value.0 / device_scale)),
+            snapped.size.map(|value| px(value.0 / device_scale)),
+        );
+        for (geometry, opacity) in document
+            .paths(
+                bounds,
+                progress,
+                direction,
+                stroke_width,
+                transformation,
+                device_scale,
+            )
+            .map_err(|error| {
+                anyhow::anyhow!("SVG stroke_progress geometry failed for {path}: {error}")
+            })?
+        {
+            self.paint_path(geometry, color.opacity(opacity));
+        }
         Ok(())
     }
 
@@ -6489,11 +6937,20 @@ impl Window {
             })
     }
 
-    /// Add a node to the layout tree for the current frame. Takes the `Style` of the element for which
-    /// layout is being requested, along with the layout ids of any children. This method is called during
-    /// calls to the [`Element::request_layout`] trait method and enables any element to participate in layout.
-    ///
-    /// This method should only be called as part of the request_layout or prepaint phase of element drawing.
+    pub(crate) fn register_intrinsic_container_query(
+        &mut self,
+        layout: LayoutId,
+        breakpoint: Pixels,
+        narrow: LayoutId,
+        wide: LayoutId,
+        selected: Rc<Cell<bool>>,
+    ) {
+        self.layout_engine.as_mut().expect("Layout engine available during request_layout")
+            .register_intrinsic_container_query(layout, breakpoint, narrow, wide, selected);
+    }
+
+    /// Adds a styled node and its children to the current frame's layout tree.
+    /// Call during request_layout or prepaint, before computing the containing layout.
     #[must_use]
     pub fn request_layout(
         &mut self,
@@ -6625,6 +7082,30 @@ impl Window {
         );
     }
 
+    /// Replaces dynamic preferred border-box dimensions for user-auto axes.
+    /// Explicit user sizes, including percentages, take priority. Original and
+    /// dynamic minimum/maximum bounds and independent hard caps remain effective.
+    /// An absent axis removes its hint. Call during prepaint before children.
+    pub fn set_layout_preferred_size(
+        &mut self,
+        layout_id: LayoutId,
+        preferred: Size<Option<Pixels>>,
+        containing_block: Size<Pixels>,
+        cx: &mut App,
+    ) {
+        self.invalidator.debug_assert_prepaint();
+        let scale_factor = self.scale_factor();
+        self.layout_engine
+            .as_mut()
+            .unwrap()
+            .set_layout_preferred_size(layout_id, preferred, containing_block, scale_factor);
+        self.compute_layout(
+            layout_id,
+            containing_block.map(AvailableSpace::Definite),
+            cx,
+        );
+    }
+
     /// Reads an ordinary scroll container's bounded range from current layout.
     /// This uses immediate child border boxes plus padding, matching Div's
     /// prepaint scroll measurement. It does not apply visual element transforms.
@@ -6680,6 +7161,21 @@ impl Window {
         bounds
     }
 
+    /// Draws a subtree without pointer targeting or pointer event registration.
+    /// Keyboard actions, focus stops, accessibility and drawing remain enabled.
+    /// Nested scopes cannot re-enable pointer events suppressed by an ancestor.
+    pub fn with_pointer_events_disabled<R>(&mut self, draw: impl FnOnce(&mut Self) -> R) -> R {
+        self.pointer_events_disabled_depth += 1;
+        let result = draw(self);
+        self.pointer_events_disabled_depth -= 1;
+        result
+    }
+
+    /// Whether the currently drawn subtree excludes pointer input only.
+    pub fn are_pointer_events_disabled(&self) -> bool {
+        self.pointer_events_disabled_depth > 0
+    }
+
     /// Paints content while excluding its input, focus stops and accessibility nodes.
     pub fn with_inert_content<R>(&mut self, draw: impl FnOnce(&mut Self) -> R) -> R {
         self.inert_content_depth += 1;
@@ -6714,7 +7210,11 @@ impl Window {
             },
             content_mask,
             rounded_masks: self.rounded_content_masks.clone(),
-            behavior,
+            behavior: if self.are_pointer_events_disabled() {
+                HitboxBehavior::IgnorePointer
+            } else {
+                behavior
+            },
         };
         self.next_frame.hitboxes.push(hitbox.clone());
         hitbox
@@ -6725,7 +7225,9 @@ impl Window {
     /// This method should only be called as part of the paint phase of element drawing.
     pub fn insert_window_control_hitbox(&mut self, area: WindowControlArea, hitbox: Hitbox) {
         self.invalidator.debug_assert_paint();
-        self.next_frame.window_control_hitboxes.push((area, hitbox));
+        if !self.are_pointer_events_disabled() {
+            self.next_frame.window_control_hitboxes.push((area, hitbox));
+        }
     }
 
     /// Sets the key context for the current element. This context will be used to translate
@@ -6870,7 +7372,7 @@ impl Window {
         &mut self,
         mut listener: impl FnMut(&Event, DispatchPhase, &mut Window, &mut App) + 'static,
     ) {
-        if self.is_content_inert() {
+        if self.is_content_inert() || self.are_pointer_events_disabled() {
             return;
         }
         self.invalidator.debug_assert_paint();
@@ -7043,7 +7545,7 @@ impl Window {
         let old_modality = self.last_input_modality;
         self.last_input_modality = match &event {
             PlatformInput::KeyDown(_) => InputModality::Keyboard,
-            PlatformInput::MouseMove(_) | PlatformInput::MouseDown(_) => InputModality::Mouse,
+            PlatformInput::MouseMove(_) | PlatformInput::RelativeMouseMove(_) | PlatformInput::MouseDown(_) => InputModality::Mouse,
             PlatformInput::Touch(_) => InputModality::Touch,
             _ => self.last_input_modality,
         };
@@ -7063,6 +7565,10 @@ impl Window {
                 self.mouse_position = mouse_move.position;
                 self.modifiers = mouse_move.modifiers;
                 PlatformInput::MouseMove(mouse_move)
+            }
+            PlatformInput::RelativeMouseMove(relative) => {
+                self.modifiers = relative.modifiers;
+                PlatformInput::RelativeMouseMove(relative)
             }
             PlatformInput::MouseDown(mouse_down) => {
                 self.mouse_position = mouse_down.position;
@@ -7171,7 +7677,10 @@ impl Window {
             PlatformInput::KeyDown(_) | PlatformInput::KeyUp(_) => event,
         };
 
-        if let Some(any_mouse_event) = event.mouse_event() {
+        let relative_valid = !matches!(&event, PlatformInput::RelativeMouseMove(_)) || self.pointer_lock().is_some();
+        if !relative_valid {
+            self.cancel_pointer_lock();
+        } else if let Some(any_mouse_event) = event.mouse_event() {
             self.dispatch_mouse_event(any_mouse_event, cx);
         } else if let Some(any_key_event) = event.keyboard_event() {
             self.dispatch_key_event(any_key_event, cx);
@@ -7376,7 +7885,7 @@ impl Window {
 
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
         if let Some(scroll) = event.downcast_ref::<crate::ScrollEvent>() {
-            if !scroll.delta.precise()
+            if !scroll.is_continuous()
                 || matches!(
                     scroll.touch_phase,
                     crate::TouchPhase::Started | crate::TouchPhase::Cancelled
@@ -7385,10 +7894,12 @@ impl Window {
                 self.scroll_gesture_owner = None;
             }
         }
-        let hit_test = self.rendered_frame.hit_test(self.mouse_position());
-        if hit_test != self.mouse_hit_test {
-            self.mouse_hit_test = hit_test;
-            self.reset_cursor_style(cx);
+        if !event.is::<crate::RelativeMouseMoveEvent>() {
+            let hit_test = self.rendered_frame.hit_test(self.mouse_position());
+            if hit_test != self.mouse_hit_test {
+                self.mouse_hit_test = hit_test;
+                self.reset_cursor_style(cx);
+            }
         }
 
         #[cfg(any(feature = "inspector", debug_assertions))]
@@ -7436,9 +7947,13 @@ impl Window {
             }
         }
 
-        // Auto-release pointer capture on mouse up
-        if event.is::<MouseUpEvent>() && self.captured_hitbox.is_some() {
-            self.captured_hitbox = None;
+        // Physical release commits in listeners first; cleanup never manufactures a release.
+        if event.downcast_ref::<MouseUpEvent>().is_some_and(|event|
+            self.pointer_lock.is_none() || event.button == MouseButton::Left) {
+            self.release_pointer();
+        } else if event.downcast_ref::<crate::RelativeMouseMoveEvent>()
+            .is_some_and(|event| event.pressed_button != Some(MouseButton::Left)) {
+            self.release_pointer();
         }
     }
 
@@ -7554,6 +8069,12 @@ impl Window {
             currently_pending = PendingInput::default();
         }
 
+        let mut held = mem::take(&mut currently_pending.held);
+        held.push(
+            event
+                .downcast_ref::<KeyDownEvent>()
+                .is_some_and(|event| event.is_held),
+        );
         let had_pending = !currently_pending.keystrokes.is_empty();
         let prepared = if !had_pending
             && event.is::<KeyDownEvent>()
@@ -7579,7 +8100,7 @@ impl Window {
         });
         if !match_result.to_replay.is_empty() {
             let text_replayed =
-                self.replay_pending_input(mem::take(&mut match_result.to_replay), cx);
+                self.replay_pending_input(mem::take(&mut match_result.to_replay), &held, cx);
             cx.propagate_event = true;
             if had_pending && match_result.sequence_len == 1 {
                 if text_replayed {
@@ -7619,6 +8140,10 @@ impl Window {
 
         if !match_result.pending.is_empty() {
             let previous_timeout = currently_pending.timeout.take();
+            currently_pending.held = held[held.len() - match_result.pending.len()..]
+                .iter()
+                .copied()
+                .collect();
             currently_pending.keystrokes = match_result.pending;
             currently_pending.focus = self.focus;
 
@@ -7659,7 +8184,15 @@ impl Window {
         // Interceptors or replayed actions may have changed whether the input handler accepts text.
         let input_preference = self.input_preference(event, cx);
         if input_preference == InputPreference::KeyBindings {
-            if self.dispatch_key_actions(node_id, &keystroke, &match_result, cx) {
+            if self.dispatch_key_actions(
+                node_id,
+                &keystroke,
+                &match_result,
+                event
+                    .downcast_ref::<KeyDownEvent>()
+                    .is_some_and(|event| event.is_held),
+                cx,
+            ) {
                 return;
             }
             if match_result.key_text_action.is_some() {
@@ -7713,7 +8246,7 @@ impl Window {
                     .flush_dispatch(currently_pending.keystrokes, &dispatch_path);
 
                 window.pending_input_changed(cx);
-                window.replay_pending_input(to_replay, cx);
+                window.replay_pending_input(to_replay, &currently_pending.held, cx);
             })
             .log_err();
         });
@@ -7991,6 +8524,7 @@ impl Window {
         mut node_id: DispatchNodeId,
         keystroke: &Keystroke,
         resolved: &crate::DispatchResult,
+        is_held: bool,
         cx: &mut App,
     ) -> bool {
         let mut actions: SmallVec<[(&dyn Action, Option<FocusId>); 4]> = resolved
@@ -8048,7 +8582,12 @@ impl Window {
             } else {
                 action
             };
-            self.dispatch_action_on_node(node_id, action, cx);
+            self.dispatch_action_on_node_with_invocation(
+                node_id,
+                action,
+                ActionInvocation::from_key(is_held),
+                cx,
+            );
             if !cx.propagate_event {
                 self.dispatch_keystroke_observers(
                     keystroke,
@@ -8069,10 +8608,16 @@ impl Window {
         node_id: DispatchNodeId,
         keystroke: &Keystroke,
         bindings: &[KeyBinding],
+        is_held: bool,
         cx: &mut App,
     ) -> bool {
         for binding in bindings {
-            self.dispatch_action_on_node(node_id, binding.action.as_ref(), cx);
+            self.dispatch_action_on_node_with_invocation(
+                node_id,
+                binding.action.as_ref(),
+                ActionInvocation::from_key(is_held),
+                cx,
+            );
             if !cx.propagate_event {
                 self.dispatch_keystroke_observers(
                     keystroke,
@@ -8087,14 +8632,22 @@ impl Window {
         false
     }
 
-    fn replay_pending_input(&mut self, replays: SmallVec<[Replay; 1]>, cx: &mut App) -> bool {
+    fn replay_pending_input(
+        &mut self,
+        replays: SmallVec<[Replay; 1]>,
+        held: &[bool],
+        cx: &mut App,
+    ) -> bool {
         let mut node_id = self.focus_node_id_in_rendered_frame(self.focus);
         let mut path = self.rendered_frame.dispatch_tree.dispatch_path(node_id);
         let mut text_replayed = false;
+        let mut replayed = 0;
         'replay: for replay in replays {
+            replayed += replay.sequence_len;
+            let is_held = held[replayed - 1];
             let event = KeyDownEvent {
                 keystroke: replay.keystroke.clone(),
-                is_held: false,
+                is_held,
                 prefer_character_input: true,
             };
             if text_replayed {
@@ -8106,7 +8659,13 @@ impl Window {
             }
             cx.propagate_event = true;
             if replay.sequence_len > 1
-                && self.dispatch_replayed_bindings(node_id, &replay.keystroke, &replay.bindings, cx)
+                && self.dispatch_replayed_bindings(
+                    node_id,
+                    &replay.keystroke,
+                    &replay.bindings,
+                    is_held,
+                    cx,
+                )
             {
                 continue 'replay;
             }
@@ -8134,7 +8693,7 @@ impl Window {
                         *index = 0;
                     }
                 }
-                if self.dispatch_key_actions(node_id, &replay.keystroke, &resolved, cx) {
+                if self.dispatch_key_actions(node_id, &replay.keystroke, &resolved, is_held, cx) {
                     continue 'replay;
                 }
                 if self.invalidator.is_dirty() {
@@ -8143,7 +8702,13 @@ impl Window {
                 node_id = self.focus_node_id_in_rendered_frame(self.focus);
                 path = self.rendered_frame.dispatch_tree.dispatch_path(node_id);
             } else if replay.sequence_len == 1
-                && self.dispatch_replayed_bindings(node_id, &replay.keystroke, &replay.bindings, cx)
+                && self.dispatch_replayed_bindings(
+                    node_id,
+                    &replay.keystroke,
+                    &replay.bindings,
+                    is_held,
+                    cx,
+                )
             {
                 continue 'replay;
             }
@@ -8178,6 +8743,28 @@ impl Window {
         action: &dyn Action,
         cx: &mut App,
     ) {
+        self.dispatch_action_on_node_with_invocation(
+            node_id,
+            action,
+            ActionInvocation::Programmatic,
+            cx,
+        );
+    }
+
+    /// Returns the current action's origin only while an action handler is executing.
+    /// Nested programmatic dispatch temporarily reports Programmatic, then restores its caller.
+    pub fn action_invocation(&self) -> Option<ActionInvocation> {
+        self.action_invocation
+    }
+
+    fn dispatch_action_on_node_with_invocation(
+        &mut self,
+        node_id: DispatchNodeId,
+        action: &dyn Action,
+        invocation: ActionInvocation,
+        cx: &mut App,
+    ) {
+        let previous = self.action_invocation.replace(invocation);
         self.dispatch_action_on_node_inner(node_id, action, cx);
 
         if !cx.propagate_event
@@ -8186,6 +8773,7 @@ impl Window {
         {
             cx.platform.hide_cursor_until_mouse_moves();
         }
+        self.action_invocation = previous;
     }
 
     fn dispatch_action_on_node_inner(
@@ -8770,6 +9358,12 @@ impl Window {
     /// Debug representation of the last frame's accessibility information.
     pub fn debug_a11y_tree_json(&self) -> Option<String> {
         self.a11y.debug_tree_json()
+    }
+
+    /// Clones a node from the most recently completed accessibility frame for testing.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn debug_a11y_node(&self, id: accesskit::NodeId) -> Option<accesskit::Node> {
+        self.a11y.debug_node(id)
     }
 
     /// Register a listener for an accessibility action on a specific node.
@@ -9679,6 +10273,89 @@ fn with_element_arena_erased(callback: &mut dyn FnMut(&mut Arena)) -> Result<(),
 
 #[cfg(test)]
 mod tests {
+    use crate::prelude::FluentBuilder;
+    #[crate::test]
+    fn shadow_spread_preserves_rounded_and_sharp_corner_geometry(cx: &mut crate::TestAppContext) {
+        struct Probe;
+        impl crate::Render for Probe {
+            fn render(
+                &mut self,
+                _: &mut crate::Window,
+                _: &mut crate::Context<Self>,
+            ) -> impl crate::IntoElement {
+                use crate::prelude::*;
+                crate::div().children([0., 0.5, 8.].map(|radius| {
+                    crate::div()
+                        .w(crate::px(100.))
+                        .h(crate::px(36.))
+                        .rounded(crate::px(radius))
+                        .shadow(vec![
+                            crate::BoxShadow::new(crate::px(0.), crate::px(0.), crate::black())
+                                .spread_radius(crate::px(1.)),
+                        ])
+                }))
+            }
+        }
+        let (_, cx) = cx.add_window_view(|_, _| Probe);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, _| {
+            let shadows = window.painted_shadows();
+            assert_eq!(shadows.len(), 3);
+            for (shadow, expected) in shadows.iter().zip([0., 1.375, 9.]) {
+                assert_eq!(
+                    shadow.corner_radii.top_left,
+                    crate::px(expected).scale(window.scale_factor())
+                );
+            }
+        });
+    }
+    #[crate::test]
+    fn group_opacity_composites_overlapping_content_before_fading(cx: &mut crate::TestAppContext) {
+        struct Probe;
+        impl crate::Render for Probe {
+            fn render(
+                &mut self,
+                _: &mut crate::Window,
+                _: &mut crate::Context<Self>,
+            ) -> impl crate::IntoElement {
+                use crate::prelude::*;
+                crate::div()
+                    .id("group")
+                    .size(crate::px(32.))
+                    .bg(crate::red())
+                    .opacity(0.5)
+                    .composite_opacity()
+                    .child(crate::div().size(crate::px(16.)).bg(crate::blue()))
+            }
+        }
+        let (_, cx) = cx.add_window_view(|_, _| Probe);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, _| {
+            let passes = window
+                .rendered_frame
+                .scene
+                .compositing_passes()
+                .expect("isolated opacity group");
+            let (content, mask) = passes
+                .iter()
+                .find_map(|pass| match pass {
+                    crate::scene::ScenePass::AlphaMask { content, mask } => Some((content, mask)),
+                    _ => None,
+                })
+                .expect("opacity mask pass");
+            assert_eq!(content.quads.len(), 2);
+            assert!(
+                content
+                    .quads
+                    .iter()
+                    .all(|q| q.background.as_solid().unwrap().a == 1.)
+            );
+            assert_eq!(mask.quads.len(), 1);
+            assert_eq!(mask.quads[0].background.as_solid().unwrap().a, 0.5);
+            assert_eq!(window.element_opacity, 1.);
+        });
+    }
+
     use std::any::Any;
     use std::{
         cell::{Cell, RefCell},
@@ -9698,6 +10375,210 @@ mod tests {
         TouchId, TouchPhase, Underline, UnderlineStyle, Window, WindowAppearance, WindowOptions,
         canvas, div, hsla, point, px, size,
     };
+
+    #[gpui::test]
+    fn pointer_cursor_survives_boundaries_stationary_redraw_and_cached_deferred_children(
+        cx: &mut TestAppContext,
+    ) {
+        #[derive(Clone, Copy, Debug)]
+        enum Placement {
+            Direct,
+            Cached,
+            DeferredCached,
+        }
+        struct CursorChild {
+            renders: Rc<Cell<usize>>,
+        }
+        impl Render for CursorChild {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.renders.set(self.renders.get() + 1);
+                div()
+                    .id("pointer-button")
+                    .debug_selector(|| "pointer-button".into())
+                    .relative()
+                    .w(px(120.))
+                    .h(px(40.))
+                    .cursor_pointer()
+                    .composite_opacity()
+                    .hover(|style| style.bg(crate::black().opacity(0.1)))
+                    .child(div().absolute().inset(px(1.)).rounded(px(8.)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size_full()
+                            .child(div().translate_y(px(-0.5)).child("Clickable")),
+                    )
+                    .child(
+                        div()
+                            .id("hover-observer")
+                            .absolute()
+                            .inset_0()
+                            .on_hover(cx.listener(|_, _, _, cx| cx.notify())),
+                    )
+            }
+        }
+        struct CursorHost {
+            child: crate::Entity<CursorChild>,
+            placement: Placement,
+        }
+        impl Render for CursorHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let child = match self.placement {
+                    Placement::Direct => self.child.clone().into_any_element(),
+                    Placement::Cached => self
+                        .child
+                        .clone()
+                        .cached(crate::StyleRefinement::default().w(px(120.)).h(px(40.)))
+                        .into_any_element(),
+                    Placement::DeferredCached => crate::deferred(
+                        self.child
+                            .clone()
+                            .cached(crate::StyleRefinement::default().w(px(120.)).h(px(40.))),
+                    )
+                    .into_any_element(),
+                };
+                div().size_full().child(
+                    div()
+                        .absolute()
+                        .left(px(20.))
+                        .top(px(20.))
+                        .w(px(120.))
+                        .h(px(40.))
+                        .child(child),
+                )
+            }
+        }
+        for placement in [
+            Placement::Direct,
+            Placement::Cached,
+            Placement::DeferredCached,
+        ] {
+            let renders = Rc::new(Cell::new(0));
+            let (owner, cx) = cx.add_window_view(|_, cx| CursorHost {
+                child: cx.new(|_| CursorChild {
+                    renders: renders.clone(),
+                }),
+                placement,
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let bounds = cx
+                .debug_bounds("pointer-button")
+                .expect("pointer target must be laid out");
+            let y = bounds.center().y;
+            for (x, expected) in [
+                (bounds.left() - px(0.5), None),
+                (
+                    bounds.left() + px(0.5),
+                    Some(crate::CursorStyle::PointingHand),
+                ),
+                (
+                    bounds.left() + px(2.),
+                    Some(crate::CursorStyle::PointingHand),
+                ),
+                (bounds.center().x, Some(crate::CursorStyle::PointingHand)),
+                (
+                    bounds.right() - px(0.5),
+                    Some(crate::CursorStyle::PointingHand),
+                ),
+                (bounds.right() + px(0.5), None),
+            ] {
+                cx.simulate_mouse_move(point(x, y), None, crate::Modifiers::default());
+                for redraw in 0..3 {
+                    if redraw > 0 {
+                        owner.update(cx, |_, cx| cx.notify());
+                    }
+                    cx.update(|window, cx| window.draw(cx).clear(cx));
+                    cx.update(|window, _| {
+                        let requests = window.rendered_frame.cursor_styles.iter().map(|request| (request.hitbox_id, request.style)).collect::<Vec<_>>();
+                        assert_eq!(window.rendered_frame.cursor_style(window), expected,
+                            "placement={placement:?}, x={x:?}, redraw={redraw}, requests={requests:?}, hovered={:?}, hitboxes={:?}", window.mouse_hit_test.ids, window.rendered_frame.hitboxes);
+                    });
+                }
+            }
+            cx.simulate_mouse_move(bounds.center(), None, crate::Modifiers::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let settled = renders.get();
+            owner.update(cx, |_, cx| cx.notify());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            if !matches!(placement, Placement::Direct) {
+                assert_eq!(
+                    renders.get(),
+                    settled,
+                    "cached cursor requests must actually be replayed: {placement:?}"
+                );
+            }
+            cx.update(|window, _| {
+                assert_eq!(
+                    window.rendered_frame.cursor_style(window),
+                    Some(crate::CursorStyle::PointingHand)
+                )
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn none_cursor_replays_cached_deferred_requests_and_releases_capture_and_removed_views(cx: &mut TestAppContext) {
+        #[derive(Clone, Copy, Debug)]
+        enum Placement { Direct, Cached, Deferred }
+        struct Leaf { renders: Rc<Cell<usize>> }
+        impl Render for Leaf {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.renders.set(self.renders.get() + 1);
+                div().id("none-cursor-leaf").debug_selector(|| "none-cursor-leaf".into())
+                    .size_full().cursor(crate::CursorStyle::None)
+            }
+        }
+        struct Host { child: crate::Entity<Leaf>, placement: Placement, mounted: bool, override_style: Option<crate::CursorStyle> }
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let child = self.mounted.then(|| match self.placement {
+                    Placement::Direct => self.child.clone().into_any_element(),
+                    Placement::Cached => self.child.clone().cached(crate::StyleRefinement::default().w(px(120.)).h(px(40.))).into_any_element(),
+                    Placement::Deferred => crate::deferred(self.child.clone().cached(crate::StyleRefinement::default().w(px(120.)).h(px(40.)))).into_any_element(),
+                });
+                div().size_full()
+                    .child(div().absolute().left(px(20.)).top(px(20.)).w(px(120.)).h(px(40.)).children(child))
+                    .when_some(self.override_style, |root, style| root.child(canvas(|_, _, _| (), move |_, _, window, _| window.set_window_cursor_style(style)).size(px(1.))))
+            }
+        }
+        for placement in [Placement::Direct, Placement::Cached, Placement::Deferred] {
+            let renders = Rc::new(Cell::new(0));
+            let (owner, cx) = cx.add_window_view(|_, cx| Host {
+                child: cx.new(|_| Leaf { renders: renders.clone() }), placement, mounted: true, override_style: None,
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let bounds = cx.debug_bounds("none-cursor-leaf").expect("none cursor target must be laid out");
+            cx.simulate_mouse_move(bounds.center(), None, crate::Modifiers::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let settled_renders = renders.get();
+            owner.update(cx, |_, cx| cx.notify());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, _| assert_eq!(window.rendered_frame.cursor_style(window), Some(crate::CursorStyle::None), "placement={placement:?}"));
+            if !matches!(placement, Placement::Direct) { assert_eq!(renders.get(), settled_renders, "cached replay must avoid rendering the child"); }
+            cx.update(|window, _| {
+                let id = window.rendered_frame.cursor_styles.iter().find(|request| request.style == crate::CursorStyle::None).and_then(|request| request.hitbox_id).expect("cursor request must own a hitbox");
+                window.capture_pointer(id);
+            });
+            let outside = point(bounds.right() + px(20.), bounds.center().y);
+            cx.simulate_mouse_move(outside, Some(crate::MouseButton::Left), crate::Modifiers::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, _| assert_eq!(window.rendered_frame.cursor_style(window), Some(crate::CursorStyle::None), "capture retains the cursor outside its bounds"));
+            cx.update(|window, _| window.release_pointer());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, _| assert_eq!(window.rendered_frame.cursor_style(window), None, "release restores the cursor of the actual hit target"));
+            cx.simulate_mouse_move(bounds.center(), None, crate::Modifiers::default());
+            owner.update(cx, |owner, cx| { owner.override_style = Some(crate::CursorStyle::Arrow); cx.notify(); });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, _| assert_eq!(window.rendered_frame.cursor_style(window), Some(crate::CursorStyle::Arrow), "a window cursor override wins over a hidden child"));
+            owner.update(cx, |owner, cx| { owner.override_style = None; owner.mounted = false; cx.notify(); });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, _| assert_eq!(window.rendered_frame.cursor_style(window), None, "removing the cursor owner must remove its request"));
+        }
+    }
 
     #[gpui::test]
     fn deferred_choices_keep_their_actual_focused_ax_parent(cx: &mut TestAppContext) {
@@ -12143,9 +13024,155 @@ mod element_context_tests {
 #[cfg(test)]
 mod window_owned_state_tests {
     use super::*;
+    use crate::interactive::InputEvent;
     use crate::{
-        Hitbox, HitboxBehavior, ScrollHandle, TestAppContext, canvas, deferred, div, fill, rgb,
+        Hitbox, HitboxBehavior, ScrollHandle, StyleRefinement, TestAppContext, canvas, deferred, div, fill, rgb,
     };
+
+    #[test]
+    fn sticky_axis_insets_preserve_auto_and_release_at_both_containing_edges() {
+        let p = |value: f32| px(value);
+        assert_eq!(sticky_axis_offset(p(-40.)..p(-20.), p(-80.)..p(200.), p(0.)..p(100.), (None, None)), p(0.));
+        assert_eq!(sticky_axis_offset(p(-40.)..p(-20.), p(-80.)..p(200.), p(0.)..p(100.), (Some(p(5.)), None)), p(45.));
+        assert_eq!(sticky_axis_offset(p(200.)..p(220.), p(0.)..p(400.), p(0.)..p(100.), (None, Some(p(10.)))), p(-130.));
+        assert_eq!(sticky_axis_offset(p(-50.)..p(100.), p(-100.)..p(300.), p(0.)..p(100.), (Some(p(10.)), Some(p(10.)))), p(60.));
+        assert_eq!(sticky_axis_offset(p(-120.)..p(-100.), p(-160.)..p(0.), p(0.)..p(100.), (Some(p(0.)), None)), p(100.));
+    }
+
+    #[gpui::test]
+    fn sticky_preserves_flow_tracks_scroll_and_stops_at_its_containing_block(
+        cx: &mut TestAppContext,
+    ) {
+        struct StickyView {
+            scroll: ScrollHandle,
+            sticky: Rc<Cell<Bounds<Pixels>>>,
+            sibling: Rc<Cell<Bounds<Pixels>>>,
+            clicks: Rc<Cell<usize>>,
+        }
+        impl Render for StickyView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let sticky = self.sticky.clone();
+                let sibling = self.sibling.clone();
+                let clicks = self.clicks.clone();
+                let sibling_clicks = clicks.clone();
+                div().id("scroll").w(px(200.)).h(px(100.)).flex().flex_col()
+                    .overflow_y_scroll().track_scroll(&self.scroll)
+                    .child(div().flex_none().flex().flex_col().w_full()
+                        .child(div().flex_none().h(px(40.)))
+                        .child(div().id("sticky").sticky().top_0().flex_none().h(px(20.)).w_full()
+                            .role(accesskit::Role::Button).aria_label("Pinned header")
+                            .on_prepainted(move |bounds, window, _| {
+                                sticky.set(bounds);
+                                if window.is_a11y_active() {
+                                    let id = window.element_id_stack.global_id().accesskit_node_id();
+                                    assert_eq!(window.a11y.node_bounds.get(&id), Some(&window.element_to_window(bounds)));
+                                }
+                            })
+                            .on_mouse_down(MouseButton::Left, move |_, _, _| clicks.set(clicks.get() + 1)))
+                        .child(div().flex_none().h(px(100.))
+                            .bg(rgb(0x112233))
+                            .on_mouse_down(MouseButton::Left, move |_, _, _| sibling_clicks.set(sibling_clicks.get() + 100))
+                            .on_prepainted(move |bounds, _, _| sibling.set(bounds))))
+                    .child(div().flex_none().h(px(300.)))
+            }
+        }
+        let (view, cx) = cx.add_window_view(|_, _| StickyView {
+            scroll: ScrollHandle::new(),
+            sticky: Rc::new(Cell::new(Bounds::default())),
+            sibling: Rc::new(Cell::new(Bounds::default())),
+            clicks: Rc::new(Cell::new(0)),
+        });
+        cx.update(|w, _| w.simulate_a11y_activation().unwrap());
+        cx.run_until_parked();
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        cx.update(|w, _| assert!(w.is_a11y_active()));
+        assert_eq!(view.read_with(cx, |v, _| v.sticky.get().origin.y), px(40.));
+        assert_eq!(view.read_with(cx, |v, _| v.sibling.get().origin.y), px(60.));
+        view.update(cx, |v, cx| { v.scroll.set_offset(point(px(0.), px(-80.))); cx.notify(); });
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        assert_eq!(view.read_with(cx, |v, _| v.sticky.get().origin.y), px(0.));
+        assert_eq!(view.read_with(cx, |v, _| v.sibling.get().origin.y), px(-20.));
+        cx.update(|w, cx| w.dispatch_event(crate::MouseDownEvent {
+            position: point(px(10.), px(10.)), button: MouseButton::Left,
+            ..Default::default()
+        }.to_platform_input(), cx));
+        assert_eq!(view.read_with(cx, |v, _| v.clicks.get()), 1);
+        cx.simulate_event(crate::ScrollEvent {
+            position: point(px(10.), px(10.)),
+            delta: crate::ScrollDelta::Pixels(point(px(0.), px(-10.))),
+            modifiers: Modifiers::default(),
+            touch_phase: crate::TouchPhase::Moved,
+            source: crate::ScrollSource::Pointer,
+        });
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        assert_eq!(view.read_with(cx, |v, _| v.scroll.offset().y), px(-90.));
+        view.update(cx, |v, cx| { v.scroll.set_offset(point(px(0.), px(-160.))); cx.notify(); });
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        assert_eq!(view.read_with(cx, |v, _| v.sticky.get().origin.y), px(-20.));
+    }
+
+    #[gpui::test]
+    fn sticky_keeps_scaled_cached_and_deferred_content_on_the_same_scrollport(
+        cx: &mut TestAppContext,
+    ) {
+        struct Content {
+            painted: Rc<Cell<Bounds<Pixels>>>,
+            renders: Rc<Cell<usize>>,
+        }
+        impl Render for Content {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.renders.set(self.renders.get() + 1);
+                let painted = self.painted.clone();
+                deferred(canvas(|_, _, _| (), move |bounds, (), window, cx| {
+                    painted.set(window.element_scale.bounds(bounds));
+                    window.paint_quad(fill(bounds, rgb(0xff0000)));
+                    let _ = cx;
+                }).size_full())
+            }
+        }
+        struct ScaledSticky {
+            scroll: ScrollHandle,
+            content: Entity<Content>,
+            bounds: Rc<Cell<Bounds<Pixels>>>,
+        }
+        impl Render for ScaledSticky {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let bounds = self.bounds.clone();
+                div().size(px(200.)).scale(0.75)
+                    .child(div().id("port").w(px(120.)).h(px(80.)).overflow_scroll()
+                        .track_scroll(&self.scroll)
+                        .child(div().flex().flex_col().w(px(400.)).h(px(300.))
+                            .child(div().flex_none().h(px(60.)))
+                            .child(div().sticky().top(px(6.)).left(px(4.)).flex_none().w(px(40.)).h(px(20.))
+                                .on_prepainted(move |rect, window, _| bounds.set(window.element_to_window(rect)))
+                                .child(self.content.clone().cached(StyleRefinement::default().size_full())))))
+            }
+        }
+        let painted = Rc::new(Cell::new(Bounds::default()));
+        let renders = Rc::new(Cell::new(0));
+        let (view, cx) = cx.add_window_view(|_, cx| ScaledSticky {
+            scroll: ScrollHandle::new(),
+            content: cx.new(|_| Content { painted: painted.clone(), renders: renders.clone() }),
+            bounds: Rc::new(Cell::new(Bounds::default())),
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update(cx, |view, cx| {
+            view.scroll.set_offset(point(px(-100.), px(-120.)));
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let expected = Bounds::new(point(px(28.), px(29.5)), size(px(30.), px(15.)));
+        assert_eq!(view.read_with(cx, |view, _| view.bounds.get()), expected);
+        assert_eq!(painted.get(), expected);
+        let count = renders.get();
+        view.update(cx, |view, cx| {
+            view.scroll.set_offset(point(px(-110.), px(-130.)));
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(view.read_with(cx, |view, _| view.bounds.get()), expected);
+        assert_eq!(renders.get(), count, "An unchanged pinned cached subtree can reuse its drawing");
+    }
 
     #[gpui::test]
     fn tabbable_queries_respect_rendered_order_and_containment_without_moving_focus(
@@ -12309,6 +13336,28 @@ mod window_owned_state_tests {
             });
             assert_eq!(window.element_to_window(element), element);
             assert_eq!(window.window_to_element(element), Some(element));
+            window.invalidator.set_phase(DrawPhase::None);
+        });
+    }
+
+    #[gpui::test]
+    fn axis_scale_coordinates_compose_with_translation_inverse_and_zero_axes(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.update(|window, _| {
+            window.invalidator.set_phase(DrawPhase::Prepaint);
+            let input = Bounds::new(point(px(20.), px(50.)), size(px(30.), px(10.)));
+            window.with_element_scale_xy(point(px(100.), px(200.)), point(0.5, 2.), |window| {
+                window.with_element_translation(point(px(10.), px(20.)), |window| {
+                    let expected = Bounds::new(point(px(65.), px(-60.)), size(px(15.), px(20.)));
+                    assert_eq!(window.element_to_window(input), expected);
+                    assert_eq!(window.window_to_element(expected), Some(input));
+                });
+            });
+            window.with_element_scale_xy(Point::default(), point(0., 1.), |window| {
+                assert_eq!(window.element_to_window(input).size.width, px(0.));
+                assert_eq!(window.window_to_element(input), None);
+            });
+            assert_eq!(window.element_to_window(input), input);
             window.invalidator.set_phase(DrawPhase::None);
         });
     }
@@ -12526,6 +13575,107 @@ mod window_owned_state_tests {
                 cx,
             );
             assert_eq!(window.layout_bounds(layout).size.width, px(250.));
+            window.invalidator.set_phase(DrawPhase::None);
+        });
+    }
+
+    #[gpui::test]
+    fn preferred_layout_size_shrinks_measured_content_respects_user_floor_and_can_be_removed(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            window.invalidator.set_phase(DrawPhase::Prepaint);
+            let containing = size(px(800.), px(600.));
+            let layout = window.request_measured_layout(
+                Style {
+                    min_size: size(px(128.).into(), crate::Length::Auto),
+                    max_size: size(px(500.).into(), crate::Length::Auto),
+                    ..Style::default()
+                },
+                |known, _, _, _| {
+                    let width = known.width.unwrap_or(px(600.));
+                    let lines = (600. / f32::from(width).max(1.)).ceil();
+                    size(width, px(20. * lines))
+                },
+            );
+            window.compute_layout(layout, containing.map(AvailableSpace::Definite), cx);
+            let original = window.layout_bounds(layout).size;
+            assert!(original.width > px(220.));
+            window.set_layout_preferred_size(layout, size(Some(px(80.)), None), containing, cx);
+            assert_eq!(window.layout_bounds(layout).size.width, px(128.));
+            window.set_layout_preferred_size(layout, size(Some(px(220.)), None), containing, cx);
+            assert_eq!(window.layout_bounds(layout).size.width, px(220.));
+            window.set_layout_preferred_size(layout, size(None, None), containing, cx);
+            assert_eq!(window.layout_bounds(layout).size, original);
+            window.invalidator.set_phase(DrawPhase::None);
+        });
+    }
+
+    #[gpui::test]
+    fn preferred_layout_size_keeps_explicit_and_relative_user_sizes_and_later_bounds(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            window.invalidator.set_phase(DrawPhase::Prepaint);
+            let containing = size(px(800.), px(600.));
+            for (width, expected) in [
+                (px(240.).into(), px(240.)),
+                (crate::relative(0.5).into(), px(400.)),
+            ] {
+                let layout = window.request_layout(
+                    Style {
+                        size: size(width, px(20.).into()),
+                        ..Style::default()
+                    },
+                    [],
+                    cx,
+                );
+                window.set_layout_preferred_size(
+                    layout,
+                    size(Some(px(128.)), None),
+                    containing,
+                    cx,
+                );
+                assert_eq!(window.layout_bounds(layout).size.width, expected);
+                window.set_layout_maximum(layout, size(px(700.), px(100.)), containing, cx);
+                assert_eq!(window.layout_bounds(layout).size.width, expected);
+            }
+            let layout = window.request_layout(
+                Style {
+                    min_size: size(px(100.).into(), crate::Length::Auto),
+                    size: size(crate::Length::Auto, px(20.).into()),
+                    ..Style::default()
+                },
+                [],
+                cx,
+            );
+            window.set_layout_preferred_size(layout, size(Some(px(180.)), None), containing, cx);
+            window.set_layout_constraints(
+                layout,
+                LayoutConstraints {
+                    minimum: size(Some(px(160.)), None),
+                    maximum: size(Some(px(300.)), None),
+                    containing_block: containing,
+                },
+                cx,
+            );
+            assert_eq!(window.layout_bounds(layout).size.width, px(180.));
+            window.constrain_layout(layout, size(px(150.), px(100.)), cx);
+            assert_eq!(window.layout_bounds(layout).size.width, px(150.));
+            window.set_layout_preferred_size(layout, size(Some(px(500.)), None), containing, cx);
+            assert_eq!(window.layout_bounds(layout).size.width, px(150.));
+            window.set_layout_constraints(
+                layout,
+                LayoutConstraints {
+                    minimum: size(None, None),
+                    maximum: size(None, None),
+                    containing_block: containing,
+                },
+                cx,
+            );
+            assert_eq!(window.layout_bounds(layout).size.width, px(150.));
             window.invalidator.set_phase(DrawPhase::None);
         });
     }
@@ -14472,6 +15622,216 @@ mod key_text_action_tests {
             "a window listener is bubble-only and invoked once"
         );
     }
+    struct ActionInvocationHost {
+        focus: FocusHandle,
+        events: Rc<RefCell<Vec<(&'static str, Option<ActionInvocation>)>>>,
+    }
+    impl ActionInvocationHost {
+        fn new(cx: &mut Context<Self>) -> Self {
+            Self {
+                focus: cx.focus_handle(),
+                events: Rc::new(RefCell::new(Vec::new())),
+            }
+        }
+    }
+    impl Render for ActionInvocationHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let outer = self.events.clone();
+            let inner = self.events.clone();
+            let focus = self.focus.clone();
+            div()
+                .track_focus(&self.focus)
+                .key_context("ActionInvocationTest")
+                .on_action(move |_: &WindowScopeLocal, window, cx| {
+                    outer
+                        .borrow_mut()
+                        .push(("outer", window.action_invocation()));
+                    focus.dispatch_action(&WindowScopeAncestor, window, cx);
+                    outer
+                        .borrow_mut()
+                        .push(("restored", window.action_invocation()));
+                })
+                .on_action(move |_: &WindowScopeAncestor, window, _| {
+                    inner
+                        .borrow_mut()
+                        .push(("nested", window.action_invocation()));
+                })
+        }
+    }
+    fn focus_action_invocation(
+        host: &crate::Entity<ActionInvocationHost>,
+        cx: &mut crate::VisualTestContext,
+    ) {
+        cx.update(|window, cx| {
+            window.activate_window();
+            host.read(cx).focus.clone().focus(window, cx);
+            assert_eq!(window.action_invocation(), None);
+        });
+        draw_window_scope(cx);
+    }
+    fn invocation_key(cx: &mut crate::VisualTestContext, key: &str, is_held: bool) {
+        cx.simulate_event(KeyDownEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+            is_held,
+            prefer_character_input: false,
+        });
+        cx.update(|window, _| assert_eq!(window.action_invocation(), None));
+    }
+
+    #[gpui::test]
+    fn action_invocation_distinguishes_keys_and_restores_nested_programmatic_dispatch(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.bind_keys([KeyBinding::new(
+                "ctrl-k",
+                WindowScopeLocal,
+                Some("ActionInvocationTest"),
+            )])
+        });
+        let (host, cx) = cx.add_window_view(|_, cx| ActionInvocationHost::new(cx));
+        focus_action_invocation(&host, cx);
+        let events = host.read_with(cx, |host, _| host.events.clone());
+        invocation_key(cx, "ctrl-k", false);
+        invocation_key(cx, "ctrl-k", true);
+        assert_eq!(
+            *events.borrow(),
+            [
+                ("outer", Some(ActionInvocation::KeyPress)),
+                ("nested", Some(ActionInvocation::Programmatic)),
+                ("restored", Some(ActionInvocation::KeyPress)),
+                ("outer", Some(ActionInvocation::KeyRepeat)),
+                ("nested", Some(ActionInvocation::Programmatic)),
+                ("restored", Some(ActionInvocation::KeyRepeat)),
+            ]
+        );
+        events.borrow_mut().clear();
+        cx.simulate_event(crate::KeyUpEvent {
+            keystroke: Keystroke::parse("ctrl-k").unwrap(),
+        });
+        assert!(events.borrow().is_empty());
+        cx.update(|window, cx| {
+            host.read(cx)
+                .focus
+                .clone()
+                .dispatch_action(&WindowScopeLocal, window, cx)
+        });
+        assert_eq!(
+            *events.borrow(),
+            [
+                ("outer", Some(ActionInvocation::Programmatic)),
+                ("nested", Some(ActionInvocation::Programmatic)),
+                ("restored", Some(ActionInvocation::Programmatic)),
+            ]
+        );
+        cx.update(|window, _| assert_eq!(window.action_invocation(), None));
+    }
+
+    #[gpui::test]
+    fn action_invocation_preserves_held_metadata_for_pending_timeout_and_unmatched_suffix(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.bind_keys([
+                KeyBinding::new("ctrl-k", WindowScopeLocal, Some("ActionInvocationTest")),
+                KeyBinding::new(
+                    "ctrl-k ctrl-x",
+                    WindowScopeAncestor,
+                    Some("ActionInvocationTest"),
+                ),
+            ])
+        });
+        let (host, cx) = cx.add_window_view(|_, cx| ActionInvocationHost::new(cx));
+        focus_action_invocation(&host, cx);
+        let events = host.read_with(cx, |host, _| host.events.clone());
+        for is_held in [false, true] {
+            invocation_key(cx, "ctrl-k", is_held);
+            assert!(cx.update(|window, _| window.has_pending_keystrokes()));
+            cx.executor().advance_clock(crate::PENDING_INPUT_TIMEOUT);
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            events
+                .borrow()
+                .iter()
+                .filter(|(name, _)| *name == "outer")
+                .map(|(_, origin)| *origin)
+                .collect::<Vec<_>>(),
+            [
+                Some(ActionInvocation::KeyPress),
+                Some(ActionInvocation::KeyRepeat)
+            ]
+        );
+        events.borrow_mut().clear();
+        invocation_key(cx, "ctrl-k", true);
+        invocation_key(cx, "ctrl-z", false);
+        assert_eq!(
+            events.borrow()[0],
+            ("outer", Some(ActionInvocation::KeyRepeat))
+        );
+        cx.update(|window, _| assert_eq!(window.action_invocation(), None));
+    }
+
+    #[gpui::test]
+    fn action_invocation_preserves_completing_key_for_chord_and_delayed_chord(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.bind_keys([KeyBinding::new(
+                "ctrl-k ctrl-x",
+                WindowScopeLocal,
+                Some("ActionInvocationTest"),
+            )])
+        });
+        let (host, cx) = cx.add_window_view(|_, cx| ActionInvocationHost::new(cx));
+        focus_action_invocation(&host, cx);
+        let events = host.read_with(cx, |host, _| host.events.clone());
+        for is_held in [false, true] {
+            invocation_key(cx, "ctrl-k", false);
+            invocation_key(cx, "ctrl-x", is_held);
+        }
+        assert_eq!(
+            events
+                .borrow()
+                .iter()
+                .filter(|(name, _)| *name == "outer")
+                .map(|(_, origin)| *origin)
+                .collect::<Vec<_>>(),
+            [
+                Some(ActionInvocation::KeyPress),
+                Some(ActionInvocation::KeyRepeat)
+            ]
+        );
+        events.borrow_mut().clear();
+        cx.update(|_, cx| {
+            cx.bind_keys([KeyBinding::new(
+                "ctrl-k ctrl-x ctrl-y",
+                WindowScopeDismiss,
+                Some("ActionInvocationTest"),
+            )])
+        });
+        for is_held in [false, true] {
+            invocation_key(cx, "ctrl-k", false);
+            invocation_key(cx, "ctrl-x", is_held);
+            assert!(cx.update(|window, _| window.has_pending_keystrokes()));
+            cx.executor().advance_clock(crate::PENDING_INPUT_TIMEOUT);
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            events
+                .borrow()
+                .iter()
+                .filter(|(name, _)| *name == "outer")
+                .map(|(_, origin)| *origin)
+                .collect::<Vec<_>>(),
+            [
+                Some(ActionInvocation::KeyPress),
+                Some(ActionInvocation::KeyRepeat)
+            ]
+        );
+        cx.update(|window, _| assert_eq!(window.action_invocation(), None));
+    }
+
     #[gpui::test]
     fn window_actions_queries_follow_declarations_and_keymap_suppression(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -14646,5 +16006,517 @@ mod key_text_action_tests {
                 "another window cannot call the first owner's scope"
             );
         }
+    }
+    #[gpui::test]
+    fn failed_prepaint_transaction_retries_the_same_accessibility_id_without_leaking_children(
+        cx: &mut TestAppContext,
+    ) {
+        struct Retry;
+        impl Render for Retry {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .id("transaction-parent")
+                    .role(accesskit::Role::Group)
+                    .aria_label("Transaction parent")
+                    .child(
+                        crate::canvas(
+                            |_, window, _| {
+                                if !window.a11y.is_active() {
+                                    return;
+                                }
+                                let rejected: Result<(), ()> = window.transact(|window| {
+                                    let mut node = accesskit::Node::new(accesskit::Role::Button);
+                                    node.set_label("Rejected attempt");
+                                    assert!(
+                                        window.a11y.nodes.push(accesskit::NodeId(900_001), node)
+                                    );
+                                    window.a11y.nodes.pop();
+                                    Err(())
+                                });
+                                assert!(rejected.is_err());
+                                let mut node = accesskit::Node::new(accesskit::Role::Button);
+                                node.set_label("Accepted retry");
+                                assert!(window.a11y.nodes.push(accesskit::NodeId(900_001), node));
+                                window.a11y.nodes.pop();
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .size(px(40.)),
+                    )
+            }
+        }
+        let (_, cx) = cx.add_window_view(|_, _| Retry);
+        cx.update(|window, _| window.simulate_a11y_activation().expect("AX activation"));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json().expect("AX tree"));
+        assert!(tree.contains("Accepted retry"));
+        assert!(!tree.contains("Rejected attempt"));
+    }
+}
+
+#[cfg(test)]
+mod pointer_events_tests {
+    use super::*;
+    use crate::{
+        Context, Entity, IntoElement, Render, TestAppContext, VisualTestContext, div, point, px,
+    };
+    use std::{cell::Cell, rc::Rc};
+
+    #[derive(Clone, Default)]
+    struct Counts {
+        renders: Rc<Cell<usize>>,
+        clicks: Rc<Cell<usize>>,
+        moves: Rc<Cell<usize>>,
+        hovers: Rc<Cell<usize>>,
+        wheels: Rc<Cell<usize>>,
+        touches: Rc<Cell<usize>>,
+        keys: Rc<Cell<usize>>,
+        behind: Rc<Cell<usize>>,
+        sibling: Rc<Cell<usize>>,
+    }
+    struct Probe {
+        counts: Counts,
+        focus: FocusHandle,
+    }
+    impl Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.counts.renders.set(self.counts.renders.get() + 1);
+            let clicks = self.counts.clicks.clone();
+            let moves = self.counts.moves.clone();
+            let hovers = self.counts.hovers.clone();
+            let wheels = self.counts.wheels.clone();
+            let keys = self.counts.keys.clone();
+            let touches = self.counts.touches.clone();
+            div()
+                .id("pointer-scope-child")
+                .occlude()
+                .size(px(80.))
+                .role(crate::Role::Button)
+                .aria_label("Pointer child")
+                .track_focus(&self.focus)
+                .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                .on_mouse_move(move |_, _, _| moves.set(moves.get() + 1))
+                .on_hover(move |inside, _, _| {
+                    if *inside {
+                        hovers.set(hovers.get() + 1);
+                    }
+                })
+                .on_scroll(move |_, _, _| wheels.set(wheels.get() + 1))
+                .on_key_down(move |event, _, _| {
+                    if event.keystroke.key == "k" {
+                        keys.set(keys.get() + 1);
+                    }
+                })
+                .child(
+                    crate::canvas(
+                        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                        move |_, hitbox, window, _| {
+                            let touches = touches.clone();
+                            window.on_mouse_event(
+                                move |_: &crate::TouchDragEvent, phase, window, _| {
+                                    if phase == crate::DispatchPhase::Bubble
+                                        && hitbox.is_hovered(window)
+                                    {
+                                        touches.set(touches.get() + 1);
+                                    }
+                                },
+                            );
+                        },
+                    )
+                    .size(px(20.)),
+                )
+        }
+    }
+    #[derive(Clone, Copy)]
+    enum Placement {
+        Inline,
+        Deferred,
+    }
+    struct Harness {
+        enabled: bool,
+        placement: Placement,
+        child: Entity<Probe>,
+        counts: Counts,
+    }
+    impl Harness {
+        fn new(enabled: bool, placement: Placement, cx: &mut Context<Self>) -> Self {
+            let counts = Counts::default();
+            let child = cx.new(|cx| Probe {
+                counts: counts.clone(),
+                focus: cx.focus_handle(),
+            });
+            Self {
+                enabled,
+                placement,
+                child,
+                counts,
+            }
+        }
+    }
+    impl Render for Harness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let child = self
+                .child
+                .clone()
+                .cached(crate::StyleRefinement::default().size(px(80.)));
+            let child = match self.placement {
+                Placement::Inline => child.into_any_element(),
+                Placement::Deferred => crate::deferred(crate::deferred(child)).into_any_element(),
+            };
+            let behind = self.counts.behind.clone();
+            let sibling = self.counts.sibling.clone();
+            div()
+                .id("scope-root")
+                .relative()
+                .size(px(200.))
+                .child(
+                    div()
+                        .id("behind")
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .size(px(80.))
+                        .on_click(move |_, _, _| behind.set(behind.get() + 1)),
+                )
+                .child(
+                    div()
+                        .id("pointer-boundary")
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .size(px(80.))
+                        .pointer_events(self.enabled)
+                        .child(div().pointer_events(true).child(child)),
+                )
+                .child(
+                    div()
+                        .id("sibling")
+                        .absolute()
+                        .left_0()
+                        .top(px(100.))
+                        .w(px(80.))
+                        .h(px(40.))
+                        .on_click(move |_, _, _| sibling.set(sibling.get() + 1)),
+                )
+        }
+    }
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+    }
+    fn wheel_and_touch(cx: &mut VisualTestContext) {
+        cx.simulate_event(crate::ScrollEvent {
+            position: point(px(10.), px(10.)),
+            delta: crate::ScrollDelta::Pixels(point(px(0.), px(5.))),
+            modifiers: crate::Modifiers::default(),
+            touch_phase: crate::TouchPhase::Moved,
+            source: crate::ScrollSource::Pointer,
+        });
+        cx.simulate_event(crate::TouchDragEvent {
+            phase: crate::TouchPhase::Started,
+            start_position: point(px(10.), px(10.)),
+            position: point(px(10.), px(10.)),
+        });
+    }
+
+    #[gpui::test]
+    fn pointer_scope_blocks_descendants_and_replays_cache_deferred_without_losing_keys_or_ax(
+        cx: &mut TestAppContext,
+    ) {
+        for placement in [Placement::Inline, Placement::Deferred] {
+            let (view, cx) = cx.add_window_view(|_, cx| Harness::new(true, placement, cx));
+            cx.update(|window, _| {
+                window.simulate_a11y_activation().expect("AX activation");
+            });
+            draw(cx);
+            let counts = view.read_with(cx, |view, _| view.counts.clone());
+            let rendered = counts.renders.get();
+            draw(cx);
+            assert_eq!(
+                counts.renders.get(),
+                rendered,
+                "Unchanged cached subtree must actually be reused"
+            );
+            cx.simulate_mouse_move(point(px(10.), px(10.)), None, crate::Modifiers::default());
+            cx.simulate_click(point(px(10.), px(10.)), crate::Modifiers::default());
+            wheel_and_touch(cx);
+            assert!(counts.clicks.get() > 0 && counts.moves.get() > 0 && counts.hovers.get() > 0);
+            assert!(counts.wheels.get() > 0 && counts.touches.get() > 0);
+            view.update(cx, |view, cx| {
+                view.enabled = false;
+                cx.notify();
+            });
+            draw(cx);
+            assert!(
+                counts.renders.get() > rendered,
+                "Pointer scope changes must invalidate a cached child's input registration"
+            );
+            let before = (
+                counts.clicks.get(),
+                counts.moves.get(),
+                counts.hovers.get(),
+                counts.wheels.get(),
+                counts.touches.get(),
+            );
+            cx.simulate_mouse_move(point(px(10.), px(10.)), None, crate::Modifiers::default());
+            cx.simulate_click(point(px(10.), px(10.)), crate::Modifiers::default());
+            wheel_and_touch(cx);
+            assert_eq!(
+                (
+                    counts.clicks.get(),
+                    counts.moves.get(),
+                    counts.hovers.get(),
+                    counts.wheels.get(),
+                    counts.touches.get()
+                ),
+                before
+            );
+            assert_eq!(
+                counts.behind.get(),
+                1,
+                "Suppressed descendants must allow click-through"
+            );
+            cx.simulate_click(point(px(10.), px(110.)), crate::Modifiers::default());
+            assert_eq!(
+                counts.sibling.get(),
+                1,
+                "Suppression must end before siblings"
+            );
+            let focus = view.read_with(cx, |view, cx| view.child.read(cx).focus.clone());
+            cx.update(|window, cx| {
+                window.focus(&focus, cx);
+                window.draw(cx).clear(cx);
+            });
+            cx.simulate_key_press("k");
+            assert_eq!(counts.keys.get(), 1);
+            cx.simulate_key_press("enter");
+            assert_eq!(
+                counts.clicks.get(),
+                before.0 + 1,
+                "Keyboard activation must remain available"
+            );
+            cx.update(|window, _| {
+                assert!(focus.is_focused(window));
+                assert!(
+                    window
+                        .debug_a11y_tree_json()
+                        .expect("AX tree")
+                        .contains("Pointer child")
+                );
+                assert!(!window.are_pointer_events_disabled());
+            });
+            view.update(cx, |view, cx| {
+                view.enabled = true;
+                cx.notify();
+            });
+            draw(cx);
+            cx.simulate_click(point(px(10.), px(10.)), crate::Modifiers::default());
+            assert_eq!(
+                counts.clicks.get(),
+                before.0 + 2,
+                "Re-enabling must restore pointer activation"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn pointer_scope_is_window_local_and_nested_scopes_restore_their_parent(
+        cx: &mut TestAppContext,
+    ) {
+        let first = cx.add_window(|_, cx| Harness::new(false, Placement::Inline, cx));
+        let second = cx.add_window(|_, cx| Harness::new(true, Placement::Inline, cx));
+        for (handle, ignored) in [(first, true), (second, false)] {
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let found = window
+                    .rendered_frame
+                    .hitboxes
+                    .iter()
+                    .filter(|hitbox| hitbox.bounds.size == crate::size(px(80.), px(80.)));
+                assert_eq!(
+                    found
+                        .filter(|hitbox| hitbox.behavior == HitboxBehavior::IgnorePointer)
+                        .count()
+                        > 0,
+                    ignored
+                );
+                assert!(!window.are_pointer_events_disabled());
+            })
+            .unwrap();
+        }
+        cx.update_window(second.into(), |_, window, _| {
+            window.with_pointer_events_disabled(|window| {
+                assert!(window.are_pointer_events_disabled());
+                window.with_pointer_events_disabled(|window| {
+                    assert!(window.are_pointer_events_disabled())
+                });
+                assert!(window.are_pointer_events_disabled());
+            });
+            assert!(!window.are_pointer_events_disabled());
+        })
+        .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod svg_stroke_progress_cache_tests {
+    use super::*;
+    use crate::{Context, Render, TestAppContext, div, svg};
+    use std::hash::{Hash, Hasher};
+    const CHECK: &[u8] = include_bytes!("../../../registry/assets/icons/check-stroke.svg");
+    struct Example {
+        progress: Option<f32>,
+    }
+    impl Render for Example {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let mut icon = svg().data(CHECK).size(px(24.));
+            if let Some(progress) = self.progress {
+                icon = icon
+                    .stroke_progress(progress)
+                    .stroke_direction(crate::SvgStrokeDirection::Reverse);
+            }
+            div().child(icon)
+        }
+    }
+    #[crate::test]
+    fn animated_svg_strokes_use_no_raster_atlas_entries_per_frame(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| Example { progress: None });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let params = cx.update(|window, _| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            CHECK.hash(&mut hasher);
+            RenderSvgParams {
+                path: format!("__binary_svg__{}", hasher.finish()).into(),
+                size: crate::size(
+                    DevicePixels((24. * window.scale_factor() * SMOOTH_SVG_SCALE_FACTOR) as i32),
+                    DevicePixels((24. * window.scale_factor() * SMOOTH_SVG_SCALE_FACTOR) as i32),
+                ),
+                stroke_width: None,
+            }
+        });
+        cx.update(|window, _| {
+            assert!(
+                window.sprite_atlas.contains(&params.clone().into()),
+                "normal SVG must establish the expected atlas key"
+            );
+            window.sprite_atlas.remove(&params.clone().into());
+        });
+        for frame in 0..40 {
+            view.update(cx, |view, cx| {
+                view.progress = Some(frame as f32 / 39.);
+                cx.notify();
+            });
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                assert!(!window.sprite_atlas.contains(&params.clone().into()));
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod pointer_lock_tests {
+    use super::*;
+    use crate::{RelativeMouseMoveEvent, TestAppContext};
+
+    struct LockView;
+    impl Render for LockView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            crate::div()
+        }
+    }
+
+    #[gpui::test]
+    fn unsupported_lock_and_missing_capture_do_not_acquire(cx: &mut TestAppContext) {
+        let handle = cx.open_window(size(px(200.), px(100.)), |_, _| LockView);
+        handle.update(cx, |_, window, _| {
+            assert!(!window.supports_pointer_lock());
+            let owner = HitboxId(700);
+            assert!(window.lock_pointer(owner).is_err());
+            window.capture_pointer(owner);
+            assert!(window.lock_pointer(owner).is_err());
+            assert_eq!(window.pointer_lock(), None);
+        }).unwrap();
+    }
+
+    #[gpui::test]
+    fn stale_token_cannot_unlock_new_owner_and_release_cleans_up(cx: &mut TestAppContext) {
+        let handle = cx.open_window(size(px(200.), px(100.)), |_, _| LockView);
+        cx.test_window(handle.into()).simulate_pointer_lock_support(true);
+        handle.update(cx, |_, window, _| {
+            window.capture_pointer(HitboxId(701));
+            let first = window.lock_pointer(HitboxId(701)).unwrap();
+            window.unlock_pointer(first).unwrap();
+            window.capture_pointer(HitboxId(702));
+            let second = window.lock_pointer(HitboxId(702)).unwrap();
+            assert_ne!(first, second);
+            assert!(window.unlock_pointer(first).is_err());
+            assert_eq!(window.pointer_lock(), Some(second));
+            window.retain_pointer_lock(second, HitboxId(703)).unwrap();
+            assert_eq!(window.captured_hitbox(), Some(HitboxId(703)));
+            window.release_pointer();
+            assert_eq!(window.pointer_lock(), None);
+        }).unwrap();
+    }
+
+    #[gpui::test]
+    fn relative_input_preserves_absolute_position_and_mouseup_releases(cx: &mut TestAppContext) {
+        let handle = cx.open_window(size(px(200.), px(100.)), |_, _| LockView);
+        cx.test_window(handle.into()).simulate_pointer_lock_support(true);
+        handle.update(cx, |_, window, cx| {
+            let position = point(px(42.), px(21.));
+            window.mouse_position = position;
+            window.capture_pointer(HitboxId(704));
+            let token = window.lock_pointer(HitboxId(704)).unwrap();
+            window.dispatch_event(PlatformInput::RelativeMouseMove(RelativeMouseMoveEvent {
+                delta: point(px(15.), px(-4.)),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }), cx);
+            assert_eq!(window.mouse_position(), position);
+            assert_eq!(window.pointer_lock(), Some(token));
+            window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1,
+            }), cx);
+            assert_eq!(window.pointer_lock(), None);
+            assert_eq!(window.captured_hitbox(), None);
+        }).unwrap();
+    }
+
+    #[gpui::test]
+    fn native_loss_and_focus_loss_invalidate_session(cx: &mut TestAppContext) {
+        let handle = cx.open_window(size(px(200.), px(100.)), |_, _| LockView);
+        let platform = cx.test_window(handle.into());
+        platform.simulate_pointer_lock_support(true);
+        let token = handle.update(cx, |_, window, _| {
+            window.capture_pointer(HitboxId(705));
+            window.lock_pointer(HitboxId(705)).unwrap()
+        }).unwrap();
+        platform.simulate_pointer_lock_loss();
+        handle.update(cx, |_, window, cx| {
+            assert_eq!(window.pointer_lock(), None);
+            window.unlock_pointer(token).unwrap();
+            window.capture_pointer(HitboxId(706));
+            window.lock_pointer(HitboxId(706)).unwrap();
+            window.blur(cx);
+            assert_eq!(window.pointer_lock(), None);
+        }).unwrap();
+    }
+
+    #[gpui::test]
+    fn absent_owner_is_released_after_frame(cx: &mut TestAppContext) {
+        let handle = cx.open_window(size(px(200.), px(100.)), |_, _| LockView);
+        cx.test_window(handle.into()).simulate_pointer_lock_support(true);
+        handle.update(cx, |_, window, _| {
+            window.capture_pointer(HitboxId(707));
+            window.lock_pointer(HitboxId(707)).unwrap();
+            window.refresh();
+        }).unwrap();
+        cx.run_until_parked();
+        handle.update(cx, |_, window, _| assert_eq!(window.pointer_lock(), None)).unwrap();
     }
 }
