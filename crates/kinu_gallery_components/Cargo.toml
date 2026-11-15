@@ -1,0 +1,23 @@
+[package]
+name = "kinu_gallery_components"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+license = "Apache-2.0"
+
+[features]
+test-support = ["gpui/test-support"]
+
+[dependencies]
+rand.workspace = true
+gpui.workspace = true
+kinu_ui = { path = "../kinu_ui", features = ["syntax-languages"] }
+kinu_gallery_theme = { path = "../kinu_gallery_theme" }
+
+[build-dependencies]
+kinu_cli = { path = "../kinu_cli" }
+serde = { workspace = true, features = ["derive"] }
+toml = "=0.9.8"
+
+[dev-dependencies]
+kinu_cli = { path = "../kinu_cli" }

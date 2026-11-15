@@ -6,15 +6,17 @@ publish.workspace = true
 license = "Apache-2.0"
 
 [features]
-test-support = ["gpui/test-support"]
+test-support = ["gpui/test-support", "kinu_gallery_components/test-support"]
 
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
 toml = "=0.9.8"
 kinu_cli = { path = "../kinu_cli" }
+kinu_gallery_theme = { path = "../kinu_gallery_theme" }
+kinu_gallery_components = { path = "../kinu_gallery_components" }
 url.workspace = true
 gpui.workspace = true
-kinu_ui = { path = "../kinu_ui" }
+kinu_ui = { path = "../kinu_ui", features = ["syntax-rust"] }
 gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
 
 [dev-dependencies]
@@ -35,7 +37,3 @@ reqwest_client.workspace = true
 
 [build-dependencies]
 kinu_cli = { path = "../kinu_cli" }
-syn = { workspace = true, features = ["full"] }
-quote.workspace = true
-proc-macro2.workspace = true
-serde_json.workspace = true

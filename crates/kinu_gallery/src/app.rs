@@ -8,6 +8,13 @@ use gpui::{
 
 gpui::actions!(kinu_demo, [FocusNext, FocusPrevious]);
 
+#[path = "components/mod.rs"]
+mod components;
+#[path = "utilities.rs"]
+mod utilities;
+#[path = "sidebar_docs.rs"]
+mod sidebar_docs;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum GalleryPage {
     Accordion,
@@ -22,6 +29,9 @@ enum GalleryPage {
     ContextMenu,
     Dialog,
     Drawer,
+    Editor,
+    Tree,
+    TextView,
     Field,
     Fieldset,
     Form,
@@ -47,13 +57,73 @@ enum GalleryPage {
     Toast,
     Toolbar,
     Tooltip,
-    StyledButton,
-    StyledInput,
-    StyledSeparator,
+    ComponentSwitch,
+    ComponentTabs,
+    ComponentCheckbox,
+    ComponentCheckboxGroup,
+    ComponentButton,
+    ComponentCalendar,
+    ComponentColorPicker,
+    ComponentDatePicker,
+    ComponentCodeBlock,
+    ComponentEditor,
+    ComponentTree,
+    ComponentTextView,
+    ComponentCombobox,
+    ComponentCommand,
+    ComponentRadioGroup,
+    ComponentBadge,
+    ComponentBanner,
+    ComponentBreadcrumb,
+    ComponentTooltip,
+    ComponentAccordion,
+    ComponentCard,
+    ComponentDialog,
+    ComponentDropdown,
+    ComponentField,
+    ComponentScrollArea,
+    ComponentSelect,
+    ComponentSidebar,
+    ComponentTable,
+    ComponentDataTable,
+    ComponentInput,
+    ComponentInputGroup,
+    ComponentSlider,
+    ComponentTextarea,
+    ComponentSeparator,
+    ComponentAspectRatio,
+    ComponentProgress,
+    ComponentSpinner,
+    ComponentSkeleton,
+    ComponentLabel,
+    ComponentKbd,
+    ComponentMarker,
+    ComponentAvatar,
+    ComponentAlert,
+    ComponentEmpty,
+    ComponentToggle,
+    ComponentToggleGroup,
+    ComponentCollapsible,
+    ComponentPagination,
+    ComponentResizable,
+    ComponentPopover,
+    ComponentHoverCard,
+    ComponentAlertDialog,
+    ComponentButtonGroup,
+    ComponentInputOtp,
+    ComponentItem,
+    ComponentContextMenu,
+    ComponentDrawer,
+    ComponentSheet,
+    ComponentToast,
+    ComponentBubble,
+    UtilityShimmer,
+    UtilityScrollFade,
+
     Rendering,
 }
 impl GalleryPage {
-    const COMPONENTS: [Self; 37] = [
+    const COMPONENTS: [Self; 39] = [
         Self::Accordion,
         Self::AlertDialog,
         Self::Avatar,
@@ -66,6 +136,9 @@ impl GalleryPage {
         Self::ContextMenu,
         Self::Dialog,
         Self::Drawer,
+        Self::Editor,
+        Self::Tree,
+        Self::TextView,
         Self::Field,
         Self::Fieldset,
         Self::Form,
@@ -80,7 +153,6 @@ impl GalleryPage {
         Self::Progress,
         Self::Meter,
         Self::Menu,
-        Self::Menubar,
         Self::NavigationMenu,
         Self::Separator,
         Self::Slider,
@@ -96,41 +168,99 @@ impl GalleryPage {
         match self {
             Self::Accordion => "Accordion",
             Self::AlertDialog => "AlertDialog",
-            Self::Avatar => "Avatar",
+            Self::ComponentAlertDialog => "Alert Dialog",
+            Self::ComponentHoverCard => "Hover Card",
+            Self::ComponentContextMenu => "Context Menu",
+            Self::ComponentAspectRatio => "Aspect Ratio",
+            Self::ComponentLabel => "Label",
+            Self::ComponentAlert => "Alert",
+            Self::ComponentEmpty => "Empty",
+            Self::ComponentButtonGroup => "Button Group",
+            Self::ComponentSheet => "Sheet",
+            Self::ComponentMarker => "Marker",
+            Self::ComponentPagination => "Pagination",
+            Self::ComponentItem => "Item",
+            Self::ComponentBubble => "Bubble",
+            Self::UtilityShimmer => "Shimmer",
+            Self::UtilityScrollFade => "Scroll Fade",
+            Self::ComponentToast => "Toast",
+            Self::ComponentDrawer => "Drawer",
+            Self::ComponentResizable => "Resizable",
+            Self::Avatar | Self::ComponentAvatar => "Avatar",
             Self::Autocomplete => "Autocomplete",
-            Self::Button | Self::StyledButton => "Button",
+            Self::Button => "Button",
             Self::Checkbox => "Checkbox",
             Self::CheckboxGroup => "CheckboxGroup",
-            Self::Collapsible => "Collapsible",
+            Self::Collapsible | Self::ComponentCollapsible => "Collapsible",
             Self::Combobox => "Combobox",
             Self::ContextMenu => "ContextMenu",
             Self::Dialog => "Dialog",
             Self::Drawer => "Drawer",
+            Self::Editor => "Editor",
+            Self::Tree => "Tree",
+            Self::TextView | Self::ComponentTextView => "Text View",
             Self::Field => "Field",
             Self::Fieldset => "Fieldset",
             Self::Form => "Form",
-            Self::Input | Self::StyledInput => "Input",
+            Self::Input => "Input",
             Self::NumberField => "NumberField",
             Self::OtpField => "OtpField",
-            Self::Popover => "Popover",
+            Self::Popover | Self::ComponentPopover => "Popover",
             Self::RadioGroup => "RadioGroup",
             Self::ScrollArea => "ScrollArea",
             Self::Select => "Select",
             Self::PreviewCard => "PreviewCard",
-            Self::Progress => "Progress",
+            Self::Progress | Self::ComponentProgress => "Progress",
             Self::Meter => "Meter",
             Self::Menu => "Menu",
             Self::Menubar => "Menubar",
             Self::NavigationMenu => "NavigationMenu",
-            Self::Separator | Self::StyledSeparator => "Separator",
+            Self::Separator | Self::ComponentSeparator => "Separator",
             Self::Slider => "Slider",
             Self::Switch => "Switch",
+            Self::ComponentSwitch => "Switch",
+            Self::ComponentTabs => "Tabs",
+            Self::ComponentCheckbox => "Checkbox",
+            Self::ComponentCheckboxGroup => "Checkbox Group",
+            Self::ComponentButton => "Button",
+            Self::ComponentCalendar => "Calendar",
+            Self::ComponentColorPicker => "Color Picker",
+            Self::ComponentDatePicker => "Date Picker",
+            Self::ComponentCodeBlock => "Code Block",
+            Self::ComponentEditor => "Editor",
+            Self::ComponentTree => "Tree",
+            Self::ComponentCombobox => "Combobox",
+            Self::ComponentCommand => "Command Menu",
+            Self::ComponentRadioGroup => "Radio Group",
+            Self::ComponentBadge => "Badge",
+            Self::ComponentBanner => "Banner",
+            Self::ComponentBreadcrumb => "Breadcrumb",
+            Self::ComponentTooltip => "Tooltip",
+            Self::ComponentAccordion => "Accordion",
+            Self::ComponentCard => "Card",
+            Self::ComponentDialog => "Dialog",
+            Self::ComponentDropdown => "Dropdown",
+            Self::ComponentField => "Field",
+            Self::ComponentScrollArea => "Scroll Area",
+            Self::ComponentSelect => "Select",
+            Self::ComponentSidebar => "Sidebar",
+            Self::ComponentTable => "Table",
+            Self::ComponentDataTable => "Data Table",
+            Self::ComponentInput => "Input",
+            Self::ComponentInputGroup => "Input Group",
+            Self::ComponentSlider => "Slider",
+            Self::ComponentTextarea => "Textarea",
             Self::Tabs => "Tabs",
-            Self::Toggle => "Toggle",
+            Self::Toggle | Self::ComponentToggle => "Toggle",
             Self::ToggleGroup => "ToggleGroup",
+            Self::ComponentToggleGroup => "Toggle Group",
             Self::Toast => "Toast",
             Self::Toolbar => "Toolbar",
             Self::Tooltip => "Tooltip",
+            Self::ComponentInputOtp => "Input OTP",
+            Self::ComponentSpinner => "Spinner",
+            Self::ComponentKbd => "Kbd",
+            Self::ComponentSkeleton => "Skeleton",
             Self::Rendering => "Rendering",
         }
     }
@@ -143,16 +273,144 @@ impl GalleryPage {
                 .collect()
         }
         let query = key(query);
-        candidates
+        let mut results: Vec<_> = candidates
             .into_iter()
-            .filter(|page| key(page.title()).contains(&query))
-            .collect()
+            .filter(|page| {
+                key(page.title()).contains(&query) || key(page.navigation_group()).contains(&query)
+            })
+            .collect();
+        results.sort_by_cached_key(|page| page.title().to_lowercase());
+        results
+    }
+    fn navigation_group(self) -> &'static str {
+        match self {
+            Self::UtilityShimmer | Self::UtilityScrollFade => "Utilities",
+            Self::ComponentSwitch
+            | Self::ComponentTabs
+            | Self::ComponentCheckbox
+            | Self::ComponentCheckboxGroup
+            | Self::ComponentButton
+            | Self::ComponentCalendar
+            | Self::ComponentColorPicker
+            | Self::ComponentDatePicker
+            | Self::ComponentCodeBlock
+            | Self::ComponentEditor
+            | Self::ComponentTree
+            | Self::ComponentTextView
+            | Self::ComponentCombobox
+            | Self::ComponentCommand
+            | Self::ComponentRadioGroup
+            | Self::ComponentBadge
+            | Self::ComponentBanner
+            | Self::ComponentBreadcrumb
+            | Self::ComponentTooltip
+            | Self::ComponentAccordion
+            | Self::ComponentCard
+            | Self::ComponentDialog
+            | Self::ComponentDropdown
+            | Self::ComponentField
+            | Self::ComponentScrollArea
+            | Self::ComponentSelect
+            | Self::ComponentSidebar
+            | Self::ComponentTable
+            | Self::ComponentDataTable
+            | Self::ComponentInput
+            | Self::ComponentInputGroup
+            | Self::ComponentSlider
+            | Self::ComponentTextarea
+            | Self::ComponentSeparator
+            | Self::ComponentAspectRatio
+            | Self::ComponentProgress
+            | Self::ComponentSpinner
+            | Self::ComponentSkeleton
+            | Self::ComponentLabel
+            | Self::ComponentKbd
+            | Self::ComponentMarker
+            | Self::ComponentAvatar
+            | Self::ComponentAlert
+            | Self::ComponentEmpty
+            | Self::ComponentToggle
+            | Self::ComponentToggleGroup
+            | Self::ComponentCollapsible
+            | Self::ComponentPagination
+            | Self::ComponentResizable
+            | Self::ComponentPopover
+            | Self::ComponentHoverCard
+            | Self::ComponentAlertDialog
+            | Self::ComponentButtonGroup
+            | Self::ComponentInputOtp
+            | Self::ComponentItem
+            | Self::ComponentContextMenu
+            | Self::ComponentDrawer
+            | Self::ComponentSheet
+            | Self::ComponentToast
+            | Self::ComponentBubble => "Components",
+            _ => "Primitives",
+        }
     }
     fn layer(self) -> GalleryLayer {
         match self {
-            Self::StyledButton | Self::StyledInput | Self::StyledSeparator => {
-                GalleryLayer::Components
-            }
+            Self::UtilityShimmer | Self::UtilityScrollFade => GalleryLayer::Utilities,
+            | Self::ComponentSwitch
+            | Self::ComponentTabs
+            | Self::ComponentCheckbox
+            | Self::ComponentCheckboxGroup
+            | Self::ComponentButton
+            | Self::ComponentCalendar
+            | Self::ComponentColorPicker
+            | Self::ComponentDatePicker
+            | Self::ComponentCodeBlock
+            | Self::ComponentEditor
+            | Self::ComponentTree
+            | Self::ComponentTextView
+            | Self::ComponentCombobox
+            | Self::ComponentCommand
+            | Self::ComponentRadioGroup
+            | Self::ComponentBadge
+            | Self::ComponentBanner
+            | Self::ComponentBreadcrumb
+            | Self::ComponentTooltip
+            | Self::ComponentAccordion
+            | Self::ComponentCard
+            | Self::ComponentDialog
+            | Self::ComponentDropdown
+            | Self::ComponentField
+            | Self::ComponentScrollArea
+            | Self::ComponentSelect
+            | Self::ComponentSidebar
+            | Self::ComponentTable
+            | Self::ComponentDataTable
+            | Self::ComponentInput
+            | Self::ComponentInputGroup
+            | Self::ComponentSlider
+            | Self::ComponentTextarea
+            | Self::ComponentSeparator
+            | Self::ComponentAspectRatio
+            | Self::ComponentProgress
+            | Self::ComponentSpinner
+            | Self::ComponentSkeleton
+            | Self::ComponentLabel
+            | Self::ComponentKbd
+            | Self::ComponentMarker
+            | Self::ComponentAvatar
+            | Self::ComponentAlert
+            | Self::ComponentEmpty
+            | Self::ComponentToggle
+            | Self::ComponentToggleGroup
+            | Self::ComponentCollapsible
+            | Self::ComponentPagination
+            | Self::ComponentResizable
+            | Self::ComponentPopover
+            | Self::ComponentHoverCard
+            | Self::ComponentAlertDialog
+            | Self::ComponentButtonGroup
+            | Self::ComponentInputOtp
+            | Self::ComponentItem
+            | Self::ComponentContextMenu
+            | Self::ComponentDrawer
+            | Self::ComponentSheet
+            | Self::ComponentToast
+            | Self::ComponentBubble => GalleryLayer::Components,
             _ => GalleryLayer::Primitives,
         }
     }
@@ -168,12 +426,14 @@ impl GalleryPage {
 enum GalleryLayer {
     Primitives,
     Components,
+    Utilities,
 }
 impl GalleryLayer {
     fn label(self) -> &'static str {
         match self {
             Self::Primitives => "Primitives",
             Self::Components => "Components",
+            Self::Utilities => "Utilities",
         }
     }
     fn pages(self) -> Vec<GalleryPage> {
@@ -183,16 +443,75 @@ impl GalleryLayer {
                 .chain(std::iter::once(GalleryPage::Rendering))
                 .collect(),
             Self::Components => vec![
-                GalleryPage::StyledButton,
-                GalleryPage::StyledInput,
-                GalleryPage::StyledSeparator,
+                GalleryPage::ComponentSwitch,
+                GalleryPage::ComponentTabs,
+                GalleryPage::ComponentCheckbox,
+                GalleryPage::ComponentCheckboxGroup,
+                GalleryPage::ComponentButton,
+                GalleryPage::ComponentCalendar,
+                GalleryPage::ComponentColorPicker,
+                GalleryPage::ComponentDatePicker,
+                GalleryPage::ComponentCodeBlock,
+                GalleryPage::ComponentEditor,
+                GalleryPage::ComponentTree,
+                GalleryPage::ComponentTextView,
+                GalleryPage::ComponentCombobox,
+                GalleryPage::ComponentCommand,
+                GalleryPage::ComponentRadioGroup,
+                GalleryPage::ComponentScrollArea,
+                GalleryPage::ComponentSelect,
+                GalleryPage::ComponentSidebar,
+                GalleryPage::ComponentTable,
+                GalleryPage::ComponentDataTable,
+                GalleryPage::ComponentBadge,
+                GalleryPage::ComponentBanner,
+                GalleryPage::ComponentBreadcrumb,
+                GalleryPage::ComponentTooltip,
+                GalleryPage::ComponentAccordion,
+                GalleryPage::ComponentCard,
+                GalleryPage::ComponentDialog,
+                GalleryPage::ComponentDropdown,
+                GalleryPage::ComponentField,
+                GalleryPage::ComponentInput,
+                GalleryPage::ComponentInputGroup,
+                GalleryPage::ComponentSlider,
+                GalleryPage::ComponentTextarea,
+                GalleryPage::ComponentSeparator,
+                GalleryPage::ComponentAspectRatio,
+                GalleryPage::ComponentProgress,
+                GalleryPage::ComponentSpinner,
+                GalleryPage::ComponentSkeleton,
+                GalleryPage::ComponentLabel,
+                GalleryPage::ComponentKbd,
+                GalleryPage::ComponentMarker,
+                GalleryPage::ComponentAvatar,
+                GalleryPage::ComponentAlert,
+                GalleryPage::ComponentEmpty,
+                GalleryPage::ComponentToggle,
+                GalleryPage::ComponentToggleGroup,
+                GalleryPage::ComponentCollapsible,
+                GalleryPage::ComponentPagination,
+                GalleryPage::ComponentResizable,
+                GalleryPage::ComponentPopover,
+                GalleryPage::ComponentHoverCard,
+                GalleryPage::ComponentAlertDialog,
+                GalleryPage::ComponentButtonGroup,
+                GalleryPage::ComponentInputOtp,
+                GalleryPage::ComponentItem,
+                GalleryPage::ComponentContextMenu,
+                GalleryPage::ComponentDrawer,
+                GalleryPage::ComponentSheet,
+                GalleryPage::ComponentToast,
+                GalleryPage::ComponentBubble,
             ],
+            Self::Utilities => vec![GalleryPage::UtilityShimmer, GalleryPage::UtilityScrollFade],
         }
     }
     fn landing(self) -> GalleryPage {
         match self {
             Self::Primitives => GalleryPage::Button,
-            Self::Components => GalleryPage::StyledButton,
+            Self::Components => GalleryPage::ComponentButton,
+            Self::Utilities => GalleryPage::UtilityShimmer,
         }
     }
 }
@@ -250,7 +569,23 @@ impl RenderOnce for DocumentFlow {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreviewFrame {
+    Standard,
+    EdgeToEdge,
+    Viewport,
+}
+impl PreviewFrame {
+    fn padding(self) -> (f32, f32) {
+        match self {
+            Self::Standard => (24., 32.),
+            Self::EdgeToEdge | Self::Viewport => (0., 0.),
+        }
+    }
+}
+
 struct PreviewDefinition {
+    frame: PreviewFrame,
     id: &'static str,
     title: &'static str,
     description: &'static str,
@@ -275,25 +610,93 @@ enum DocumentPart {
     Example(usize),
     Api,
 }
+#[derive(Clone)]
+struct PreviewSource {
+    full: gpui::SharedString,
+    block: gpui::Entity<kinu_ui::CodeBlockState>,
+    _highlight: std::rc::Rc<gpui::Task<()>>,
+}
+impl PreviewSource {
+    fn new(source: &str, languages: &std::sync::Arc<kinu_ui::syntax::LanguageRegistry>, cx: &mut App) -> Self {
+        let full: gpui::SharedString = source.to_owned().into();
+        let block = cx.new(|cx| kinu_ui::CodeBlockState::new(full.clone(), cx));
+        let target = block.downgrade();
+        let languages = languages.clone();
+        let text = kinu_ui::syntax::Rope::from_str(source);
+        let work = cx.background_executor().spawn(async move {
+            let language = languages.language("rust").expect("Gallery Rust grammar");
+            kinu_ui::syntax::SyntaxSnapshot::parse_with_registry(
+                &languages, language, text, 0, None, None, &std::sync::atomic::AtomicBool::new(false),
+            ).expect("Gallery source syntax snapshot")
+        });
+        let highlight = cx.spawn(async move |cx| {
+            let snapshot = work.await;
+            if let Some(target) = target.upgrade() {
+                target.update(cx, |state, cx| state.set_syntax_snapshot(snapshot, cx)
+                    .expect("Gallery syntax must match its retained source"));
+            }
+        });
+        Self {
+            full, block, _highlight: std::rc::Rc::new(highlight),
+        }
+    }
+}
+
+struct GallerySyntax(std::sync::Arc<kinu_ui::syntax::LanguageRegistry>);
+impl gpui::Global for GallerySyntax {}
+impl GallerySyntax {
+    fn current(cx: &mut App) -> std::sync::Arc<kinu_ui::syntax::LanguageRegistry> {
+        if let Some(registry) = cx.try_global::<Self>() { return registry.0.clone(); }
+        let registry = std::sync::Arc::new(kinu_ui::syntax::LanguageRegistry::with_rust()
+            .expect("Bundled Gallery Rust queries"));
+        cx.set_global(Self(registry.clone()));
+        registry
+    }
+}
+
+/// Retains a source surface across document scrolling and installation-tab changes.
+struct GalleryCode { source: PreviewSource, max_height: Option<gpui::Pixels> }
+impl GalleryCode {
+    fn new(source: &str, max_height: Option<gpui::Pixels>, cx: &mut Context<Self>) -> Self {
+        let languages = GallerySyntax::current(cx);
+        Self { source: PreviewSource::new(source, &languages, cx), max_height }
+    }
+}
+impl Render for GalleryCode {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mut block = crate::ui::code_block::CodeBlock::new(&self.source.block)
+            .copy_button(true).wrap(true).w_full();
+        if let Some(height) = self.max_height { block = block.max_content_height(height); }
+        block
+    }
+}
+
 struct GalleryDocument {
     page: GalleryPage,
-    style: usize,
     parts: Vec<DocumentPart>,
     list: gpui::ListState,
     focus: Vec<gpui::FocusHandle>,
     code: std::collections::HashMap<&'static str, gpui::Entity<bool>>,
     installation: gpui::Entity<bool>,
-    manual_sources: std::collections::HashMap<(usize, usize), gpui::SharedString>,
+    manual_sources: std::collections::HashMap<usize, gpui::SharedString>,
+    preview_sources: std::collections::HashMap<&'static str, PreviewSource>,
     previews: std::collections::HashMap<&'static str, gpui::AnyView>,
 }
 impl GalleryDocument {
-    fn new(page: GalleryPage, style: usize, cx: &mut App) -> Self {
+    fn new(page: GalleryPage, cx: &mut App) -> Self {
         let mut parts = vec![DocumentPart::Title, DocumentPart::MainPreview];
         let mut code = std::collections::HashMap::new();
+        let mut preview_sources = std::collections::HashMap::new();
+        let languages = GallerySyntax::current(cx);
         code.insert("main-preview", cx.new(|_| false));
         if let Some(docs) = page.docs() {
             parts.push(DocumentPart::Introduction);
             for (index, definition) in docs.previews.iter().enumerate() {
+                let source = PreviewSource::new(definition.source, &languages, cx);
+                if index == 0 {
+                    preview_sources.insert("main-preview", source.clone());
+                }
+                preview_sources.insert(definition.id, source);
                 code.entry(definition.id)
                     .or_insert_with(|| cx.new(|_| false));
                 if index > 0 {
@@ -302,19 +705,36 @@ impl GalleryDocument {
             }
             parts.push(DocumentPart::Api);
         }
+        if page == GalleryPage::Rendering {
+            preview_sources.insert(
+                "main-preview",
+                PreviewSource::new(&rendering_preview_source(), &languages, cx),
+            );
+        }
         let focus: Vec<_> = parts.iter().map(|_| cx.focus_handle()).collect();
         let list = gpui::ListState::new(0, gpui::ListAlignment::Top, px(64.)).measure_all();
         list.splice_focusable(0..0, focus.iter().cloned().map(Some));
         Self {
             page,
-            style,
             parts,
             list,
             focus,
             code,
             installation: cx.new(|_| false),
             manual_sources: Default::default(),
+            preview_sources,
             previews: Default::default(),
+        }
+    }
+    fn sidebar_comparison(&self) -> Option<gpui::Entity<components::sidebar_comparison::SidebarComparisonPreview>> {
+        self.previews.get("flow-sidebar_comparison").map(|view| {
+            view.clone().downcast::<components::sidebar_comparison::SidebarComparisonPreview>()
+                .unwrap_or_else(|_| panic!("flow-sidebar_comparison must retain its declared concrete view"))
+        })
+    }
+    fn set_sidebar_comparison_visible(&self, visible: bool, cx: &mut App) {
+        if let Some(view) = self.sidebar_comparison() {
+            view.update(cx, |view, cx| view.set_visible(visible, cx));
         }
     }
     fn index(&self, part: DocumentPart) -> usize {
@@ -339,6 +759,9 @@ impl GalleryDocument {
     }
 }
 
+const PRIMITIVE_ICON_INSTALLATION: &str = "cargo install --path <kinu>/crates/kinu_cli\ncargo kinu init --kinu-path <kinu>\ncargo kinu add icon";
+const PRIMITIVE_INSTALLATION: &str = "cargo install --path <kinu>/crates/kinu_cli\ncargo kinu init --kinu-path <kinu>";
+
 struct ComponentDocs {
     summary: &'static str,
     installation: Option<&'static str>,
@@ -352,533 +775,74 @@ struct ComponentDocs {
 impl GalleryPage {
     fn docs(self) -> Option<&'static ComponentDocs> {
         match self {
-            Self::StyledButton => Some(&ComponentDocs {
-                installation: Some(
-                    "cargo install --path <kinu>/crates/kinu_cli\ncargo kinu init --kinu-path <kinu> --style {style} --base-color {base_color}\ncargo kinu add button",
-                ),
-                manual: Some("button"),
-                summary: "A styled button with application-owned theme tokens.",
-                guidelines: &[
-                    "Run cargo kinu init, then cargo kinu add button in your Rust crate.",
-                    "Call theme::install(cx)? once before opening a window to load the theme and register its fonts.",
-                    "Edit the installed button and theme files to customize your application. Use button_variants with gpui::Link for navigation.",
-                ],
-                anatomy: include_str!("previews/components/button/anatomy.rs"),
-                api: &[
-                    ApiEntry {
-                        name: "variant",
-                        value_type: "ButtonVariant",
-                        default: "Default",
-                        description: "Default, Destructive, Outline, Secondary, Ghost, or Link.",
-                    },
-                    ApiEntry {
-                        name: "size",
-                        value_type: "ButtonSize",
-                        default: "Default",
-                        description: "Default, Xs, Sm, Lg, Icon, IconXs, IconSm, or IconLg.",
-                    },
-                    ApiEntry {
-                        name: "disabled",
-                        value_type: "bool",
-                        default: "false",
-                        description: "Suppresses activation and dims the control.",
-                    },
-                    ApiEntry {
-                        name: "button_type",
-                        value_type: "ButtonType",
-                        default: "Button",
-                        description: "Submit also submits the containing Form.",
-                    },
-                    ApiEntry {
-                        name: "on_click",
-                        value_type: "callback",
-                        default: "None",
-                        description: "Uses kinu_ui's shared pointer, keyboard, and accessibility activation.",
-                    },
-                    ApiEntry {
-                        name: "icon_start / icon_end",
-                        value_type: "impl IntoElement",
-                        default: "None",
-                        description: "Places an icon before or after the label and sets its default inline padding marker.",
-                    },
-                    ApiEntry {
-                        name: "icon_spacing",
-                        value_type: "IconSpacing",
-                        default: "Icon position",
-                        description: "Overrides the inline padding marker independently of the icon position.",
-                    },
-                ],
-                example: None,
-                previews: &[
-                    PreviewDefinition {
-                        id: "main-preview",
-                        title: "Button",
-                        description: "",
-                        max_width: 640.,
-                        source: include_str!("previews/components/button/demo.rs"),
-                        create: |window, cx| {
-                            preview_view(
-                                "styled-demo",
-                                |_| {
-                                    crate::previews::components::button::demo::ButtonDemoExample::new()
-                                },
-                                window,
-                                cx,
-                            )
-                        },
-                    },
-                    PreviewDefinition {
-                        id: "styled-size-preview",
-                        title: "Size",
-                        description: "",
-                        max_width: 640.,
-                        source: include_str!("previews/components/button/size.rs"),
-                        create: |window, cx| {
-                            preview_view(
-                                "styled-size",
-                                |_| {
-                                    crate::previews::components::button::size::ButtonSizeExample::new()
-                                },
-                                window,
-                                cx,
-                            )
-                        },
-                    },
-                    PreviewDefinition {
-                        id: "styled-default-preview",
-                        title: "Default",
-                        description: "",
-                        max_width: 640.,
-                        source: include_str!("previews/components/button/default.rs"),
-                        create: |window, cx| {
-                            preview_view(
-                                "styled-default",
-                                |_| {
-                                    crate::previews::components::button::default::ButtonDefaultExample::new()
-                                },
-                                window,
-                                cx,
-                            )
-                        },
-                    },
-                    PreviewDefinition {
-                        id: "styled-outline-preview",
-                        title: "Outline",
-                        description: "",
-                        max_width: 640.,
-                        source: include_str!("previews/components/button/outline.rs"),
-                        create: |window, cx| {
-                            preview_view(
-                                "styled-outline",
-                                |_| {
-                                    crate::previews::components::button::outline::ButtonOutlineExample::new()
-                                },
-                                window,
-                                cx,
-                            )
-                        },
-                    },
-                    PreviewDefinition {
-                        id: "styled-secondary-preview",
-                        title: "Secondary",
-                        description: "",
-                        max_width: 640.,
-                        source: include_str!("previews/components/button/secondary.rs"),
-                        create: |window, cx| {
-                            preview_view(
-                                "styled-secondary",
-                                |_| {
-                                    crate::previews::components::button::secondary::ButtonSecondaryExample::new()
-                                },
-                                window,
-                                cx,
-                            )
-                        },
-                    },
-                    PreviewDefinition {
-                        id: "styled-ghost-preview",
-                        title: "Ghost",
-                        description: "",
-                        max_width: 640.,
-                        source: include_str!("previews/components/button/ghost.rs"),
-                        create: |window, cx| {
-                            preview_view(
-                                "styled-ghost",
-                                |_| {
-                                    crate::previews::components::button::ghost::ButtonGhostExample::new()
-                                },
-                                window,
-                                cx,
-                            )
-                        },
-                    },
-                    PreviewDefinition {
-                        id: "styled-destructive-preview",
-                        title: "Destructive",
-                        description: "",
-                        max_width: 640.,
-                        source: include_str!("previews/components/button/destructive.rs"),
-                        create: |window, cx| {
-                            preview_view(
-                                "styled-destructive",
-                                |_| {
-                                    crate::previews::components::button::destructive::ButtonDestructiveExample::new()
-                                },
-                                window,
-                                cx,
-                            )
-                        },
-                    },
-                    PreviewDefinition {
-                        id: "styled-link-preview",
-                        title: "Link",
-                        description: "",
-                        max_width: 640.,
-                        source: include_str!("previews/components/button/link.rs"),
-                        create: |window, cx| {
-                            preview_view(
-                                "styled-link",
-                                |_| {
-                                    crate::previews::components::button::link::ButtonLinkExample::new()
-                                },
-                                window,
-                                cx,
-                            )
-                        },
-                    },
-                    PreviewDefinition {
-                        id: "styled-icon-preview",
-                        title: "Icon",
-                        description: "",
-                        max_width: 640.,
-                        source: include_str!("previews/components/button/icon.rs"),
-                        create: |window, cx| {
-                            preview_view(
-                                "styled-icon",
-                                |_| {
-                                    crate::previews::components::button::icon::ButtonIconExample::new()
-                                },
-                                window,
-                                cx,
-                            )
-                        },
-                    },
-                    PreviewDefinition {
-                        id: "styled-with_icon-preview",
-                        title: "With Icon",
-                        description: "",
-                        max_width: 640.,
-                        source: include_str!("previews/components/button/with_icon.rs"),
-                        create: |window, cx| {
-                            preview_view(
-                                "styled-with_icon",
-                                |_| {
-                                    crate::previews::components::button::with_icon::ButtonWithIconExample::new()
-                                },
-                                window,
-                                cx,
-                            )
-                        },
-                    },
-                    PreviewDefinition {
-                        id: "styled-rounded-preview",
-                        title: "Rounded",
-                        description: "",
-                        max_width: 640.,
-                        source: include_str!("previews/components/button/rounded.rs"),
-                        create: |window, cx| {
-                            preview_view(
-                                "styled-rounded",
-                                |_| {
-                                    crate::previews::components::button::rounded::ButtonRoundedExample::new()
-                                },
-                                window,
-                                cx,
-                            )
-                        },
-                    },
-                    PreviewDefinition {
-                        id: "styled-spinner-preview",
-                        title: "Spinner",
-                        description: "",
-                        max_width: 640.,
-                        source: include_str!("previews/components/button/spinner.rs"),
-                        create: |window, cx| {
-                            preview_view(
-                                "styled-spinner",
-                                |_| {
-                                    crate::previews::components::button::spinner::ButtonSpinnerExample::new()
-                                },
-                                window,
-                                cx,
-                            )
-                        },
-                    },
-                    PreviewDefinition {
-                        id: "styled-group-preview",
-                        title: "Button Group",
-                        description: "",
-                        max_width: 640.,
-                        source: include_str!("previews/components/button/group.rs"),
-                        create: |window, cx| {
-                            preview_view(
-                                "styled-group",
-                                |_| {
-                                    crate::previews::components::button::group::ButtonGroupExample::new()
-                                },
-                                window,
-                                cx,
-                            )
-                        },
-                    },
-                    PreviewDefinition {
-                        id: "styled-as_link-preview",
-                        title: "As Link",
-                        description: "",
-                        max_width: 640.,
-                        source: include_str!("previews/components/button/as_link.rs"),
-                        create: |window, cx| {
-                            preview_view(
-                                "styled-as_link",
-                                |_| {
-                                    crate::previews::components::button::as_link::ButtonAsLinkExample::new()
-                                },
-                                window,
-                                cx,
-                            )
-                        },
-                    },
-                ],
-            }),
-            Self::StyledInput => Some(&ComponentDocs {
-                installation: Some(
-                    "cargo install --path <kinu>/crates/kinu_cli\ncargo kinu init --kinu-path <kinu> --style {style} --base-color {base_color}\ncargo kinu add input",
-                ),
-                manual: Some("input"),
-                summary: "A styled single-line input. Dimensions and colors come from the installed style.",
-                guidelines: &[
-                    "Run cargo kinu init, then cargo kinu add input in your Rust crate.",
-                    "Call theme::install(cx)? once before opening a window to load the theme and register its fonts.",
-                    "Pass the current string on each render. Editing, focus, and text input stay in kinu_ui.",
-                    "invalid changes the border and ring only. Put the input in a Field when you need a label or a validation message.",
-                    "This input has no file value. Edit the installed input.rs to change dimensions, colors, and the focus ring.",
-                ],
-                anatomy: include_str!("previews/components/input/anatomy.rs"),
-                api: &[
-                    ApiEntry {
-                        name: "new(id, value)",
-                        value_type: "ElementId, SharedString",
-                        default: "Required",
-                        description: "Creates a controlled input. The caller passes the current string on each render.",
-                    },
-                    ApiEntry {
-                        name: "placeholder",
-                        value_type: "SharedString",
-                        default: "Empty",
-                        description: "Shown while the value is empty, in the muted foreground color.",
-                    },
-                    ApiEntry {
-                        name: "disabled",
-                        value_type: "bool",
-                        default: "false",
-                        description: "Stops editing and dims the control.",
-                    },
-                    ApiEntry {
-                        name: "read_only",
-                        value_type: "bool",
-                        default: "false",
-                        description: "Keeps the value selectable without accepting edits.",
-                    },
-                    ApiEntry {
-                        name: "accessibility_label",
-                        value_type: "SharedString",
-                        default: "None",
-                        description: "Sets the accessible name when the surrounding text is not the label.",
-                    },
-                    ApiEntry {
-                        name: "invalid",
-                        value_type: "bool",
-                        default: "false",
-                        description: "Changes the border and focus ring only. It does not set an accessibility invalid state. Field owns validation.",
-                    },
-                    ApiEntry {
-                        name: "on_change",
-                        value_type: "callback",
-                        default: "None",
-                        description: "Receives the edited string. Store it and pass it back to new on the next render.",
-                    },
-                    ApiEntry {
-                        name: "on_submit",
-                        value_type: "callback",
-                        default: "None",
-                        description: "Receives the current string when the input is submitted.",
-                    },
-                ],
-                example: None,
-                previews: &[
-                    PreviewDefinition {
-                        id: "main-preview",
-                        title: "Placeholder",
-                        description: "",
-                        source: crate::previews::components::input::PLACEHOLDER_SOURCE,
-                        max_width: 416.,
-                        create: |window, cx| {
-                            preview_view(
-                                "styled-input-placeholder",
-                                |_| {
-                                    crate::previews::components::input::placeholder::PlaceholderInputExample::new()
-                                },
-                                window,
-                                cx,
-                            )
-                        },
-                    },
-                    PreviewDefinition {
-                        id: "disabled",
-                        title: "Disabled",
-                        description: "Disabled inputs keep their value and do not accept edits.",
-                        source: crate::previews::components::input::DISABLED_SOURCE,
-                        max_width: 416.,
-                        create: |window, cx| {
-                            preview_view(
-                                "styled-input-disabled",
-                                |_| {
-                                    crate::previews::components::input::disabled::DisabledInputExample::new()
-                                },
-                                window,
-                                cx,
-                            )
-                        },
-                    },
-                    PreviewDefinition {
-                        id: "invalid",
-                        title: "Invalid",
-                        description: "The invalid border and ring are visual. Field still owns the validation state.",
-                        source: crate::previews::components::input::INVALID_SOURCE,
-                        max_width: 416.,
-                        create: |window, cx| {
-                            preview_view(
-                                "styled-input-invalid",
-                                |_| {
-                                    crate::previews::components::input::invalid::InvalidInputExample::new()
-                                },
-                                window,
-                                cx,
-                            )
-                        },
-                    },
-                ],
-            }),
-            Self::StyledSeparator => Some(&ComponentDocs {
-                installation: Some(
-                    "cargo install --path <kinu>/crates/kinu_cli\ncargo kinu init --kinu-path <kinu> --style {style} --base-color {base_color}\ncargo kinu add separator",
-                ),
-                manual: Some("separator"),
-                summary: "A styled separator for dividing content horizontally or vertically.",
-                guidelines: &[
-                    "Run cargo kinu init, then cargo kinu add separator in your Rust crate.",
-                    "Call theme::install(cx)? once before opening a window to load the theme and register its fonts.",
-                    "Set the orientation to Vertical for inline groups. Use Decorative when the line carries no section meaning.",
-                    "Edit the installed separator and theme files to customize your application.",
-                ],
-                anatomy: include_str!("previews/components/separator/anatomy.rs"),
-                api: &[
-                    ApiEntry {
-                        name: "new",
-                        value_type: "id",
-                        default: "Required",
-                        description: "Creates a horizontal separator using the theme's border token.",
-                    },
-                    ApiEntry {
-                        name: "orientation",
-                        value_type: "Horizontal / Vertical",
-                        default: "Horizontal",
-                        description: "Sets the line direction. Vertical separators stretch to their container's cross axis.",
-                    },
-                    ApiEntry {
-                        name: "kind",
-                        value_type: "Semantic / Decorative",
-                        default: "Semantic",
-                        description: "Controls whether assistive technology receives a section boundary.",
-                    },
-                ],
-                example: None,
-                previews: &[
-                    PreviewDefinition {
-                        id: "main-preview",
-                        title: "Horizontal",
-                        description: "",
-                        source: crate::previews::components::separator::HORIZONTAL_SOURCE,
-                        max_width: 416.,
-                        create: |window, cx| {
-                            preview_view(
-                                "styled-separator-main-preview",
-                                |_| {
-                                    crate::previews::components::separator::horizontal::HorizontalSeparatorExample::new()
-                                },
-                                window,
-                                cx,
-                            )
-                        },
-                    },
-                    PreviewDefinition {
-                        id: "vertical",
-                        title: "Vertical",
-                        description: "",
-                        source: crate::previews::components::separator::VERTICAL_SOURCE,
-                        max_width: 416.,
-                        create: |window, cx| {
-                            preview_view(
-                                "styled-separator-vertical",
-                                |_| {
-                                    crate::previews::components::separator::vertical::VerticalSeparatorExample::new()
-                                },
-                                window,
-                                cx,
-                            )
-                        },
-                    },
-                    PreviewDefinition {
-                        id: "vertical-menu",
-                        title: "Vertical Menu",
-                        description: "",
-                        source: crate::previews::components::separator::VERTICAL_MENU_SOURCE,
-                        max_width: 416.,
-                        create: |window, cx| {
-                            preview_view(
-                                "styled-separator-vertical-menu",
-                                |_| {
-                                    crate::previews::components::separator::vertical_menu::VerticalMenuSeparatorExample::new()
-                                },
-                                window,
-                                cx,
-                            )
-                        },
-                    },
-                    PreviewDefinition {
-                        id: "in-list",
-                        title: "In List",
-                        description: "",
-                        source: crate::previews::components::separator::IN_LIST_SOURCE,
-                        max_width: 416.,
-                        create: |window, cx| {
-                            preview_view(
-                                "styled-separator-in-list",
-                                |_| {
-                                    crate::previews::components::separator::in_list::InListSeparatorExample::new()
-                                },
-                                window,
-                                cx,
-                            )
-                        },
-                    },
-                ],
-            }),
+            Self::UtilityShimmer => Some(utilities::shimmer_docs()),
+            Self::UtilityScrollFade => Some(utilities::scroll_fade_docs()),
+            Self::ComponentSwitch => Some(components::switch_docs()),
+            Self::ComponentTabs => Some(components::tabs_docs()),
+            Self::ComponentCheckbox => Some(components::checkbox_docs()),
+            Self::ComponentCheckboxGroup => Some(components::checkbox_group_docs()),
+            Self::ComponentButton => Some(components::button_docs()),
+            Self::ComponentCalendar => Some(components::calendar_docs()),
+            Self::ComponentColorPicker => Some(components::color_picker_docs()),
+            Self::ComponentDatePicker => Some(components::date_picker_docs()),
+            Self::ComponentCodeBlock => Some(components::code_block_docs()),
+            Self::ComponentEditor => Some(components::editor_docs()),
+            Self::ComponentTree => Some(components::tree_docs()),
+            Self::ComponentTextView => Some(components::text_view_docs()),
+            Self::ComponentCombobox => Some(components::combobox_docs()),
+            Self::ComponentCommand => Some(components::command_docs()),
+            Self::ComponentRadioGroup => Some(components::radio_group_docs()),
+            Self::ComponentBadge => Some(components::badge_docs()),
+            Self::ComponentBanner => Some(components::banner_docs()),
+            Self::ComponentBreadcrumb => Some(components::breadcrumb_docs()),
+            Self::ComponentTooltip => Some(components::tooltip_docs()),
+            Self::ComponentAccordion => Some(components::accordion_docs()),
+            Self::ComponentCard => Some(components::card_docs()),
+            Self::ComponentDialog => Some(components::dialog_docs()),
+            Self::ComponentDropdown => Some(components::dropdown_docs()),
+            Self::ComponentField => Some(components::field_docs()),
+            Self::ComponentScrollArea => Some(components::scroll_area_docs()),
+            Self::ComponentSelect => Some(components::select_docs()),
+            Self::ComponentSidebar => Some(sidebar_docs::current()),
+            Self::ComponentTable => Some(components::table_docs()),
+            Self::ComponentDataTable => Some(components::data_table_docs()),
+            Self::ComponentInput => Some(components::input_docs()),
+            Self::ComponentInputGroup => Some(components::input_group_docs()),
+            Self::ComponentSlider => Some(components::slider_docs()),
+            Self::ComponentTextarea => Some(components::textarea_docs()),
+            Self::ComponentProgress => Some(components::progress_docs()),
+            Self::ComponentSpinner => Some(components::spinner_docs()),
+            Self::ComponentSkeleton => Some(components::skeleton_docs()),
+            Self::ComponentLabel => Some(components::label_docs()),
+            Self::ComponentKbd => Some(components::kbd_docs()),
+            Self::ComponentMarker => Some(components::marker_docs()),
+            Self::ComponentAvatar => Some(components::avatar_docs()),
+            Self::ComponentAlert => Some(components::alert_docs()),
+            Self::ComponentEmpty => Some(components::empty_docs()),
+            Self::ComponentToggle => Some(components::toggle_docs()),
+            Self::ComponentToggleGroup => Some(components::toggle_group_docs()),
+            Self::ComponentCollapsible => Some(components::collapsible_docs()),
+            Self::ComponentPagination => Some(components::pagination_docs()),
+            Self::ComponentResizable => Some(components::resizable_docs()),
+            Self::ComponentPopover => Some(components::popover_docs()),
+            Self::ComponentHoverCard => Some(components::hover_card_docs()),
+            Self::ComponentAlertDialog => Some(components::alert_dialog_docs()),
+            Self::ComponentButtonGroup => Some(components::button_group_docs()),
+            Self::ComponentInputOtp => Some(components::input_otp_docs()),
+            Self::ComponentItem => Some(components::item_docs()),
+            Self::ComponentContextMenu => Some(components::context_menu_docs()),
+            Self::ComponentDrawer => Some(components::drawer_docs()),
+            Self::ComponentSheet => Some(components::sheet_docs()),
+            Self::ComponentToast => Some(components::toast_docs()),
+            Self::ComponentBubble => Some(components::bubble_docs()),
+            Self::ComponentAspectRatio => Some(components::aspect_ratio_docs()),
+            Self::ComponentSeparator => Some(components::separator_docs()),
             Self::Button => Some(&ComponentDocs {
                 installation: None,
                 manual: None,
                 previews: &[
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "main-preview",
                         title: "Default",
                         description: "",
@@ -894,6 +858,7 @@ impl GalleryPage {
                         },
                     },
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "button-loading-preview",
                         title: "Loading states",
                         description: "Keep the button focusable while its action is pending. Set accessibility_label to the changing visible label so assistive technology receives the pending action's name explicitly.",
@@ -981,10 +946,11 @@ impl GalleryPage {
                 example: None,
             }),
             Self::Checkbox => Some(&ComponentDocs {
-                installation: None,
+                installation: Some(PRIMITIVE_ICON_INSTALLATION),
                 manual: None,
                 previews: &[
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "main-preview",
                         title: "Default",
                         description: "",
@@ -1000,6 +966,7 @@ impl GalleryPage {
                         },
                     },
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "checkbox-mixed-preview",
                         title: "Mixed state",
                         description: "Use CheckState::Mixed for a partially selected set. Activating it selects the checkbox.",
@@ -1017,6 +984,7 @@ impl GalleryPage {
                 ],
                 summary: "A checkbox with checked, unchecked, and mixed states.",
                 guidelines: &[
+                    "Run cargo kinu add icon to install the local ui::icon utility used by these examples.",
                     "Give the checkbox an accessible name. Field and FieldLabel associate a visible label with the control and activate it when the label is clicked.",
                     "Store CheckState in the view and accept changes through on_change. Click or Space toggles it; Enter does not.",
                 ],
@@ -1056,10 +1024,11 @@ impl GalleryPage {
                 example: None,
             }),
             Self::CheckboxGroup => Some(&ComponentDocs {
-                installation: None,
+                installation: Some(PRIMITIVE_ICON_INSTALLATION),
                 manual: None,
                 previews: &[
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "main-preview",
                         title: "Basic",
                         description: "",
@@ -1078,6 +1047,7 @@ impl GalleryPage {
                         },
                     },
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "checkbox-group-parent-preview",
                         title: "Parent",
                         description: "",
@@ -1097,6 +1067,7 @@ impl GalleryPage {
                 ],
                 summary: "Provides a shared state to a series of checkboxes.",
                 guidelines: &[
+                    "Run cargo kinu add icon to install the local ui::icon utility used by these examples.",
                     "Keep selected values in application state and accept changes through on_change.",
                     "Each enabled checkbox participates in normal Tab order. Space changes its value; Enter does not.",
                     "An optional parent cycles partial selection, all, none, and the previous partial selection. Disabled child values are preserved.",
@@ -1165,6 +1136,7 @@ impl GalleryPage {
                 manual: None,
                 previews: &[
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "main-preview",
                         title: "Default",
                         description: "",
@@ -1180,6 +1152,7 @@ impl GalleryPage {
                         },
                     },
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "field-on-blur-preview",
                         title: "Validate on blur",
                         description: "Validate the field when focus leaves its control.",
@@ -1273,9 +1246,10 @@ impl GalleryPage {
                 example: None,
             }),
             Self::NumberField => Some(&ComponentDocs {
-                installation: None,
+                installation: Some(PRIMITIVE_ICON_INSTALLATION),
                 manual: None,
                 previews: &[PreviewDefinition {
+                    frame: PreviewFrame::Standard,
                     id: "main-preview",
                     title: "Default",
                     description: "",
@@ -1292,6 +1266,7 @@ impl GalleryPage {
                 }],
                 summary: "A numeric input with increment, decrement, and scrub controls.",
                 guidelines: &[
+                    "Run cargo kinu add icon to install the local ui::icon utility used by these examples.",
                     "Use a number field when users need to enter or adjust a numeric amount.",
                     "Arrow Up and Arrow Down change the value. Hold Shift for large steps or Alt for small steps. Home and End move to defined bounds.",
                     "Hold a stepper button to repeat, or drag the scrub label horizontally. The application accepts numeric proposals through on_change.",
@@ -1365,6 +1340,7 @@ impl GalleryPage {
                 installation: None,
                 manual: None,
                 previews: &[PreviewDefinition {
+                    frame: PreviewFrame::Standard,
                     id: "main-preview",
                     title: "Default",
                     description: "",
@@ -1431,6 +1407,7 @@ impl GalleryPage {
                 installation: None,
                 manual: None,
                 previews: &[PreviewDefinition {
+                    frame: PreviewFrame::Standard,
                     id: "main-preview",
                     title: "Custom validation",
                     description: "",
@@ -1508,6 +1485,7 @@ impl GalleryPage {
                 installation: None,
                 manual: None,
                 previews: &[PreviewDefinition {
+                    frame: PreviewFrame::Standard,
                     id: "main-preview",
                     title: "Default",
                     description: "",
@@ -1569,10 +1547,118 @@ impl GalleryPage {
                 ],
                 example: None,
             }),
+            Self::TextView => Some(&ComponentDocs {
+                installation: Some(PRIMITIVE_INSTALLATION), manual: None,
+                summary: "Render and select structured Markdown and HTML documents.",
+                guidelines: &["Retain TextViewState between renders. Update its source outside rendering."],
+                anatomy: include_str!("previews/text_view_anatomy.rs"), api: &[
+                    ApiEntry { name: "TextViewState::markdown / html", value_type: "TextViewState", default: "Required", description: "Owns parsed content, selection and retained block layouts." },
+                    ApiEntry { name: "set_text / push_str", value_type: "Source update", default: "None", description: "Replaces or appends source outside rendering." },
+                    ApiEntry { name: "appearance", value_type: "TextViewAppearance", default: "Native defaults", description: "Overrides typography and block presentation." },
+                    ApiEntry { name: "viewport_height", value_type: "Pixels", default: "Natural height", description: "Uses the existing virtualized GPUI List." },
+                ], example: None,
+                previews: &[PreviewDefinition { frame: PreviewFrame::Standard, id: "main-preview", title: "Default", description: "", max_width: 640.,
+                    source: include_str!("previews/text_view.rs"), create: |window, cx| {
+                        window.use_keyed_state("primitive-text-view", cx, |_, cx| crate::previews::text_view::BasicTextView::new(cx)).into()
+                    } }],
+            }),
+            Self::Tree => Some(&ComponentDocs {
+                installation: Some(PRIMITIVE_ICON_INSTALLATION), manual: None,
+                summary: "A virtualized hierarchy with native selection, expansion, keyboard navigation, and tree semantics.",
+                guidelines: &["Retain TreeState and update its data outside rendering.", "Use the item slot for row content; the primitive owns hierarchy and input.", "Run cargo kinu add icon to install the local ui::icon utility used by these examples."],
+                anatomy: include_str!("previews/tree/basic.rs"), api: &[], example: None,
+                previews: &[
+                    PreviewDefinition { frame: PreviewFrame::Standard, id: "main-preview", title: "Default", description: "", max_width: 420., source: include_str!("previews/tree/basic.rs"),
+                        create: |window, cx| { window.use_keyed_state("primitive-tree-basic", cx, |_, cx| crate::previews::tree::basic::BasicTree::new(cx)).into() } },
+                    PreviewDefinition { frame: PreviewFrame::Standard, id: "tree-large", title: "Large tree", description: "", max_width: 420., source: include_str!("previews/tree/long_tree.rs"),
+                        create: |window, cx| { window.use_keyed_state("primitive-tree-large", cx, |_, cx| crate::previews::tree::long_tree::LongTree::new(cx)).into() } },
+                ],
+            }),
+            Self::Editor => Some(&ComponentDocs {
+                installation: Some(PRIMITIVE_ICON_INSTALLATION),
+                manual: None,
+                previews: &[
+                    PreviewDefinition {
+                        frame: PreviewFrame::Standard,
+                        id: "main-preview",
+                        title: "Default",
+                        description: "",
+                        source: crate::previews::editor::BASIC_SOURCE,
+                        max_width: 640.,
+                        create: |window, cx| {
+                            window.use_keyed_state("editor-basic", cx, |window, cx| {
+                                crate::previews::editor::basic::BasicEditor::new(window, cx)
+                            }).into()
+                        },
+                    },
+                    PreviewDefinition {
+                        frame: PreviewFrame::Standard,
+                        id: "editor-large-document",
+                        title: "Large document",
+                        description: "",
+                        source: crate::previews::editor::LONG_DOCUMENT_SOURCE,
+                        max_width: 640.,
+                        create: |window, cx| {
+                            window.use_keyed_state("editor-large-document", cx, |window, cx| {
+                                crate::previews::editor::long_document::LongDocument::new(window, cx)
+                            }).into()
+                        },
+                    },
+                ],
+                summary: "An editable multiline document with native text input and selection.",
+                guidelines: &[
+                    "Install the fold icons with cargo kinu add icon before copying the Default example.",
+                    "Enable the syntax-rust feature on your kinu_ui dependency to use the Default example's bundled Rust grammar.",
+                    "Create EditorState once with cx.new and retain its Entity between renders.",
+                    "Read the document through text() and observe EditorEvent for changes.",
+                    "Read-only documents remain selectable and copyable. Disabled editors reject editing.",
+                ],
+                anatomy: include_str!("previews/editor/anatomy.rs"),
+                api: &[
+                    ApiEntry {
+                        name: "EditorState::new(text, window, cx)",
+                        value_type: "&str, Window, Context",
+                        default: "Required",
+                        description: "Creates the persistent document, selection, and editing history.",
+                    },
+                    ApiEntry {
+                        name: "Editor::new(&state)",
+                        value_type: "&Entity<EditorState>",
+                        default: "Required",
+                        description: "Presents the retained editor state in a styled viewport.",
+                    },
+                    ApiEntry {
+                        name: "text / revision / selection",
+                        value_type: "Rope / u64 / InputSelection",
+                        default: "Current state",
+                        description: "Reads document content, its revision, and the UTF-16 selection.",
+                    },
+                    ApiEntry {
+                        name: "set_text / select / undo / redo",
+                        value_type: "State methods",
+                        default: "None",
+                        description: "Edits the document, selects text, and navigates editing history.",
+                    },
+                    ApiEntry {
+                        name: "set_read_only / set_disabled",
+                        value_type: "bool, Window, Context",
+                        default: "false",
+                        description: "Controls editing availability while retaining the document.",
+                    },
+                    ApiEntry {
+                        name: "set_accessibility_label",
+                        value_type: "SharedString, Context",
+                        default: "Editor",
+                        description: "Names the multiline editor for assistive technology.",
+                    },
+                ],
+                example: None,
+            }),
             Self::Input => Some(&ComponentDocs {
                 installation: None,
                 manual: None,
                 previews: &[PreviewDefinition {
+                    frame: PreviewFrame::Standard,
                     id: "main-preview",
                     title: "Default",
                     description: "",
@@ -1651,6 +1737,7 @@ impl GalleryPage {
                 manual: None,
                 previews: &[
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "main-preview",
                         title: "Default",
                         description: "",
@@ -1666,6 +1753,7 @@ impl GalleryPage {
                         },
                     },
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "slider-range-preview",
                         title: "Range",
                         description: "",
@@ -1681,6 +1769,7 @@ impl GalleryPage {
                         },
                     },
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "slider-steps-preview",
                         title: "Steps",
                         description: "",
@@ -1696,6 +1785,7 @@ impl GalleryPage {
                         },
                     },
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "slider-vertical-preview",
                         title: "Vertical",
                         description: "",
@@ -1786,6 +1876,7 @@ impl GalleryPage {
                 installation: None,
                 manual: None,
                 previews: &[PreviewDefinition {
+                    frame: PreviewFrame::Standard,
                     id: "main-preview",
                     title: "Default",
                     description: "",
@@ -1854,9 +1945,10 @@ impl GalleryPage {
                 example: None,
             }),
             Self::Toggle => Some(&ComponentDocs {
-                installation: None,
+                installation: Some(PRIMITIVE_ICON_INSTALLATION),
                 manual: None,
                 previews: &[PreviewDefinition {
+                    frame: PreviewFrame::Standard,
                     id: "main-preview",
                     title: "Default",
                     description: "",
@@ -1873,6 +1965,7 @@ impl GalleryPage {
                 }],
                 summary: "A two-state button that can be pressed or unpressed.",
                 guidelines: &[
+                    "Run cargo kinu add icon to install the local ui::icon utility used by these examples.",
                     "Use a stable label such as Bold; expose the pressed state independently.",
                     "Click, Enter, and Space request the inverse pressed value. Persist it through on_change.",
                 ],
@@ -1927,6 +2020,7 @@ impl GalleryPage {
                 installation: None,
                 manual: None,
                 previews: &[PreviewDefinition {
+                    frame: PreviewFrame::Standard,
                     id: "main-preview",
                     title: "Default",
                     description: "",
@@ -2011,6 +2105,7 @@ impl GalleryPage {
                 manual: None,
                 previews: &[
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "main-preview",
                         title: "Default",
                         description: "",
@@ -2026,6 +2121,7 @@ impl GalleryPage {
                         },
                     },
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "tabs-automatic-preview",
                         title: "Automatic activation",
                         description: "",
@@ -2041,6 +2137,7 @@ impl GalleryPage {
                         },
                     },
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "tabs-vertical-preview",
                         title: "Vertical",
                         description: "",
@@ -2134,10 +2231,11 @@ impl GalleryPage {
                 example: None,
             }),
             Self::ToggleGroup => Some(&ComponentDocs {
-                installation: None,
+                installation: Some(PRIMITIVE_ICON_INSTALLATION),
                 manual: None,
                 previews: &[
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "main-preview",
                         title: "Default",
                         description: "",
@@ -2153,6 +2251,7 @@ impl GalleryPage {
                         },
                     },
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "toggle-group-multiple-preview",
                         title: "Multiple selection",
                         description: "",
@@ -2172,6 +2271,7 @@ impl GalleryPage {
                 ],
                 summary: "A group of toggle buttons with shared selection.",
                 guidelines: &[
+                    "Run cargo kinu add icon to install the local ui::icon utility used by these examples.",
                     "Use Selection::Single for at most one pressed value, or Selection::Multiple for independent pressed values.",
                     "Arrow keys, Home, and End move focus without selecting. Click, Enter, or Space toggles a value. A selected value can be cleared.",
                     "Item IDs and values must be unique. Tab enters the group through one enabled item.",
@@ -2245,6 +2345,7 @@ impl GalleryPage {
                 installation: None,
                 manual: None,
                 previews: &[PreviewDefinition {
+                    frame: PreviewFrame::Standard,
                     id: "main-preview",
                     title: "Formatting",
                     description: "",
@@ -2301,9 +2402,10 @@ impl GalleryPage {
                 example: None,
             }),
             Self::Collapsible => Some(&ComponentDocs {
-                installation: None,
+                installation: Some(PRIMITIVE_ICON_INSTALLATION),
                 manual: None,
                 previews: &[PreviewDefinition {
+                    frame: PreviewFrame::Standard,
                     id: "main-preview",
                     title: "Default",
                     description: "",
@@ -2320,6 +2422,7 @@ impl GalleryPage {
                 }],
                 summary: "A component that reveals or hides related content.",
                 guidelines: &[
+                    "Run cargo kinu add icon to install the local ui::icon utility used by these examples.",
                     "Persist the open value through on_open_change. Supply a Button trigger and a CollapsiblePanel.",
                     "Choose Unmount to discard local element state when closed, or KeepMounted to preserve it.",
                     "Closing a panel removes it from input traversal and restores trigger focus when focus was inside it.",
@@ -2378,10 +2481,11 @@ impl GalleryPage {
                 example: None,
             }),
             Self::Accordion => Some(&ComponentDocs {
-                installation: None,
+                installation: Some(PRIMITIVE_ICON_INSTALLATION),
                 manual: None,
                 previews: &[
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "main-preview",
                         title: "Default",
                         description: "",
@@ -2397,6 +2501,7 @@ impl GalleryPage {
                         },
                     },
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "accordion-multiple-preview",
                         title: "Open multiple panels",
                         description: "Use AccordionSelection::Multiple to keep multiple panels open at the same time.",
@@ -2413,7 +2518,9 @@ impl GalleryPage {
                     },
                 ],
                 summary: "A set of collapsible panels with headings.",
-                guidelines: &[],
+                guidelines: &[
+                    "Run cargo kinu add icon to install the local ui::icon utility used by these examples.",
+                ],
                 anatomy: include_str!("previews/accordion/anatomy.rs"),
                 api: &[
                     ApiEntry {
@@ -2465,6 +2572,7 @@ impl GalleryPage {
                 installation: None,
                 manual: None,
                 previews: &[PreviewDefinition {
+                    frame: PreviewFrame::Standard,
                     id: "main-preview",
                     title: "Default",
                     description: "",
@@ -2542,6 +2650,7 @@ impl GalleryPage {
                 installation: None,
                 manual: None,
                 previews: &[PreviewDefinition {
+                    frame: PreviewFrame::Standard,
                     id: "main-preview",
                     title: "Default",
                     description: "",
@@ -2614,6 +2723,7 @@ impl GalleryPage {
                 manual: None,
                 previews: &[
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "main-preview",
                         title: "Default",
                         description: "",
@@ -2629,6 +2739,7 @@ impl GalleryPage {
                         },
                     },
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "scroll-area-both-preview",
                         title: "Both scrollbars",
                         description: "",
@@ -2644,6 +2755,7 @@ impl GalleryPage {
                         },
                     },
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "scroll-area-fade-preview",
                         title: "Gradient scroll fade",
                         description: "",
@@ -2754,6 +2866,7 @@ impl GalleryPage {
                 installation: None,
                 manual: None,
                 previews: &[PreviewDefinition {
+                    frame: PreviewFrame::Standard,
                     id: "main-preview",
                     title: "Default",
                     description: "",
@@ -2812,6 +2925,7 @@ impl GalleryPage {
                 installation: None,
                 manual: None,
                 previews: &[PreviewDefinition {
+                    frame: PreviewFrame::Standard,
                     id: "main-preview",
                     title: "Default",
                     description: "",
@@ -2864,6 +2978,7 @@ impl GalleryPage {
                 installation: None,
                 manual: None,
                 previews: &[PreviewDefinition {
+                    frame: PreviewFrame::Standard,
                     id: "main-preview",
                     title: "Default",
                     description: "",
@@ -2910,6 +3025,7 @@ impl GalleryPage {
                 installation: None,
                 manual: None,
                 previews: &[PreviewDefinition {
+                    frame: PreviewFrame::Standard,
                     id: "main-preview",
                     title: "Default",
                     description: "",
@@ -2974,6 +3090,7 @@ impl GalleryPage {
                 installation: None,
                 manual: None,
                 previews: &[PreviewDefinition {
+                    frame: PreviewFrame::Standard,
                     id: "main-preview",
                     title: "Default",
                     description: "",
@@ -3029,39 +3146,45 @@ impl GalleryPage {
             }),
             Self::Combobox => Some(&ComponentDocs {
                 example: None,
-                installation: None,
+                installation: Some(PRIMITIVE_ICON_INSTALLATION),
                 manual: None,
-                previews: &[PreviewDefinition {
-                    id: "main-preview",
-                    title: "Default",
-                    description: "",
-                    source: crate::previews::combobox::BASIC_SOURCE,
-                    max_width: 500.0,
-                    create: |window, cx| {
-                        preview_view(
-                            "combobox-basic",
-                            |_| crate::previews::combobox::basic::BasicCombobox::new(),
-                            window,
-                            cx,
-                        )
+                previews: &[
+                    PreviewDefinition {
+                        frame: PreviewFrame::Standard,
+                        id: "main-preview",
+                        title: "Default",
+                        description: "",
+                        source: crate::previews::combobox::BASIC_SOURCE,
+                        max_width: 500.0,
+                        create: |window, cx| {
+                            preview_view(
+                                "combobox-basic",
+                                |_| crate::previews::combobox::basic::BasicCombobox::new(),
+                                window,
+                                cx,
+                            )
+                        },
                     },
-                }, PreviewDefinition {
-                    id: "multiple-preview",
-                    title: "Multiple selection",
-                    description: "Select more than one option from the filtered list.",
-                    source: crate::previews::combobox::MULTIPLE_SOURCE,
-                    max_width: 500.0,
-                    create: |window, cx| {
-                        preview_view(
-                            "combobox-multiple",
-                            |_| crate::previews::combobox::multiple::MultipleCombobox::new(),
-                            window,
-                            cx,
-                        )
+                    PreviewDefinition {
+                        frame: PreviewFrame::Standard,
+                        id: "multiple-preview",
+                        title: "Multiple selection",
+                        description: "Select more than one option from the filtered list.",
+                        source: crate::previews::combobox::MULTIPLE_SOURCE,
+                        max_width: 500.0,
+                        create: |window, cx| {
+                            preview_view(
+                                "combobox-multiple",
+                                |_| crate::previews::combobox::multiple::MultipleCombobox::new(),
+                                window,
+                                cx,
+                            )
+                        },
                     },
-                }],
+                ],
                 summary: "An editable input for selecting options from a filtered list.",
                 guidelines: &[
+                    "Run cargo kinu add icon to install the local ui::icon utility used by these examples.",
                     "Store the query, selected value and open state in application state.",
                     "Give the input an accessible name. Typing filters options without moving keyboard focus.",
                 ],
@@ -3119,10 +3242,11 @@ impl GalleryPage {
             }),
             Self::ContextMenu => Some(&ComponentDocs {
                 example: None,
-                installation: None,
+                installation: Some(PRIMITIVE_ICON_INSTALLATION),
                 manual: None,
                 previews: &[
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "main-preview",
                         title: "Default",
                         description: "",
@@ -3138,6 +3262,7 @@ impl GalleryPage {
                         },
                     },
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "submenu-preview",
                         title: "Submenu",
                         description: "Group related actions in nested menus.",
@@ -3158,6 +3283,7 @@ impl GalleryPage {
                 ],
                 summary: "A list of actions opened from a context region.",
                 guidelines: &[
+                    "Run cargo kinu add icon to install the local ui::icon utility used by these examples.",
                     "Store the open value in application state.",
                     "Use on_invoke to handle commands. Disabled items remain discoverable and cannot be invoked.",
                 ],
@@ -3203,9 +3329,10 @@ impl GalleryPage {
             }),
             Self::NavigationMenu => Some(&ComponentDocs {
                 example: None,
-                installation: None,
+                installation: Some(PRIMITIVE_ICON_INSTALLATION),
                 manual: None,
                 previews: &[PreviewDefinition {
+                    frame: PreviewFrame::Standard,
                     id: "main-preview",
                     title: "Default",
                     description: "",
@@ -3222,6 +3349,7 @@ impl GalleryPage {
                 }],
                 summary: "Navigation links grouped into disclosure panels.",
                 guidelines: &[
+                    "Run cargo kinu add icon to install the local ui::icon utility used by these examples.",
                     "Keep the open panel ID in application state.",
                     "Use ordinary Tab navigation for links. Opening a panel leaves focus on its trigger; Tab moves into its content.",
                 ],
@@ -3261,9 +3389,10 @@ impl GalleryPage {
             }),
             Self::Menubar => Some(&ComponentDocs {
                 example: None,
-                installation: None,
+                installation: Some(PRIMITIVE_ICON_INSTALLATION),
                 manual: None,
                 previews: &[PreviewDefinition {
+                    frame: PreviewFrame::Standard,
                     id: "main-preview",
                     title: "Default",
                     description: "",
@@ -3280,6 +3409,7 @@ impl GalleryPage {
                 }],
                 summary: "A horizontal bar of command menus.",
                 guidelines: &[
+                    "Run cargo kinu add icon to install the local ui::icon utility used by these examples.",
                     "Keep the open menu ID in application state.",
                     "Use arrow keys to move between menus. Each menu shares the command-menu input rules.",
                 ],
@@ -3319,10 +3449,11 @@ impl GalleryPage {
             }),
             Self::Menu => Some(&ComponentDocs {
                 example: None,
-                installation: None,
+                installation: Some(PRIMITIVE_ICON_INSTALLATION),
                 manual: None,
                 previews: &[
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "main-preview",
                         title: "Default",
                         description: "",
@@ -3338,6 +3469,7 @@ impl GalleryPage {
                         },
                     },
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "submenu-preview",
                         title: "Submenu",
                         description: "Group related actions in nested menus.",
@@ -3353,6 +3485,7 @@ impl GalleryPage {
                         },
                     },
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "checkbox-preview",
                         title: "Checkbox items",
                         description: "Toggle multiple options without closing the menu.",
@@ -3368,6 +3501,7 @@ impl GalleryPage {
                         },
                     },
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "radio-preview",
                         title: "Radio items",
                         description: "Choose one option without closing the menu.",
@@ -3383,6 +3517,7 @@ impl GalleryPage {
                         },
                     },
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "long-list-preview",
                         title: "Long list",
                         description: "Scroll through commands with the pointer or keyboard.",
@@ -3400,6 +3535,7 @@ impl GalleryPage {
                 ],
                 summary: "A list of actions opened by a button.",
                 guidelines: &[
+                    "Run cargo kinu add icon to install the local ui::icon utility used by these examples.",
                     "Store the open value in application state.",
                     "Use on_invoke to handle commands. Disabled items remain discoverable and cannot be invoked.",
                 ],
@@ -3466,6 +3602,7 @@ impl GalleryPage {
                 installation: None,
                 manual: None,
                 previews: &[PreviewDefinition {
+                    frame: PreviewFrame::Standard,
                     id: "main-preview",
                     title: "Default",
                     description: "",
@@ -3521,9 +3658,10 @@ impl GalleryPage {
             }),
             Self::Tooltip => Some(&ComponentDocs {
                 example: None,
-                installation: None,
+                installation: Some(PRIMITIVE_ICON_INSTALLATION),
                 manual: None,
                 previews: &[PreviewDefinition {
+                    frame: PreviewFrame::Standard,
                     id: "main-preview",
                     title: "Default",
                     description: "",
@@ -3540,6 +3678,7 @@ impl GalleryPage {
                 }],
                 summary: "A popup that appears when an element is hovered or focused, showing a hint for sighted users.",
                 guidelines: &[
+                    "Run cargo kinu add icon to install the local ui::icon utility used by these examples.",
                     "Keep normal trigger navigation and provide an accessible name.",
                     "Keep preview content supplementary and available at its destination.",
                 ],
@@ -3576,6 +3715,7 @@ impl GalleryPage {
                 installation: None,
                 manual: None,
                 previews: &[PreviewDefinition {
+                    frame: PreviewFrame::Standard,
                     id: "main-preview",
                     title: "Default",
                     description: "",
@@ -3634,6 +3774,7 @@ impl GalleryPage {
                 manual: None,
                 previews: &[
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "main-preview",
                         title: "Default",
                         description: "",
@@ -3651,6 +3792,7 @@ impl GalleryPage {
                         },
                     },
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "popover-schedule-preview",
                         title: "Notification schedule",
                         description: "Choose a notification frequency. Reopening focuses the selected frequency. Tab moves between the options and Close dismisses the popup without changing your preference.",
@@ -3756,10 +3898,11 @@ impl GalleryPage {
                 example: None,
             }),
             Self::Select => Some(&ComponentDocs {
-                installation: None,
+                installation: Some(PRIMITIVE_ICON_INSTALLATION),
                 manual: None,
                 summary: "A form control for choosing values from a predefined list.",
                 guidelines: &[
+                    "Run cargo kinu add icon to install the local ui::icon utility used by these examples.",
                     "Provide a visible FieldLabel or an accessibility_label for the trigger.",
                     "Keep value and open state in the view. Accept a requested change by updating that state.",
                     "Use Selection::Single for one value or Selection::Multiple for an ordered set. Multiple selection keeps the popup open while options are toggled.",
@@ -3904,6 +4047,7 @@ impl GalleryPage {
                 example: None,
                 previews: &[
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "main-preview",
                         title: "Default",
                         description: "",
@@ -3919,6 +4063,7 @@ impl GalleryPage {
                         },
                     },
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "select-multiple-preview",
                         title: "Multiple selection",
                         description: "",
@@ -3934,6 +4079,7 @@ impl GalleryPage {
                         },
                     },
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "select-object-values-preview",
                         title: "Object values",
                         description: "",
@@ -3951,6 +4097,7 @@ impl GalleryPage {
                         },
                     },
                     PreviewDefinition {
+                        frame: PreviewFrame::Standard,
                         id: "select-grouped-preview",
                         title: "Grouped",
                         description: "",
@@ -3971,6 +4118,7 @@ impl GalleryPage {
                 installation: None,
                 manual: None,
                 previews: &[PreviewDefinition {
+                    frame: PreviewFrame::Standard,
                     id: "main-preview",
                     title: "Default",
                     description: "",
@@ -4033,13 +4181,6 @@ impl ThemeMode {
             Self::Dark => "Dark",
         }
     }
-    fn next(self) -> Self {
-        match self {
-            Self::System => Self::Light,
-            Self::Light => Self::Dark,
-            Self::Dark => Self::System,
-        }
-    }
     fn native_appearance(self) -> Option<gpui::WindowAppearance> {
         match self {
             Self::System => None,
@@ -4052,6 +4193,25 @@ impl ThemeMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeaderMenu {
+    Color,
+    Theme,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeaderChoice {
+    Color(usize),
+    Theme(ThemeMode),
+}
+impl HeaderChoice {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Color(index) => crate::component_catalog::COLOR_NAMES[index],
+            Self::Theme(mode) => mode.label(),
+        }
+    }
+}
+
 /// Tokens for documentation chrome only; examples never read this type.
 #[derive(Clone, Copy)]
 struct PageTheme {
@@ -4061,8 +4221,6 @@ struct PageTheme {
     subtle: gpui::Rgba,
     border: gpui::Hsla,
     code_surface: gpui::Rgba,
-    selected: gpui::Rgba,
-    focus: gpui::Rgba,
 }
 impl PageTheme {
     fn new(dark: bool) -> Self {
@@ -4074,8 +4232,6 @@ impl PageTheme {
                 subtle: rgb(0x999999),
                 border: hsla(0., 0., 1., 0.12),
                 code_surface: rgb(0x131313),
-                selected: rgb(0x292929),
-                focus: rgb(0xe6e6e6),
             }
         } else {
             Self {
@@ -4085,41 +4241,8 @@ impl PageTheme {
                 subtle: rgb(0x8c8c8c),
                 border: hsla(0., 0., 0., 0.08),
                 code_surface: rgb(0xfcfcfc),
-                selected: rgb(0xf0f0f0),
-                focus: rgb(0x2e2e2e),
             }
         }
-    }
-    /// Header controls use the documentation site's focus outline, independently of demo styles.
-    fn header_control(
-        self,
-        id: &'static str,
-        label: impl Into<gpui::SharedString>,
-    ) -> kinu_ui::Button {
-        let label = label.into();
-        kinu_ui::Button::new(id)
-            .accessibility_label(label.clone())
-            .h(px(32.))
-            .px(px(12.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .border_1()
-            .border_color(transparent_black())
-            .rounded(px(6.))
-            .text_color(self.foreground)
-            .text_size(px(15.))
-            .font_weight(gpui::FontWeight::NORMAL)
-            .line_height(px(22.))
-            .active(move |style| style.text_color(self.subtle))
-            .focus_visible(move |style| {
-                style
-                    .outline_width(px(2.))
-                    .outline_color(self.focus)
-                    .outline_offset(px(-1.))
-            })
-            .child(label)
     }
 }
 
@@ -4163,7 +4286,7 @@ struct Gallery {
     preview_card_builds: std::cell::RefCell<std::collections::HashMap<&'static str, usize>>,
     component_search: gpui::SharedString,
     theme_mode: ThemeMode,
-    component_style: usize,
+    header_menu: Option<HeaderMenu>,
     component_color: usize,
     preview_theme: PreviewTheme,
     page_theme: PageTheme,
@@ -4172,6 +4295,7 @@ struct Gallery {
     expanded: bool,
     scale_clicks: u32,
     scale_slider_value: kinu_ui::SliderValue,
+    rich_text: gpui::RichTextState,
 
     started_at: Instant,
 }
@@ -4186,7 +4310,7 @@ impl Render for Gallery {
         self.prepare_document(cx);
         let document = match page.layer() {
             GalleryLayer::Primitives => self.flow_document(window, cx),
-            GalleryLayer::Components => self.virtual_document(cx),
+            GalleryLayer::Components | GalleryLayer::Utilities => self.virtual_document(cx),
         };
         let results = GalleryPage::search_results(&self.component_search, page.layer().pages());
         let first_result = results.first().copied();
@@ -4194,22 +4318,16 @@ impl Render for Gallery {
             .use_keyed_state("gallery-search-focus", cx, |_, cx| cx.focus_handle())
             .read(cx)
             .clone();
-        let search = kinu_ui::Input::new("gallery-search-input", self.component_search.clone())
-            .accessibility_label("Search components")
-            .placeholder("Search components…")
+        let (search_label, search_placeholder, search_empty) = match page.layer() {
+            GalleryLayer::Utilities => ("Search utilities", "Search utilities…", "No utilities found."),
+            _ => ("Search components", "Search components…", "No components found."),
+        };
+        let search = crate::components::input::Input::new("gallery-search-input", self.component_search.clone())
+            .tokens(crate::page_component_theme::presentation())
+            .accessibility_label(search_label)
+            .placeholder(search_placeholder)
             .track_focus(&search_focus)
             .w_full()
-            .h(px(32.))
-            .px(px(10.))
-            .border_1()
-            .rounded(px(6.))
-            .border_color(page_theme.border)
-            .bg(page_theme.code_surface)
-            .text_color(page_theme.foreground)
-            .text_size(px(13.))
-            .line_height(px(20.))
-            .placeholder_color(page_theme.subtle)
-            .focus(|style| style.border_color(page_theme.focus))
             .on_change(cx.listener(|demo, value: &gpui::SharedString, _, cx| {
                 demo.component_search = value.clone();
                 cx.notify();
@@ -4245,7 +4363,7 @@ impl Render for Gallery {
             .text_color(page_theme.foreground)
             .font_family(".SystemUIFont")
             .text_size(px(14.))
-            .child(self.header(page.layer(), cx))
+            .child(self.header(page.layer(), window, cx))
             .child(
                 div()
                     .flex()
@@ -4274,37 +4392,58 @@ impl Render for Gallery {
                                     .min_h_0()
                                     .flex()
                                     .flex_col()
-                                    .when(
-                                        results.iter().any(|item| *item != GalleryPage::Rendering),
-                                        |body| {
-                                            body.child(
-                                                div()
-                                                    .px_6()
-                                                    .pt_3()
-                                                    .pb_2()
-                                                    .flex_none()
-                                                    .debug_selector(|| {
-                                                        "gallery-components-heading".into()
-                                                    })
-                                                    .text_size(px(13.))
-                                                    .text_color(page_theme.subtle)
-                                                    .child(page.layer().label()),
-                                            )
-                                            .children(
-                                                results
+                                    .children(
+                                        ["Primitives", "Components", "Utilities"]
+                                            .into_iter()
+                                            .filter_map(|group| {
+                                                let items: Vec<_> = results
                                                     .iter()
                                                     .copied()
-                                                    .filter(|item| *item != GalleryPage::Rendering)
-                                                    .map(|item| {
-                                                        self.navigation_item(item, page).on_click(
-                                                            cx.listener(move |demo, _, _, cx| {
-                                                                demo.page = item;
-                                                                cx.notify();
-                                                            }),
+                                                    .filter(|item| {
+                                                        *item != GalleryPage::Rendering
+                                                            && item.navigation_group() == group
+                                                    })
+                                                    .collect();
+                                                if items.is_empty() {
+                                                    return None;
+                                                }
+                                                Some(
+                                                    div()
+                                                        .debug_selector(|| "gallery-navigation-content".into())
+                                                        .flex()
+                                                        .flex_col()
+                                                        .flex_none()
+                                                        .child(
+                                                            div()
+                                                                .id(gpui::SharedString::from(
+                                                                    format!(
+                                                                        "navigation-group-{group}"
+                                                                    ),
+                                                                ))
+                                                                .px_6()
+                                                                .pt_3()
+                                                                .pb_2()
+                                                                .role(gpui::Role::Heading)
+                                                                .aria_level(2)
+                                                                .aria_label(group)
+                                                                .debug_selector(move || {
+                                                                    "gallery-components-heading".into()
+                                                                })
+                                                                .text_size(px(13.))
+                                                                .text_color(page_theme.subtle)
+                                                                .child(group),
                                                         )
-                                                    }),
-                                            )
-                                        },
+                                                        .children(items.into_iter().map(|item| {
+                                                            self.navigation_item(item, page)
+                                                                .on_click(cx.listener(
+                                                                    move |demo, _, _, cx| {
+                                                                        demo.page = item;
+                                                                        cx.notify();
+                                                                    },
+                                                                ))
+                                                        })),
+                                                )
+                                            }),
                                     )
                                     .when(results.contains(&GalleryPage::Rendering), |body| {
                                         body.child(
@@ -4333,10 +4472,11 @@ impl Render for Gallery {
                                                 .debug_selector(|| "gallery-search-empty".into())
                                                 .text_size(px(13.))
                                                 .text_color(page_theme.muted)
-                                                .child("No components found."),
+                                                .child(search_empty),
                                         )
                                     })
                                     .id("gallery-navigation")
+                                    .debug_selector(|| "gallery-navigation-viewport".into())
                                     .overflow_y_scroll(),
                             ),
                     )
@@ -4351,10 +4491,12 @@ impl Gallery {
         cx.set_window_appearance(mode.native_appearance());
         kinu_ui::ColorScheme::set_override(mode.color_scheme(), cx);
     }
+    fn component_font(&self) -> &'static str {
+        "Inter Variable"
+    }
     fn apply_component_presentation(&self, cx: &mut gpui::App) {
-        crate::component_catalog::select_style(self.component_style, cx);
         crate::component_catalog::palette(self.component_color)
-            .with_font_sans(crate::component_catalog::font(self.component_style))
+            .with_font_sans(self.component_font())
             .apply(cx);
     }
     fn prepare_document(&mut self, cx: &mut Context<Self>) {
@@ -4363,12 +4505,31 @@ impl Gallery {
             .as_ref()
             .is_none_or(|document| document.page != self.page)
         {
-            self.document = Some(GalleryDocument::new(self.page, self.component_style, cx));
-        }
-        let document = self.document.as_mut().expect("Document has been created");
-        if document.style != self.component_style {
-            document.style = self.component_style;
-            document.list.remeasure();
+            if matches!(self.page.layer(), GalleryLayer::Components | GalleryLayer::Utilities) {
+                let font = self.component_font();
+                let palette = crate::theme::ThemePalette::current(cx);
+                if palette.light.font_sans.as_ref() != font || palette.dark.font_sans.as_ref() != font {
+                    palette.clone().with_font_sans(font).apply(cx);
+                }
+            }
+            if let Some(document) = &self.document {
+                document.set_sidebar_comparison_visible(false, cx);
+            }
+            let document = GalleryDocument::new(self.page, cx);
+            let gallery = cx.entity().downgrade();
+            document.list.set_scroll_handler(move |event, _, cx| {
+                if let Some(gallery) = gallery.upgrade() {
+                    gallery.update(cx, |gallery, cx| {
+                        if let Some(document) = &gallery.document {
+                            if document.sidebar_comparison().is_some() {
+                                let index = document.preview_index("flow-sidebar_comparison");
+                                document.set_sidebar_comparison_visible(event.visible_range.contains(&index), cx);
+                            }
+                        }
+                    });
+                }
+            });
+            self.document = Some(document);
         }
     }
     fn preview_element(
@@ -4413,21 +4574,38 @@ impl Gallery {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let page = self.page;
-        let (preview, source) = if page == GalleryPage::Rendering {
-            (self.preview_rendering(cx), rendering_preview_source())
+        let preview = if page == GalleryPage::Rendering {
+            self.preview_rendering(cx)
         } else {
             let definition = page
                 .docs()
                 .and_then(|docs| docs.previews.first())
                 .expect("Documentation pages must register a compiled preview");
-            (
-                self.preview_element(definition, window, cx),
-                definition.source.to_owned(),
-            )
+            self.preview_element(definition, window, cx)
         };
-        self.preview_card("main-preview", page, preview, source, window, cx)
+        let card = self.preview_card("main-preview", page, preview, window, cx)
+            .into_any_element();
+        if page != GalleryPage::ComponentSidebar {
+            return card;
+        }
+        let playground = window.use_keyed_state("flow-sidebar-playground", cx, |_, cx| {
+            components::sidebar_playground::SidebarPlaygroundPreview::new(cx)
+        });
+        let controls = window.use_keyed_state("flow-sidebar-playground-controls", cx, |_, cx| {
+            components::sidebar_playground::SidebarPlaygroundControls::new(playground.clone(), cx)
+        });
+        let wide = window.viewport_size().width >= px(1280.);
+        div()
+            .w_full()
+            .flex()
+            .when(!wide, |layout| layout.flex_col())
+            .gap(px(24.))
+            .child(div().flex_1().min_w_0().child(card))
+            .child(div().when(wide, |rail| rail.w(px(256.)).flex_shrink_0())
+                .when(!wide, |rail| rail.w_full()).child(controls))
             .into_any_element()
     }
+
     fn flow_document(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let page = self.page;
         let preview = self.main_document_preview(window, cx);
@@ -4450,7 +4628,8 @@ impl Gallery {
     fn virtual_document(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let document = self.document.as_ref().expect("Document is prepared");
         let gallery = cx.entity().downgrade();
-        gpui::list(document.list.clone(), move |index, window, cx| {
+        let observed = gallery.clone();
+        let list = gpui::list(document.list.clone(), move |index, window, cx| {
             gallery
                 .update(cx, |gallery, cx| {
                     gallery.document_section(index, window, cx)
@@ -4458,8 +4637,24 @@ impl Gallery {
                 .expect("Gallery owns its document")
         })
         .with_sizing_behavior(gpui::ListSizingBehavior::Auto)
-        .size_full()
-        .into_any_element()
+        .size_full();
+        // The outer observer runs after list prepaint, including programmatic scroll and resize.
+        div().size_full().child(list).on_prepainted(move |_, _, cx| {
+            if let Some(gallery) = observed.upgrade() {
+                gallery.update(cx, |gallery, cx| {
+                    if let Some(document) = &gallery.document {
+                        if document.sidebar_comparison().is_some() {
+                            let index = document.preview_index("flow-sidebar_comparison");
+                            let visible = document.list.bounds_for_item(index).is_some_and(|bounds| {
+                                let intersection = bounds.intersect(&document.list.viewport_bounds());
+                                intersection.size.width > px(0.) && intersection.size.height > px(0.)
+                            });
+                            document.set_sidebar_comparison_visible(visible, cx);
+                        }
+                    }
+                });
+            }
+        }).into_any_element()
     }
     fn document_section(
         &mut self,
@@ -4501,7 +4696,95 @@ impl Gallery {
             .into_any_element()
     }
 
-    fn header(&self, layer: GalleryLayer, cx: &mut Context<Self>) -> impl IntoElement {
+    fn header_select(
+        &self,
+        menu: HeaderMenu,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        use crate::page_select::{SelectStyle, select};
+        use kinu_ui::{SelectItem, Selection};
+        let (id, label, selected, choices, width) = match menu {
+            HeaderMenu::Color => (
+                "component-color",
+                "Base color",
+                HeaderChoice::Color(self.component_color),
+                (0..crate::component_catalog::COLOR_NAMES.len())
+                    .map(HeaderChoice::Color)
+                    .collect::<Vec<_>>(),
+                128.,
+            ),
+            HeaderMenu::Theme => (
+                "theme-mode",
+                "Theme",
+                HeaderChoice::Theme(self.theme_mode),
+                [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark]
+                    .into_iter()
+                    .map(HeaderChoice::Theme)
+                    .collect(),
+                112.,
+            ),
+        };
+        let mut control = select(
+            id,
+            Selection::Single(Some(selected)),
+            self.header_menu == Some(menu),
+            SelectStyle::new(crate::page_component_theme::presentation()),
+            window,
+            cx,
+        )
+        .accessibility_label(label)
+        .trigger_style(gpui::StyleRefinement::default().w(px(width)));
+        for choice in choices {
+            control = control.item(SelectItem::new(
+                format!("{id}-{}", choice.label()),
+                choice,
+                choice.label(),
+            ));
+        }
+        let view = cx.entity().downgrade();
+        let selection_view = view.clone();
+        div()
+            .debug_selector(move || format!("header-{id}").into())
+            .child(
+                control
+                    .on_open_change(move |open, _, _, cx| {
+                        if let Some(view) = view.upgrade() {
+                            view.update(cx, |gallery, cx| {
+                                if open {
+                                    gallery.header_menu = Some(menu);
+                                } else if gallery.header_menu == Some(menu) {
+                                    gallery.header_menu = None;
+                                }
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .on_value_change(move |selected, _, _, cx| {
+                        let Selection::Single(Some(choice)) = selected else {
+                            return;
+                        };
+                        if let Some(view) = selection_view.upgrade() {
+                            view.update(cx, |gallery, cx| {
+                                match choice {
+                                    HeaderChoice::Color(index) => {
+                                        gallery.component_color = *index;
+                                        gallery.apply_component_presentation(cx);
+                                    }
+                                    HeaderChoice::Theme(mode) => gallery.set_theme_mode(*mode, cx),
+                                }
+                                cx.notify();
+                            });
+                        }
+                    }),
+            )
+    }
+    fn header(
+        &self,
+        layer: GalleryLayer,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = self.page_theme;
         div()
             .debug_selector(|| "gallery-header".into())
@@ -4521,7 +4804,7 @@ impl Gallery {
                     .role(gpui::Role::Image)
                     .aria_label("Kinu")
                     .w(px(72.))
-                    .h(px(72. * 91. / 283.))
+                    .h(px(72. * 81. / 313.))
                     .flex_none()
                     .child(
                         gpui::svg()
@@ -4531,76 +4814,38 @@ impl Gallery {
                     ),
             )
             .children(
-                [GalleryLayer::Primitives, GalleryLayer::Components]
+                [GalleryLayer::Primitives, GalleryLayer::Components, GalleryLayer::Utilities]
                     .into_iter()
                     .map(|destination| {
-                        theme
-                            .header_control(
-                                match destination {
-                                    GalleryLayer::Primitives => "nav-primitives",
-                                    GalleryLayer::Components => "nav-components",
-                                },
-                                destination.label(),
-                            )
-                            .text_color(if layer == destination {
-                                theme.foreground
-                            } else {
-                                theme.muted
-                            })
-                            .on_click(cx.listener(move |gallery, _, _, cx| {
+                        crate::page_button::Button::new(match destination {
+                            GalleryLayer::Primitives => "nav-primitives",
+                            GalleryLayer::Components => "nav-components",
+                            GalleryLayer::Utilities => "nav-utilities",
+                        })
+                        .tokens(crate::page_component_theme::presentation())
+                        .label(destination.label())
+                        .variant(crate::page_button::ButtonVariant::Ghost)
+                        .text_color(if layer == destination {
+                            theme.foreground
+                        } else {
+                            theme.muted
+                        })
+                        .on_click(cx.listener(
+                            move |gallery, _, _, cx| {
                                 gallery.page = destination.landing();
+                                gallery.header_menu = None;
                                 gallery.component_search = "".into();
                                 cx.notify();
-                            }))
+                            },
+                        ))
                     }),
             )
             .child(div().flex_1())
-            .when(layer == GalleryLayer::Components, |header| {
+            .when(matches!(layer, GalleryLayer::Components | GalleryLayer::Utilities), |header| {
                 header
-                    .child(
-                        theme
-                            .header_control(
-                                "component-style",
-                                crate::component_catalog::STYLE_NAMES[self.component_style],
-                            )
-                            .accessibility_label(format!(
-                                "Component style: {}",
-                                crate::component_catalog::STYLE_NAMES[self.component_style]
-                            ))
-                            .on_click(cx.listener(|gallery, _, _, cx| {
-                                gallery.component_style = (gallery.component_style + 1)
-                                    % crate::component_catalog::STYLE_NAMES.len();
-                                gallery.apply_component_presentation(cx);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        theme
-                            .header_control(
-                                "component-color",
-                                crate::component_catalog::COLOR_NAMES[self.component_color],
-                            )
-                            .accessibility_label(format!(
-                                "Base color: {}",
-                                crate::component_catalog::COLOR_NAMES[self.component_color]
-                            ))
-                            .on_click(cx.listener(|gallery, _, _, cx| {
-                                gallery.component_color = (gallery.component_color + 1)
-                                    % crate::component_catalog::COLOR_NAMES.len();
-                                gallery.apply_component_presentation(cx);
-                                cx.notify();
-                            })),
-                    )
+                    .child(self.header_select(HeaderMenu::Color, window, cx))
             })
-            .child(
-                theme
-                    .header_control("theme-mode", self.theme_mode.label())
-                    .accessibility_label(format!("Theme: {}", self.theme_mode.label()))
-                    .on_click(cx.listener(|gallery, _, _, cx| {
-                        gallery.set_theme_mode(gallery.theme_mode.next(), cx);
-                        cx.notify();
-                    })),
-            )
+            .child(self.header_select(HeaderMenu::Theme, window, cx))
     }
     fn new() -> Self {
         Self {
@@ -4609,7 +4854,7 @@ impl Gallery {
             preview_card_builds: Default::default(),
             component_search: "".into(),
             theme_mode: ThemeMode::System,
-            component_style: 0,
+            header_menu: None,
             component_color: 0,
             preview_theme: PreviewTheme::new(false),
             page_theme: PageTheme::new(false),
@@ -4618,6 +4863,7 @@ impl Gallery {
             expanded: false,
             scale_clicks: 0,
             scale_slider_value: kinu_ui::SliderValue::Single(25.),
+            rich_text: gpui::RichTextState::default(),
 
             started_at: Instant::now(),
         }
@@ -4625,6 +4871,19 @@ impl Gallery {
 
     fn preview_rendering(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let palette = self.preview_theme;
+        let mut inline_code = gpui::RichTextSpan::new("RichText");
+        inline_code.style.font_family = Some("JetBrains Mono".into());
+        inline_code.style.font_size = Some(px(12.).into());
+        inline_code.padding = gpui::Edges { top: px(1.2), right: px(3.6), bottom: px(1.2), left: px(3.6) };
+        inline_code.radius = px(4.);
+        inline_code.background = Some(palette.scene_header.into());
+        let inline_spans = [
+            gpui::RichTextSpan::new("Mixed-size inline text shares one baseline. "),
+            inline_code,
+            gpui::RichTextSpan::new(" keeps its rounded background while the paragraph wraps. "),
+            gpui::RichTextSpan::inline(size(px(16.), px(16.)), px(12.)),
+            gpui::RichTextSpan::new(" 日本語も同じ行に表示します。"),
+        ];
         let started_at = self.started_at;
         let expanded = self.expanded;
         let animated_scale = move |progress| {
@@ -4645,6 +4904,11 @@ impl Gallery {
             .size_full()
             .bg(palette.scene)
             .text_color(palette.scene_foreground)
+            .child(
+                div().flex_none().max_w(px(360.)).px_4().py_3().text_size(px(13.)).line_height(px(20.))
+                    .child(gpui::RichText::new("mixed-inline-text", inline_spans).with_state(&self.rich_text)
+                        .inline_element(3, gpui::svg().data(include_bytes!("../assets/kinu.svg").as_slice()).size_full().text_color(palette.scene_foreground))),
+            )
             .child(
                 div()
                     .flex_none()
@@ -4943,7 +5207,6 @@ impl Gallery {
         id: &'static str,
         page: GalleryPage,
         preview: gpui::AnyElement,
-        source: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -4961,11 +5224,25 @@ impl Gallery {
                 .expect("Documentation preview definition")
                 .max_width
         };
+        let frame = definition.map_or(PreviewFrame::Standard, |definition| definition.frame);
+        let (horizontal_padding, vertical_padding) = frame.padding();
         let page_theme = self.page_theme;
         let example_theme = self.preview_theme;
         let (preview_background, preview_foreground) = match page.layer() {
             GalleryLayer::Primitives => (example_theme.background, example_theme.foreground),
-            GalleryLayer::Components => {
+            GalleryLayer::Components | GalleryLayer::Utilities
+                if matches!(page.navigation_group(), "Components" | "Utilities") => {
+                let tokens = components::tokens::ComponentTheme::current(cx);
+                let colors = tokens.extras(
+                    if kinu_ui::ColorScheme::current(window, cx) == kinu_ui::ColorScheme::Dark {
+                        components::tokens::ThemeScheme::Dark
+                    } else {
+                        components::tokens::ThemeScheme::Light
+                    },
+                );
+                (colors.background.into(), colors.foreground.into())
+            }
+            GalleryLayer::Components | GalleryLayer::Utilities => {
                 let palette = crate::theme::ThemePalette::current(cx);
                 let theme =
                     if kinu_ui::ColorScheme::current(window, cx) == kinu_ui::ColorScheme::Dark {
@@ -4988,8 +5265,14 @@ impl Gallery {
         let source_list = document.list.clone();
         let source_index = document.preview_index(id);
         let expanded = *code_state.read(cx);
-        let copy_source = source.clone();
-        div()
+        let source = document
+            .preview_sources
+            .get(id)
+            .expect("Preview source must exist");
+        let block = source.block.clone();
+        div().flex().flex_col().gap_3()
+            .child(div()
+            .debug_selector(move || format!("{id}-preview-surface"))
             .border_1()
             .border_color(page_theme.border)
             .rounded(px(12.))
@@ -5021,8 +5304,8 @@ impl Gallery {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .px_6()
-                            .py_8()
+                            .px(px(horizontal_padding))
+                            .py(px(vertical_padding))
                     })
                     .child(
                         div()
@@ -5031,63 +5314,25 @@ impl Gallery {
                             .flex_col()
                             .items_center()
                             .max_w(px(max_width))
+                            .when(frame == PreviewFrame::Viewport, |inner| inner.max_w_full())
                             .when(page == GalleryPage::Rendering, |inner| {
                                 inner.max_w_full().h_full()
                             })
                             .child(preview),
                     ),
             )
-            .child(
-                div()
-                    .h(px(36.))
-                    .px_4()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .debug_selector(move || format!("{id}-source-header"))
-                    .border_t_1()
-                    .border_b_1()
-                    .border_color(page_theme.border)
-                    .bg(page_theme.code_surface)
-                    .font_family("Courier")
-                    .text_size(px(13.))
-                    .child("Rust")
-                    .child(
-                        self.page_button(format!("{id}-copy-source"), "Copy")
-                            .accessibility_label("Copy code")
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                    copy_source.clone(),
-                                ));
-                            }),
-                    ),
             )
             .child(
-                div()
-                    .w_full()
-                    .bg(page_theme.code_surface)
-                    .text_color(page_theme.foreground)
-                    .p_4()
-                    .font_family("Courier")
-                    .text_size(px(13.))
+                div().w_full().min_w_0()
+                    .debug_selector(move || format!("{id}-source-viewport"))
                     .child(
-                        div()
-                            .w_full()
-                            .whitespace_normal()
-                            .debug_selector(|| format!("{id}-source-line"))
-                            .child(
-                                source
-                                    .lines()
-                                    .take(if expanded { usize::MAX } else { 8 })
-                                    .collect::<Vec<_>>()
-                                    .join("\n"),
-                            ),
-                    )
-                    .flex()
-                    .flex_col()
-                    .id((id, page as usize))
-                    .debug_selector(|| format!("{id}-source-viewport"))
-                    .overflow_x_hidden(),
+                        div().w_full().min_w_0()
+                            .debug_selector(move || format!("{id}-source-line"))
+                            .child(crate::ui::code_block::CodeBlock::new(&block)
+                                .title("Rust").copy_button(true).wrap(true)
+                                .max_content_height(if expanded { px(480.) } else { px(160.) })
+                                .w_full()),
+                    ),
             )
             .child(
                 div()
@@ -5097,9 +5342,6 @@ impl Gallery {
                     .items_center()
                     .justify_end()
                     .debug_selector(move || format!("{id}-source-toggle"))
-                    .bg(page_theme.code_surface)
-                    .border_t_1()
-                    .border_color(page_theme.border)
                     .child(
                         self.page_button(
                             format!("{id}-source-toggle"),
@@ -5116,31 +5358,21 @@ impl Gallery {
             )
     }
 
-    fn documentation_code(&self, id: &'static str, source: &str) -> gpui::Stateful<gpui::Div> {
-        let theme = self.page_theme;
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .p_4()
-            .bg(theme.code_surface)
-            .border_1()
-            .border_color(theme.border)
-            .rounded(px(8.))
-            .font_family("Courier")
-            .text_size(px(13.))
-            .text_color(theme.foreground)
-            .child(
-                div()
-                    .w_full()
-                    .whitespace_normal()
-                    .debug_selector(move || format!("{id}-text"))
-                    .child(source.to_owned()),
-            )
-            .debug_selector(move || id.into())
-            .id(id)
-            .overflow_x_hidden()
+    fn documentation_code(
+        &self, id: &'static str, source: &str, max_height: Option<gpui::Pixels>, window: &mut Window, cx: &mut App,
+    ) -> gpui::Stateful<gpui::Div> {
+        let view = window.use_keyed_state((gpui::ElementId::from(("documentation-code", self.page as usize)), id), cx,
+            |_, cx| GalleryCode::new(source, max_height, cx));
+        if view.read(cx).source.full.as_ref() != source || view.read(cx).max_height != max_height {
+            view.update(cx, |view, cx| {
+                *view = GalleryCode::new(source, max_height, cx);
+                cx.notify();
+            });
+        }
+        div().w_full().min_w_0().id(id).debug_selector(move || id.into())
+            .child(div().w_full().min_w_0().debug_selector(move || format!("{id}-text")).child(view))
     }
+
     fn documentation(
         &mut self,
         page: GalleryPage,
@@ -5163,7 +5395,7 @@ impl Gallery {
     fn documentation_intro(
         &mut self,
         page: GalleryPage,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = self.page_theme;
@@ -5178,7 +5410,6 @@ impl Gallery {
             .text_color(theme.foreground)
             .when_some(docs.installation, |body, command| {
                 let source = if manual {
-                    let style = self.component_style;
                     let color = self.component_color;
                     let sources = &mut self
                         .document
@@ -5186,16 +5417,16 @@ impl Gallery {
                         .expect("Document is prepared")
                         .manual_sources;
                     sources
-                        .entry((style, color))
+                        .entry(color)
                         .or_insert_with(|| {
                             let environment = kinu_cli::SourceEnvironment::new(
-                                crate::component_catalog::STYLE_NAMES[style],
+                                "nova",
                                 crate::component_catalog::COLOR_NAMES[color],
                                 "theme",
                                 "ui",
                             )
                             .expect("Bundled preset must exist");
-                            let mut files = kinu_cli::component_sources(
+                            let mut files = component_manual_sources(
                                 docs.manual.expect("Manual item must exist"),
                                 &environment,
                             )
@@ -5208,7 +5439,7 @@ impl Gallery {
                     let command = command
                         .replace(
                             "{style}",
-                            crate::component_catalog::STYLE_NAMES[self.component_style],
+                            "nova",
                         )
                         .replace(
                             "{base_color}",
@@ -5220,7 +5451,6 @@ impl Gallery {
                     );
                     command
                 };
-                let copy_source = source.clone();
                 body.child(self.section_heading("installation", "Installation"))
                     .when(docs.manual.is_some(), |body| {
                         body.child(
@@ -5253,20 +5483,11 @@ impl Gallery {
                                         })
                                     }
                                 }))
-                                .child(div().flex_1())
-                                .child(self.page_button("install-copy", "Copy").on_click(
-                                    move |_, _, cx| {
-                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                            copy_source.clone(),
-                                        ))
-                                    },
-                                )),
+
                         )
                     })
                     .child(
-                        self.documentation_code("installation-code", &source)
-                            .max_h(px(360.))
-                            .overflow_y_scroll(),
+                        self.documentation_code("installation-code", &source, Some(px(360.)), window, cx),
                     )
             })
             .when(!docs.guidelines.is_empty(), |body| {
@@ -5274,8 +5495,8 @@ impl Gallery {
                     .children(docs.guidelines.iter().map(|text| div().child(*text)))
             })
             .child(self.section_heading("anatomy", "Anatomy"))
-            .child("Import the component and compose its parts:")
-            .child(self.documentation_code("anatomy-code", docs.anatomy))
+            .child(if self.page.layer() == GalleryLayer::Utilities { "Import the utility and apply it to your content:" } else { "Import the component and compose its parts:" })
+            .child(self.documentation_code("anatomy-code", docs.anatomy, None, window, cx))
             .when(docs.example.is_some() || docs.previews.len() > 1, |body| {
                 body.child(self.section_heading("examples", "Examples"))
             })
@@ -5287,7 +5508,7 @@ impl Gallery {
                         .child(example.title),
                 )
                 .child(example.description)
-                .child(self.documentation_code("example-code", example.code))
+                .child(self.documentation_code("example-code", example.code, None, window, cx))
             })
     }
 
@@ -5311,14 +5532,7 @@ impl Gallery {
                     .child(definition.title),
             )
             .child(definition.description)
-            .child(self.preview_card(
-                definition.id,
-                page,
-                preview,
-                definition.source.to_owned(),
-                window,
-                cx,
-            ))
+            .child(self.preview_card(definition.id, page, preview, window, cx))
             .into_any_element()
     }
 
@@ -5370,45 +5584,27 @@ impl Gallery {
         &self,
         id: impl Into<gpui::ElementId>,
         label: impl Into<gpui::SharedString>,
-    ) -> kinu_ui::Button {
-        let theme = self.page_theme;
+    ) -> crate::page_button::Button {
         let label = label.into();
-        kinu_ui::Button::new(id)
+        crate::page_button::Button::new(id)
+            .tokens(crate::page_component_theme::presentation())
             .accessibility_label(label.clone())
-            .child(label)
-            .h(px(28.))
-            .px_2()
-            .flex()
-            .items_center()
-            .justify_center()
-            .border_1()
-            .border_color(theme.border)
-            .rounded(px(6.))
-            .text_color(theme.foreground)
-            .text_size(px(13.))
-            .focus_visible(|style| style.border_color(theme.focus))
+            .label(label)
+            .variant(crate::page_button::ButtonVariant::Tertiary)
+            .size(crate::page_button::ButtonSize::Compact)
     }
-    fn navigation_item(&self, page: GalleryPage, active: GalleryPage) -> kinu_ui::Button {
-        let theme = self.page_theme;
-        kinu_ui::Button::new(("navigation", page as usize))
+    fn navigation_item(&self, page: GalleryPage, active: GalleryPage) -> crate::page_button::Button {
+        crate::page_button::Button::new(("navigation", page as usize))
+            .tokens(crate::page_component_theme::presentation())
             .accessibility_label(page.title())
+            .label(page.title())
+            .variant(crate::page_button::ButtonVariant::Ghost)
+            .size(crate::page_button::ButtonSize::Compact)
+            .active(page == active)
             .mx_4()
-            .px_2()
-            .h(px(28.))
-            .flex()
-            .items_center()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(transparent_black())
-            .bg(if page == active {
-                theme.selected
-            } else {
-                theme.content
-            })
-            .text_color(theme.foreground)
-            .focus_visible(|style| style.border_color(theme.focus))
-            .child(page.title())
+            .justify_start()
     }
+
 }
 
 pub fn run() {
@@ -5419,6 +5615,7 @@ pub fn run() {
                 .expect("Gallery HTTP client must initialize"),
         ));
         crate::theme::install(cx).expect("Application theme must load");
+        components::tokens::install_fonts(cx).expect("Bundled Flow font must load");
         cx.text_system()
             .add_fonts(crate::component_catalog::font_bytes())
             .expect("Bundled Kinu fonts must load");
@@ -5448,276 +5645,49 @@ pub fn run() {
 #[cfg(test)]
 mod gallery_tests {
     use super::*;
-    #[test]
-    fn anatomies_embed_their_compiled_modules() {
-        assert_eq!(
-            GalleryPage::Button.docs().unwrap().anatomy,
-            include_str!("previews/button/anatomy.rs")
-        );
-        assert_eq!(
-            GalleryPage::StyledButton.docs().unwrap().anatomy,
-            include_str!("previews/components/button/anatomy.rs")
-        );
-        let _ = crate::previews::button::anatomy::anatomy();
-        let _ = crate::previews::form::anatomy::anatomy();
-        let _ = crate::previews::toolbar::anatomy::anatomy();
-        let _ = crate::previews::field::anatomy::anatomy();
-        let _ = crate::previews::number_field::anatomy::anatomy();
-        let _ = crate::previews::accordion::anatomy::anatomy();
-        let _ = crate::previews::checkbox::anatomy::anatomy();
-        let _ = crate::previews::checkbox_group::anatomy::anatomy();
-        let _ = crate::previews::fieldset::anatomy::anatomy();
-        let _ = crate::previews::slider::anatomy::anatomy();
-        let _ = crate::previews::scroll_area::anatomy::anatomy();
-        let _ = crate::previews::radio_group::anatomy::anatomy();
-        let _ = crate::previews::input::anatomy::anatomy();
-        let _ = crate::previews::toggle_group::anatomy::anatomy();
-        let _ = crate::previews::avatar::anatomy::anatomy();
-        let _ = crate::previews::meter::anatomy::anatomy();
-        let _ = crate::previews::progress::anatomy::anatomy();
-        let _ = crate::previews::toggle::anatomy::anatomy();
-        let _ = crate::previews::separator::anatomy::anatomy();
-        let _ = crate::previews::select::anatomy::anatomy();
-        let _ = crate::previews::popover::anatomy::anatomy();
-        let _ = crate::previews::dialog::anatomy::anatomy();
-        let _ = crate::previews::combobox::anatomy::anatomy();
-        let _ = crate::previews::autocomplete::anatomy::anatomy();
-        let _ = crate::previews::preview_card::anatomy::anatomy();
-        let _ = crate::previews::drawer::anatomy::anatomy();
-        let _ = crate::previews::menu::anatomy::anatomy();
-        let _ = crate::previews::menubar::anatomy::anatomy();
-        let _ = crate::previews::navigation_menu::anatomy::anatomy();
-        let _ = crate::previews::context_menu::anatomy::anatomy();
-        let _ = crate::previews::toast::anatomy::anatomy();
-        let _ = crate::previews::otp_field::anatomy::anatomy();
-        let _ = crate::previews::tooltip::anatomy::anatomy();
-        let _ = crate::previews::alert_dialog::anatomy::anatomy();
-        let _ = crate::previews::tabs::anatomy::anatomy();
-        let _ = crate::previews::switch::anatomy::anatomy();
-        let _ = crate::previews::collapsible::anatomy::anatomy();
-        let _ = crate::previews::components::button::anatomy::anatomy();
-        assert_eq!(
-            GalleryPage::StyledSeparator.docs().unwrap().anatomy,
-            include_str!("previews/components/separator/anatomy.rs")
-        );
-        let _ = crate::previews::components::separator::anatomy::anatomy();
-        assert_eq!(
-            GalleryPage::StyledInput.docs().unwrap().anatomy,
-            include_str!("previews/components/input/anatomy.rs")
-        );
-        let _ = crate::previews::components::input::anatomy::anatomy();
+    fn settle_header_selection(visual: &mut gpui::VisualTestContext) {
+        visual.run_until_parked();
+        let delay = crate::page_component_theme::presentation().settings.timings.selection_acknowledgement_ms;
+        visual.executor().advance_clock(std::time::Duration::from_millis(delay));
+        visual.run_until_parked();
     }
-    #[test]
-    fn styled_examples_are_complete_copyable_view_files() {
-        let docs = GalleryPage::StyledButton.docs().unwrap();
-        assert_eq!(docs.previews.len(), 14);
-        assert_eq!(
-            docs.previews[0].source,
-            include_str!("previews/components/button/demo.rs")
-        );
-        let environment = kinu_cli::SourceEnvironment::new("sera", "taupe", "theme", "ui").unwrap();
-        let source = kinu_cli::component_sources(docs.manual.unwrap(), &environment)
-            .unwrap()
-            .remove(0);
-        assert!(source.contains("fn presentation("));
-        assert!(source.contains("font_family(theme.font_sans.clone())"));
-        assert!(!source.contains("include!("));
-        for preview in docs.previews {
-            assert!(preview.source.contains("impl Render for"));
-            assert!(preview.source.contains("pub fn new() -> Self"));
-            for forbidden in [
-                "kinu_gallery",
-                "component_catalog",
-                "PreviewTheme",
-                "PageTheme",
-                ".debug_selector",
-                "set_appearance",
-                "RenderingDemo",
-            ] {
-                assert!(
-                    !preview.source.contains(forbidden),
-                    "{} contains {forbidden}",
-                    preview.id
-                );
-            }
-        }
-    }
-    #[gpui::test]
-    fn input_styles_keep_their_field_metrics(cx: &mut gpui::TestAppContext) {
-        #[derive(serde::Deserialize)]
-        struct Reference {
-            height: f32,
-            shadow: bool,
-            padding_x: f32,
-            padding_y: f32,
-            font_size: f32,
-            line_height: f32,
-            radius_factor: f32,
-            ring_width: f32,
-            ring_alpha: f32,
-            fill_light: f32,
-            fill_dark: f32,
-            disabled_fill_light: Option<f32>,
-            disabled_fill_dark: Option<f32>,
-            invalid_border_light: f32,
-            invalid_border_dark: f32,
-            invalid_ring_light: f32,
-            invalid_ring_dark: f32,
-            border: String,
-            chrome: String,
-        }
-        let reference: std::collections::BTreeMap<String, Reference> =
-            serde_json::from_str(include_str!("../tests/fixtures/input-style-baseline.json"))
-                .unwrap();
-        cx.update(|cx| crate::theme::install(cx).unwrap());
-        let (_, cx) = cx.add_window_view(|_, _| Gallery::new());
-        for (index, name) in crate::component_catalog::STYLE_NAMES.iter().enumerate() {
-            let r = &reference[*name];
-            for scheme in [kinu_ui::ColorScheme::Light, kinu_ui::ColorScheme::Dark] {
-                for invalid in [false, true] {
-                    for disabled in [false, true] {
-                        cx.update(|window, cx| {
-                            crate::component_catalog::select_style(index, cx);
-                            kinu_ui::ColorScheme::set_override(Some(scheme), cx);
-                            let theme = crate::theme::Theme::current(window, cx);
-                            let dark = scheme == kinu_ui::ColorScheme::Dark;
-                            let p =
-                                crate::styled_input::presentation(invalid, disabled, window, cx);
-                            let mut expected = gpui::StyleRefinement::default()
-                                .w_full()
-                                .h(px(r.height))
-                                .rounded(px(theme.radius * r.radius_factor))
-                                .text_size(px(r.font_size))
-                                .line_height(gpui::relative(r.line_height));
-                            if r.chrome == "Underline" {
-                                expected = expected
-                                    .pt(px(r.padding_y + 1.))
-                                    .pb(px(r.padding_y))
-                                    .pl(px(r.padding_x + 1.))
-                                    .pr(px(r.padding_x + 1.))
-                                    .border_b(px(1.));
-                            } else {
-                                expected =
-                                    expected.px(px(r.padding_x)).py(px(r.padding_y)).border_1();
-                            }
-                            let normal_fill = if dark { r.fill_dark } else { r.fill_light };
-                            let fill = if disabled {
-                                if dark {
-                                    r.disabled_fill_dark
-                                } else {
-                                    r.disabled_fill_light
-                                }
-                            } else {
-                                None
-                            }
-                            .unwrap_or(normal_fill);
-                            expected = expected.bg(if fill == 0. {
-                                gpui::transparent_black()
-                            } else {
-                                theme.input.opacity(fill)
-                            });
-                            let edge = if invalid {
-                                theme.destructive.opacity(if dark {
-                                    r.invalid_border_dark
-                                } else {
-                                    r.invalid_border_light
-                                })
-                            } else if r.chrome == "Underline" || r.border == "Input" {
-                                theme.input.into()
-                            } else {
-                                gpui::transparent_black()
-                            };
-                            expected = expected.border_color(edge);
-                            if r.shadow {
-                                expected = expected.shadow(vec![gpui::BoxShadow::new(px(0.), px(1.), gpui::black().opacity(0.05)).blur_radius(px(2.))]);
-                            }
-                            assert_eq!(p.base.box_shadow, expected.box_shadow, "{name}");
-                            assert_eq!(p.base.size, expected.size, "{name}");
-                            assert_eq!(p.base.padding, expected.padding, "{name}");
-                            assert_eq!(p.base.border_widths, expected.border_widths, "{name}");
-                            assert_eq!(p.base.corner_radii, expected.corner_radii, "{name}");
-                            assert_eq!(p.base.background, expected.background, "{name}");
-                            assert_eq!(p.base.border_color, expected.border_color, "{name}");
-                            assert_eq!(p.base.text.font_size, expected.text.font_size, "{name}");
-                            assert_eq!(
-                                p.base.text.line_height, expected.text.line_height,
-                                "{name}"
-                            );
-                            let ring_color = if invalid {
-                                theme.destructive.opacity(if dark {
-                                    r.invalid_ring_dark
-                                } else {
-                                    r.invalid_ring_light
-                                })
-                            } else {
-                                theme.ring.opacity(r.ring_alpha)
-                            };
-                            if r.ring_width > 0. {
-                                let expected = gpui::StyleRefinement::default()
-                                    .outline_width(px(r.ring_width))
-                                    .outline_color(ring_color);
-                                assert_eq!(p.focus.outline_width, expected.outline_width, "{name}");
-                                assert_eq!(p.focus.outline_color, expected.outline_color, "{name}");
-                            }
-                        });
-                    }
-                }
-            }
-        }
-    }
-    #[test]
-    fn styled_input_examples_are_complete_copyable_view_files() {
-        let docs = GalleryPage::StyledInput.docs().unwrap();
-        assert_eq!(docs.previews.len(), 3);
-        let environment = kinu_cli::SourceEnvironment::new("sera", "taupe", "theme", "ui").unwrap();
-        let source = kinu_cli::component_sources("input", &environment)
-            .unwrap()
-            .remove(0);
-        assert!(source.contains("fn presentation("));
-        assert!(source.contains(".border_b(px(1.))"));
-        assert!(source.contains(".h(px(40.0))"));
-        assert!(!source.contains("include!("));
-        for preview in docs.previews {
-            assert!(preview.source.contains("impl Render for"));
-            assert!(preview.source.contains("pub fn new() -> Self"));
-            for forbidden in [
-                "kinu_gallery",
-                "component_catalog",
-                "PreviewTheme",
-                "PageTheme",
-                ".debug_selector",
-                "set_appearance",
-                "RenderingDemo",
-            ] {
-                assert!(
-                    !preview.source.contains(forbidden),
-                    "{} contains {forbidden}",
-                    preview.id
-                );
-            }
-        }
-    }
+
+
+
+
+
     #[gpui::test]
     fn offscreen_component_spinners_do_not_schedule_frames(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::theme::install(cx).expect("Valid gallery theme"));
         let (view, cx) = cx.add_window_view(|_, _| {
             let mut gallery = Gallery::new();
-            gallery.page = GalleryPage::StyledButton;
+            gallery.page = GalleryPage::ComponentButton;
             gallery
         });
         cx.simulate_resize(size(px(1000.), px(740.)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
+        // Initial measure_all lays out offscreen loading controls once; consume
+        // those one-time requests before checking ongoing offscreen frame demand.
         cx.update(|window, cx| {
-            assert_eq!(
-                window.simulate_next_frame(cx),
-                0,
-                "Spinners below the documentation viewport must not keep the whole page drawing"
-            );
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
         });
-        assert!(cx.debug_bounds("styled-spinner-preview-scope").is_none());
+        cx.run_until_parked();
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                assert_eq!(
+                    window.simulate_next_frame(cx),
+                    0,
+                    "Spinners below the documentation viewport must not keep the whole page drawing"
+                );
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("loading-preview-scope").is_none());
         view.update(cx, |gallery, cx| {
             let document = gallery.document.as_ref().unwrap();
-            let index = document.preview_index("styled-spinner-preview");
+            let index = document.preview_index("loading-preview");
             document.list.scroll_to_reveal_item(index);
             cx.notify();
         });
@@ -5736,7 +5706,7 @@ mod gallery_tests {
         observed_offset: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
     }
     impl Render for InstallationScrollTest {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let inner = self.inner.clone();
             let observed_offset = self.observed_offset.clone();
             div()
@@ -5753,7 +5723,7 @@ mod gallery_tests {
                             Gallery::new()
                                 .documentation_code(
                                     "installation-code",
-                                    include_str!("../../../registry/button.rs"),
+                                    include_str!("../../../registry/button.rs"), None, window, cx,
                                 )
                                 .max_h(px(360.))
                                 .overflow_y_scroll()
@@ -5765,7 +5735,7 @@ mod gallery_tests {
         }
     }
     #[gpui::test]
-    fn installation_manual_scrolls_inside_its_fixed_viewport(cx: &mut gpui::TestAppContext) {
+    fn uncapped_documentation_code_scrolls_inside_its_parent_viewport(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::theme::install(cx).expect("Valid gallery theme"));
         let inner = gpui::ScrollHandle::new();
         let outer = gpui::ScrollHandle::new();
@@ -5804,7 +5774,7 @@ mod gallery_tests {
         cx.update(|cx| crate::theme::install(cx).expect("Valid gallery theme"));
         let (view, cx) = cx.add_window_view(|_, _| {
             let mut gallery = Gallery::new();
-            gallery.page = GalleryPage::StyledButton;
+            gallery.page = GalleryPage::ComponentButton;
             gallery
         });
         cx.simulate_resize(size(px(1000.), px(740.)));
@@ -5834,7 +5804,13 @@ mod gallery_tests {
         });
         cx.update(|w, cx| w.draw(cx).clear(cx));
         let viewport = cx.debug_bounds("installation-code").unwrap();
-        let text = cx.debug_bounds("installation-code-text").unwrap();
+        let text_start = point(viewport.left() + px(20.), viewport.top() + px(24.));
+        let text_end = point(viewport.left() + px(160.), viewport.top() + px(64.));
+        cx.simulate_mouse_down(text_start, gpui::MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(text_end, Some(gpui::MouseButton::Left), Default::default());
+        cx.simulate_mouse_up(text_end, gpui::MouseButton::Left, Default::default());
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" });
+        let before_text = cx.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap());
         let logical = list.logical_scroll_top();
         for (touch_phase, amount) in [
             (gpui::TouchPhase::Started, 0.),
@@ -5850,7 +5826,14 @@ mod gallery_tests {
             });
         }
         assert_eq!(cx.debug_bounds("installation-code").unwrap(), viewport);
-        assert!(cx.debug_bounds("installation-code-text").unwrap().top() < text.top());
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        cx.simulate_mouse_down(text_start, gpui::MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(text_end, Some(gpui::MouseButton::Left), Default::default());
+        cx.simulate_mouse_up(text_end, gpui::MouseButton::Left, Default::default());
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" });
+        let after_text = cx.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap());
+        assert_ne!(after_text, before_text,
+            "The same selection coordinates must select later source after scrolling inside the fixed CodeBlock");
         assert_eq!(list.logical_scroll_top().item_ix, logical.item_ix);
         assert_eq!(
             list.logical_scroll_top().offset_in_item,
@@ -5886,7 +5869,7 @@ mod gallery_tests {
         cx.update(|cx| crate::theme::install(cx).expect("Valid gallery theme"));
         let (view, cx) = cx.add_window_view(|_, _| {
             let mut gallery = Gallery::new();
-            gallery.page = GalleryPage::StyledButton;
+            gallery.page = GalleryPage::ComponentButton;
             gallery
         });
         cx.update(|w, cx| w.draw(cx).clear(cx));
@@ -5913,14 +5896,87 @@ mod gallery_tests {
     }
 
     #[gpui::test]
+    fn flow_popups_follow_their_virtual_document_row_past_the_window_edge(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for (page, label) in [
+            (GalleryPage::ComponentSelect, "Fruit"),
+            (GalleryPage::ComponentDropdown, "Open menu"),
+            (GalleryPage::ComponentDatePicker, "Pick a date"),
+        ] {
+            cx.update(|cx| {
+                crate::theme::install(cx).expect("Valid gallery theme");
+                cx.set_reduce_motion(true);
+            });
+            let (_, cx) = cx.add_window_view(|_, _| {
+                let mut gallery = Gallery::new();
+                gallery.page = page;
+                gallery
+            });
+            cx.simulate_resize(size(px(1100.), px(740.)));
+            cx.update(|window, cx| {
+                window.simulate_a11y_activation().unwrap();
+                window.draw(cx).clear(cx);
+                let tree: serde_json::Value = serde_json::from_str(
+                    &window.debug_a11y_tree_json().unwrap(),
+                ).unwrap();
+                let node = tree["nodes"].as_object().unwrap().values()
+                    .find(|node| node["aria"]["label"] == label)
+                    .unwrap_or_else(|| panic!("Missing {label}: {tree}"));
+                let target = gpui::accesskit::NodeId(
+                    node["accesskit_id"].as_str().unwrap().parse().unwrap(),
+                );
+                window.simulate_a11y_action(gpui::accesskit::ActionRequest {
+                    action: gpui::accesskit::Action::Click,
+                    target_tree: gpui::accesskit::TreeId::ROOT,
+                    target_node: target,
+                    data: None,
+                }, cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let popup_top = |cx: &mut gpui::VisualTestContext| {
+                cx.update(|window, _| {
+                    let scale = window.scale_factor();
+                    window.painted_quads().into_iter().rev().find(|quad| {
+                        (quad.corner_radii.top_left.0 / scale - 12.).abs() < 0.01
+                            && quad.bounds.size.width.0 / scale >= 120.
+                            && quad.bounds.size.width.0 / scale < 400.
+                            && quad.bounds.size.height.0 / scale > 60.
+                    }).unwrap_or_else(|| panic!("Missing open {label} popup"))
+                        .bounds.top().0 / scale
+                })
+            };
+            let before_row = cx.debug_bounds("main-preview-scope").unwrap().top();
+            let before_popup = popup_top(cx);
+            for delta in [-80., -350.] {
+                cx.simulate_event(gpui::ScrollEvent {
+                    position: point(px(1080.), px(300.)),
+                    delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+                    modifiers: gpui::Modifiers::default(),
+                    touch_phase: gpui::TouchPhase::Moved,
+                    source: gpui::ScrollSource::Pointer,
+                });
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let row = cx.debug_bounds("main-preview-scope").unwrap().top();
+                let popup = popup_top(cx);
+                assert!(row < before_row, "The nonmodal {label} permits document scrolling");
+                assert!((popup - before_popup - f32::from(row - before_row)).abs() < 0.1,
+                    "{label} popup must track its virtual row: row {before_row:?}->{row:?}, popup {before_popup}->{popup}");
+            }
+        }
+    }
+
+    #[gpui::test]
     fn single_long_source_line_wraps_within_documentation_code(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::theme::install(cx).expect("Valid gallery theme"));
         struct LongSource;
         impl Render for LongSource {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 div()
                     .w(px(240.))
-                    .child(Gallery::new().documentation_code("long-code", &"word ".repeat(80)))
+                    .child(Gallery::new().documentation_code("long-code", &"word ".repeat(80), None, window, cx))
             }
         }
         let (_, cx) = cx.add_window_view(|_, _| LongSource);
@@ -5939,7 +5995,7 @@ mod gallery_tests {
         cx.update(|cx| crate::theme::install(cx).expect("Valid gallery theme"));
         let (_, cx) = cx.add_window_view(|_, _| {
             let mut gallery = Gallery::new();
-            gallery.page = GalleryPage::StyledButton;
+            gallery.page = GalleryPage::ComponentButton;
             gallery
         });
         for width in [1000., 900.] {
@@ -5955,11 +6011,106 @@ mod gallery_tests {
     }
 
     #[gpui::test]
+    fn scrolling_reuses_code_block_source_and_state(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::theme::install(cx).expect("Valid gallery theme"));
+        for page in [GalleryPage::ComponentButton, GalleryPage::ComponentCard] {
+            let (view, cx) = cx.add_window_view(|_, _| {
+                let mut gallery = Gallery::new();
+                gallery.page = page;
+                gallery
+            });
+            cx.simulate_resize(size(px(1000.), px(740.)));
+            cx.update(|w, cx| w.draw(cx).clear(cx));
+            let before = cx.update(|_, cx| {
+                let source =
+                    &view.read(cx).document.as_ref().unwrap().preview_sources["main-preview"];
+                assert_eq!(
+                    source.full.as_ref(),
+                    page.docs().unwrap().previews[0].source
+                );
+                assert_eq!(source.block.read(cx).source(), &source.full,
+                    "CodeBlock must retain the full independent source even while collapsed");
+                (source.full.as_ptr(), source.block.entity_id(), source.block.read(cx).source().as_ptr())
+            });
+            cx.simulate_event(gpui::ScrollEvent {
+                position: point(px(900.), px(500.)),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-4.))),
+                modifiers: gpui::Modifiers::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
+            });
+            cx.update(|w, cx| w.draw(cx).clear(cx));
+            let after = cx.update(|_, cx| {
+                let source =
+                    &view.read(cx).document.as_ref().unwrap().preview_sources["main-preview"];
+                (source.full.as_ptr(), source.block.entity_id(), source.block.read(cx).source().as_ptr())
+            });
+            assert_eq!(before, after, "Scroll redraw must reuse source allocations");
+        }
+    }
+
+    #[gpui::test]
+    fn profile_document_scroll_comparison(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::theme::install(cx).expect("Valid gallery theme"));
+        for page in [
+            GalleryPage::Button,
+            GalleryPage::ComponentButton,
+            GalleryPage::ComponentSelect,
+            GalleryPage::ComponentCombobox,
+            GalleryPage::ComponentDialog,
+            GalleryPage::ComponentScrollArea,
+            GalleryPage::ComponentBubble,
+            GalleryPage::ComponentButton,
+            GalleryPage::ComponentTabs,
+            GalleryPage::ComponentCard,
+        ] {
+            let (view, cx) = cx.add_window_view(|_, _| {
+                let mut gallery = Gallery::new();
+                gallery.page = page;
+                gallery
+            });
+            cx.simulate_resize(size(px(1000.), px(740.)));
+            cx.update(|w, cx| w.draw(cx).clear(cx));
+            let before = cx.debug_bounds("main-preview-scope").unwrap();
+            let mut samples = Vec::new();
+            for _ in 0..32 {
+                let started = std::time::Instant::now();
+                cx.simulate_event(gpui::ScrollEvent {
+                    position: point(px(980.), px(500.)),
+                    delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-4.))),
+                    modifiers: gpui::Modifiers::default(),
+                    touch_phase: gpui::TouchPhase::Moved,
+                    source: gpui::ScrollSource::Pointer,
+                });
+                cx.update(|w, cx| w.draw(cx).clear(cx));
+                samples.push(started.elapsed().as_secs_f64() * 1000.);
+            }
+            samples.sort_by(f64::total_cmp);
+            assert!(
+                cx.debug_bounds("main-preview-scope").unwrap().top() < before.top(),
+                "The comparison must actually scroll"
+            );
+            eprintln!(
+                "DOCUMENT_SCROLL {} {} p50={:.3}ms p95={:.3}ms builds={:?}",
+                if page.layer() == GalleryLayer::Primitives {
+                    "Primitives"
+                } else {
+                    "Components"
+                },
+                page.title(),
+                samples[16],
+                samples[30],
+                cx.update(|_, cx| view.read(cx).preview_card_builds.borrow().clone())
+            );
+        }
+    }
+
+    #[gpui::test]
     fn scrolling_does_not_rebuild_offscreen_example_cards(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::theme::install(cx).expect("Valid gallery theme"));
         let (view, cx) = cx.add_window_view(|_, _| {
             let mut gallery = Gallery::new();
-            gallery.page = GalleryPage::StyledButton;
+            gallery.page = GalleryPage::ComponentButton;
             gallery
         });
         cx.simulate_resize(size(px(1000.), px(740.)));
@@ -5972,7 +6123,7 @@ mod gallery_tests {
                 .read(cx)
                 .preview_card_builds
                 .borrow()
-                .get("styled-spinner-preview")
+                .get("loading-preview")
                 .unwrap()
         });
         cx.simulate_event(gpui::ScrollEvent {
@@ -5996,7 +6147,7 @@ mod gallery_tests {
                 .read(cx)
                 .preview_card_builds
                 .borrow()
-                .get("styled-spinner-preview")
+                .get("loading-preview")
                 .unwrap()
         });
         assert_eq!(
@@ -6014,11 +6165,24 @@ mod gallery_tests {
             gallery
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        let header = cx.debug_bounds("main-preview-source-header").unwrap();
-        cx.simulate_click(
-            point(header.right() - px(30.), header.center().y),
-            gpui::Modifiers::default(),
-        );
+        let preview = cx.debug_bounds("main-preview-preview-surface").unwrap();
+        let source = cx.debug_bounds("main-preview-source-viewport").unwrap();
+        assert!(source.top() > preview.bottom(), "Preview and source are separate surfaces");
+        cx.update(|window, cx| {
+            window.simulate_a11y_activation().unwrap();
+            window.draw(cx).clear(cx);
+            let tree: serde_json::Value = serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let node = tree["nodes"].as_object().unwrap().values()
+                .find(|node| node["aria"]["label"] == "Copy")
+                .expect("The distributed CodeBlock exposes its Copy button");
+            let target = gpui::accesskit::NodeId(node["accesskit_id"].as_str().unwrap().parse().unwrap());
+            window.simulate_a11y_action(gpui::accesskit::ActionRequest {
+                action: gpui::accesskit::Action::Click,
+                target_tree: gpui::accesskit::TreeId::ROOT,
+                target_node: target,
+                data: None,
+            }, cx);
+        });
         cx.update(|_, cx| {
             assert_eq!(
                 cx.read_from_clipboard().unwrap().text().unwrap(),
@@ -6028,71 +6192,56 @@ mod gallery_tests {
     }
 
     #[gpui::test]
-    fn header_focus_uses_documentation_outline_without_component_surface(
+    fn header_selects_apply_choices_without_changing_documentation_presentation(
         cx: &mut gpui::TestAppContext,
     ) {
         cx.update(|cx| crate::theme::install(cx).expect("Valid gallery theme"));
-        let (view, cx) = cx.add_window_view(|_, _| Gallery::new());
-        cx.simulate_resize(size(px(1000.), px(740.)));
-        cx.update(|w, cx| {
-            w.activate_window();
-            w.draw(cx).clear(cx);
+        let (view, cx) = cx.add_window_view(|_, _| {
+            let mut gallery = Gallery::new();
+            gallery.page = GalleryPage::ComponentButton;
+            gallery
         });
-        let center = point(px(290.), px(32.));
-        cx.simulate_mouse_move(center, None, gpui::Modifiers::default());
-        cx.update(|w, cx| w.draw(cx).clear(cx));
-        cx.update(|w, _| {
-            let scale = w.scale_factor();
-            assert!(
-                !w.painted_quads()
-                    .iter()
-                    .any(|q| q.bounds.center().y.0 / scale < 64.
-                        && q.bounds.size.height.0 / scale == 32.),
-                "Header hover must not paint a styled component surface"
+        cx.simulate_resize(size(px(1200.), px(740.)));
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.activate_window();
+                window.draw(cx).clear(cx);
+            });
+        };
+        draw(cx);
+        let mode_bounds = cx.debug_bounds("header-theme-mode").unwrap();
+        cx.simulate_click(mode_bounds.center(), gpui::Modifiers::default());
+        draw(cx);
+        cx.simulate_keystrokes("end");
+        draw(cx);
+        cx.simulate_keystrokes("enter");
+        settle_header_selection(cx);
+        draw(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.theme_mode), ThemeMode::Dark);
+        assert_eq!(view.read_with(cx, |v, _| v.header_menu), None);
+        cx.update(|window, cx| {
+            let page = crate::page_component_theme::current(window, cx);
+            assert_eq!(
+                page.background,
+                crate::component_catalog::palette(0).dark.background
             );
         });
-        cx.simulate_click(center, gpui::Modifiers::default());
-        cx.update(|w, cx| w.draw(cx).clear(cx));
-        cx.update(|w, cx| {
-            assert_eq!(view.read(cx).page, GalleryPage::StyledButton);
-            assert!(w.painted_shadows().is_empty());
+        let color_bounds = cx.debug_bounds("header-component-color").unwrap();
+        cx.simulate_click(color_bounds.center(), gpui::Modifiers::default());
+        draw(cx);
+        cx.simulate_keystrokes("down");
+        draw(cx);
+        cx.simulate_keystrokes("enter");
+        settle_header_selection(cx);
+        draw(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.component_color), 1);
+        cx.update(|window, cx| {
+            let page = crate::page_component_theme::current(window, cx);
+            assert_eq!(
+                page.background,
+                crate::component_catalog::palette(0).dark.background
+            );
         });
-        for mode in [ThemeMode::Light, ThemeMode::Dark] {
-            view.update(cx, |v, cx| {
-                v.set_theme_mode(mode, cx);
-                cx.notify();
-            });
-            cx.simulate_keystrokes("shift-tab");
-            cx.update(|w, cx| {
-                w.focus_prev(cx);
-                w.draw(cx).clear(cx);
-            });
-            cx.update(|w, _| {
-                let scale = w.scale_factor();
-                assert!(w.painted_shadows().is_empty());
-                let outline = w
-                    .painted_quads()
-                    .into_iter()
-                    .find(|q| {
-                        q.bounds.center().y.0 / scale < 64. && q.border_widths.top.0 / scale == 2.
-                    })
-                    .expect("Header keyboard focus outline");
-                assert_eq!(
-                    outline.border_color,
-                    gpui::Hsla::from(PageTheme::new(mode == ThemeMode::Dark).focus)
-                );
-                assert_eq!(
-                    outline.background.as_solid().unwrap().a,
-                    0.,
-                    "Outline must not fill a transparent control"
-                );
-                assert_eq!(outline.bounds.size.height.0 / scale, 34.);
-                assert_eq!(outline.corner_radii.top_left.0 / scale, 7.);
-            });
-            cx.simulate_click(center, gpui::Modifiers::default());
-            cx.update(|w, cx| w.draw(cx).clear(cx));
-            assert!(cx.update(|w, _| w.painted_shadows().is_empty()));
-        }
     }
 
     #[gpui::test]
@@ -6142,6 +6291,7 @@ mod gallery_tests {
         for page in GalleryPage::COMPONENTS
             .into_iter()
             .chain(GalleryLayer::Components.pages())
+            .chain(GalleryLayer::Utilities.pages())
         {
             cx.update(|window, cx| {
                 view.update(cx, |demo, cx| {
@@ -6150,7 +6300,7 @@ mod gallery_tests {
                 });
                 window.draw(cx).clear(cx);
             });
-            if page.layer() == GalleryLayer::Components {
+            if matches!(page.layer(), GalleryLayer::Components | GalleryLayer::Utilities) {
                 let (list, intro, api) = cx.update(|_, cx| {
                     let gallery = view.read(cx);
                     let document = gallery.document.as_ref().unwrap();
@@ -6167,7 +6317,13 @@ mod gallery_tests {
                     cx.debug_bounds("docs-guidelines").unwrap().top()
                         < cx.debug_bounds("docs-anatomy").unwrap().top()
                 );
-                assert!(cx.debug_bounds("docs-examples").is_some());
+                assert_eq!(
+                    cx.debug_bounds("docs-examples").is_some(),
+                    page.docs().unwrap().previews.len() > 1
+                        || page.docs().unwrap().example.is_some(),
+                    "{}",
+                    page.title()
+                );
                 list.scroll_to_reveal_item(api);
                 cx.update(|w, cx| w.draw(cx).clear(cx));
                 assert!(cx.debug_bounds("docs-api").is_some());
@@ -6182,6 +6338,12 @@ mod gallery_tests {
                     .size
                     .height;
                 let toggle = cx.debug_bounds("main-preview-source-toggle").unwrap();
+                let viewport = cx.update(|window, _| window.viewport_size());
+                list.scroll_by(toggle.center().y - viewport.height / 2.);
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let toggle = cx.debug_bounds("main-preview-source-toggle").unwrap();
+                assert!(toggle.top() >= px(0.) && toggle.bottom() <= viewport.height,
+                    "{} source toggle must be visible before clicking: {toggle:?}", page.title());
                 cx.simulate_click(
                     point(toggle.right() - px(40.), toggle.center().y),
                     gpui::Modifiers::default(),
@@ -6192,7 +6354,7 @@ mod gallery_tests {
                     .unwrap()
                     .size
                     .height;
-                assert!(expanded > before);
+                assert!(expanded > before, "{} source expansion: before={before:?}, expanded={expanded:?}", page.title());
                 list.scroll_to_reveal_item(api);
                 cx.update(|w, cx| w.draw(cx).clear(cx));
                 list.scroll_to(gpui::ListOffset {
@@ -6298,10 +6460,149 @@ mod gallery_tests {
         }
     }
     #[test]
+    fn preview_frames_distinguish_components_from_app_viewports() {
+        assert_eq!(PreviewFrame::Standard.padding(), (24., 32.));
+        assert_eq!(PreviewFrame::EdgeToEdge.padding(), (0., 0.));
+        for page in GalleryPage::COMPONENTS
+            .into_iter()
+            .chain(GalleryLayer::Components.pages())
+            .chain(GalleryLayer::Utilities.pages())
+        {
+            for preview in page.docs().unwrap().previews {
+                assert_eq!(
+                    preview.frame,
+                    if matches!(page, GalleryPage::ComponentSidebar)
+                        && preview.id != "flow-sidebar_dialog"
+                    {
+                        PreviewFrame::Viewport
+                    } else if matches!(page, GalleryPage::ComponentEmpty) {
+                        PreviewFrame::EdgeToEdge
+                    } else {
+                        PreviewFrame::Standard
+                    }
+                );
+            }
+        }
+    }
+    #[gpui::test]
+    fn sidebar_preview_uses_the_whole_app_viewport(cx: &mut gpui::TestAppContext) {
+        for page in [GalleryPage::ComponentSidebar] {
+            cx.update(|cx| {
+                crate::theme::install(cx).expect("Valid gallery theme");
+                cx.set_reduce_motion(true);
+            });
+            let (_, cx) = cx.add_window_view(|_, _| {
+                let mut gallery = Gallery::new();
+                gallery.page = page;
+                gallery
+            });
+            for width in [1100., 1800.] {
+                cx.simulate_resize(size(px(width), px(900.)));
+                cx.update(|window, cx| {
+                    window.simulate_a11y_activation().unwrap();
+                    window.draw(cx).clear(cx);
+                });
+                let scope = cx.debug_bounds("main-preview-scope").unwrap();
+                assert_eq!(scope.size.height, px(640.), "Reference app viewport without component-frame padding");
+                let search_left = cx.update(|window, _| {
+                    let tree: serde_json::Value = serde_json::from_str(
+                        &window.debug_a11y_tree_json().unwrap(),
+                    ).unwrap();
+                    let node = tree["nodes"].as_object().unwrap().values()
+                        .find(|node| node["aria"]["label"] == "Search")
+                        .expect("Sidebar search input");
+                    let id = gpui::accesskit::NodeId(
+                        node["accesskit_id"].as_str().unwrap().parse().unwrap(),
+                    );
+                    window.debug_a11y_node(id).unwrap().bounds().unwrap().x0
+                        / f64::from(window.scale_factor())
+                });
+                let search_inset = 8.;
+                assert!((search_left - f64::from(f32::from(scope.left())) - search_inset).abs() < 1.,
+                    "Only the reference sidebar's own inset remains: {search_left}, {scope:?}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn sidebar_comparison_stops_notifying_while_virtualized_and_resumes_its_retained_view(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::theme::install(cx).expect("Valid gallery theme"));
+        let (gallery, cx) = cx.add_window_view(|_, _| {
+            let mut gallery = Gallery::new();
+            gallery.page = GalleryPage::ComponentSidebar;
+            gallery
+        });
+        cx.simulate_resize(size(px(1200.), px(900.)));
+        cx.update(|window, cx| { window.activate_window(); window.draw(cx).clear(cx); });
+        let (list, index, api) = cx.update(|_, cx| {
+            let doc = gallery.read(cx).document.as_ref().unwrap();
+            (doc.list.clone(), doc.preview_index("flow-sidebar_comparison"), doc.index(DocumentPart::Api))
+        });
+        list.scroll_to(gpui::ListOffset { item_ix: index, offset_in_item: px(0.) });
+        for _ in 0..3 { cx.update(|w, cx| w.draw(cx).clear(cx)); cx.run_until_parked(); }
+        let preview = cx.update(|_, cx| gallery.read(cx).document.as_ref().unwrap().sidebar_comparison().expect("Mounted comparison"));
+        let original = preview.entity_id();
+        let notifications = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let observed = notifications.clone();
+        cx.update(|_, cx| gallery.update(cx, |_, cx| {
+            cx.observe(&preview, move |_, _, _| observed.set(observed.get() + 1)).detach();
+        }));
+        list.scroll_to(gpui::ListOffset { item_ix: api, offset_in_item: px(0.) });
+        for _ in 0..3 { cx.update(|w, cx| w.draw(cx).clear(cx)); cx.run_until_parked(); }
+        notifications.set(0);
+        cx.executor().advance_clock(std::time::Duration::from_secs(4));
+        cx.run_until_parked();
+        assert_eq!(notifications.get(), 0, "A virtualized comparison must cancel its playback work");
+        list.scroll_to(gpui::ListOffset { item_ix: index, offset_in_item: px(0.) });
+        for _ in 0..3 { cx.update(|w, cx| w.draw(cx).clear(cx)); cx.run_until_parked(); }
+        cx.update(|_, cx| assert_eq!(gallery.read(cx).document.as_ref().unwrap().sidebar_comparison().unwrap().entity_id(), original));
+        notifications.set(0);
+        cx.executor().advance_clock(std::time::Duration::from_millis(900));
+        cx.run_until_parked();
+        assert!(notifications.get() > 0, "Returning to the same view resumes playback");
+    }
+
+    #[test]
+    fn primitive_icon_examples_publish_their_installation_prerequisite() {
+        let mut icon_pages = 0;
+        for page in GalleryPage::COMPONENTS {
+            let docs = page.docs().unwrap();
+            if docs.previews.iter().any(|preview| {
+                preview
+                    .source
+                    .contains("use crate::ui::icon::{Icon, IconName};")
+            }) {
+                icon_pages += 1;
+                assert_eq!(
+                    docs.installation,
+                    Some(PRIMITIVE_ICON_INSTALLATION),
+                    "{}",
+                    page.title()
+                );
+                assert!(
+                    docs.manual.is_none(),
+                    "Primitive documentation must retain its own anatomy and examples"
+                );
+                assert!(
+                    docs.guidelines
+                        .iter()
+                        .any(|guideline| guideline.contains("cargo kinu add icon"))
+                );
+            }
+        }
+        assert!(
+            icon_pages > 0,
+            "The prerequisite test must exercise icon examples"
+        );
+        assert!(!PRIMITIVE_ICON_INSTALLATION.contains("--style"));
+        assert!(!PRIMITIVE_ICON_INSTALLATION.contains("--base-color"));
+    }
+    #[test]
     fn portable_preview_definitions_have_unique_ids_and_complete_sources() {
         for page in GalleryPage::COMPONENTS
             .into_iter()
             .chain(GalleryLayer::Components.pages())
+            .chain(GalleryLayer::Utilities.pages())
         {
             let definitions = page.docs().unwrap().previews;
             let mut ids = std::collections::HashSet::new();
@@ -6332,7 +6633,6 @@ mod gallery_tests {
             ThemeMode::Dark.color_scheme(),
             Some(kinu_ui::ColorScheme::Dark)
         );
-        assert_eq!(ThemeMode::System.next().next().next(), ThemeMode::System);
         assert_eq!(ThemeMode::System.native_appearance(), None);
         assert_eq!(ThemeMode::Light.native_appearance(), Some(Light));
         assert_eq!(ThemeMode::Dark.native_appearance(), Some(Dark));
@@ -6405,6 +6705,58 @@ mod gallery_tests {
             pulled.origin.y
         );
         assert_eq!(cx.debug_bounds("gallery-brand").unwrap(), sidebar);
+    }
+    #[gpui::test]
+    fn component_navigation_scrolls_without_moving_header_or_document(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| crate::theme::install(cx).expect("Valid gallery theme"));
+        let (_, cx) = cx.add_window_view(|_, _| {
+            let mut gallery = Gallery::new();
+            gallery.page = GalleryPage::ComponentButton;
+            gallery
+        });
+        for viewport in [size(px(1000.), px(773.)), size(px(2000.), px(1546.))] {
+            cx.simulate_resize(viewport);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let navigation = cx.debug_bounds("gallery-navigation-viewport").unwrap();
+            cx.simulate_event(gpui::ScrollEvent {
+                position: navigation.center(),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(10_000.))),
+                modifiers: gpui::Modifiers::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let heading = cx.debug_bounds("gallery-components-heading").unwrap();
+            let navigation = cx.debug_bounds("gallery-navigation-viewport").unwrap();
+            let brand = cx.debug_bounds("gallery-brand").unwrap();
+            let title = cx.debug_bounds("gallery-title").unwrap();
+            assert!(navigation.bottom() <= viewport.height);
+            assert!(navigation.top() > brand.bottom());
+            let last_item = cx.debug_bounds("gallery-navigation-content").unwrap();
+            let expects_overflow = last_item.bottom() > navigation.bottom();
+            assert_eq!(heading.top(), navigation.top());
+            cx.simulate_event(gpui::ScrollEvent {
+                position: navigation.center(),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-540.))),
+                modifiers: gpui::Modifiers::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let after = cx.debug_bounds("gallery-components-heading").unwrap();
+            if expects_overflow {
+                assert!(
+                    after.top() < heading.top(),
+                    "Navigation must scroll at {viewport:?}; viewport {navigation:?}"
+                );
+            } else {
+                assert_eq!(after, heading, "A fully visible menu must stay fixed");
+            }
+            assert_eq!(cx.debug_bounds("gallery-brand").unwrap(), brand);
+            assert_eq!(cx.debug_bounds("gallery-title").unwrap(), title);
+        }
     }
     #[gpui::test]
     fn navigation_scrolls_independently_with_a_fixed_brand(cx: &mut gpui::TestAppContext) {
@@ -6668,6 +7020,74 @@ mod gallery_tests {
                 .is_empty()
         );
     }
+    #[test]
+    fn component_catalog_has_one_public_implementation_per_name() {
+        let pages = GalleryLayer::Components.pages();
+        assert_eq!(pages.len(), 60);
+        let mut names = std::collections::HashSet::new();
+        for page in &pages {
+            assert_eq!(page.navigation_group(), "Components");
+            assert!(names.insert(page.title()), "Duplicate component {}", page.title());
+        }
+        assert_eq!(GalleryLayer::Components.landing(), GalleryPage::ComponentButton);
+        assert_eq!(GalleryPage::search_results("switch", pages.clone()), vec![GalleryPage::ComponentSwitch]);
+        assert!(GalleryPage::search_results("flow", pages).is_empty());
+    }
+    #[test]
+    fn utility_manual_sources_use_the_same_public_cli_output() {
+        let environment = kinu_cli::SourceEnvironment::new("nova", "neutral", "theme", "ui").unwrap();
+        for name in ["shimmer", "scroll-fade"] {
+            assert_eq!(
+                component_manual_sources(&format!("utility-{name}"), &environment).unwrap(),
+                kinu_cli::component_sources(name, &environment).unwrap(),
+            );
+        }
+    }
+    #[test]
+    fn utility_catalog_is_separate_and_searchable() {
+        let pages = GalleryLayer::Utilities.pages();
+        assert_eq!(pages.len(), 2);
+        assert_eq!(GalleryLayer::Components.pages().len(), 60);
+        for page in &pages {
+            assert!(page.layer() == GalleryLayer::Utilities);
+            assert_eq!(page.navigation_group(), "Utilities");
+            assert!(page.docs().is_some());
+            assert!(!GalleryLayer::Components.pages().contains(page));
+        }
+        assert_eq!(GalleryLayer::Utilities.landing(), GalleryPage::UtilityShimmer);
+        assert_eq!(GalleryPage::search_results("shimmer", pages.clone()), vec![GalleryPage::UtilityShimmer]);
+        assert_eq!(GalleryPage::search_results("scroll-fade", pages), vec![GalleryPage::UtilityScrollFade]);
+    }
+    #[test]
+    fn table_and_data_table_have_separate_pages_and_portable_sources() {
+        let table = components::table_docs();
+        let data = components::data_table_docs();
+        assert_eq!(table.installation, Some("cargo kinu add table"));
+        assert_eq!(data.installation, Some("cargo kinu add data-table"));
+        assert!(!table.previews.iter().any(|preview| preview.id == "table-large"));
+        assert!(data.previews.iter().any(|preview| preview.source.contains("crate::ui::data_table::data_table")));
+        assert!(data.anatomy.contains("crate::ui::data_table::data_table"));
+    }
+    #[test]
+    fn navigation_names_are_alphabetical_within_each_group() {
+        assert!(!GalleryPage::COMPONENTS.contains(&GalleryPage::Menubar));
+        for layer in [GalleryLayer::Primitives, GalleryLayer::Components, GalleryLayer::Utilities] {
+            for query in ["", "a", "flow"] {
+                let results = GalleryPage::search_results(query, layer.pages());
+                for group in ["Primitives", "Components", "Utilities"] {
+                    let names: Vec<_> = results
+                        .iter()
+                        .filter(|page| page.navigation_group() == group)
+                        .map(|page| page.title().to_lowercase())
+                        .collect();
+                    assert!(
+                        names.windows(2).all(|pair| pair[0] <= pair[1]),
+                        "{group}: {names:?}"
+                    );
+                }
+            }
+        }
+    }
     #[gpui::test]
     fn search_input_opens_results_and_escape_restores_navigation_without_losing_preview_instance(
         cx: &mut gpui::TestAppContext,
@@ -6733,5 +7153,332 @@ mod gallery_tests {
             assert!(v.page == GalleryPage::RadioGroup);
         });
         assert_eq!(cx.debug_bounds("gallery-search").unwrap(), search);
+    }
+    #[gpui::test]
+    fn component_pages_keep_the_common_variable_font(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::theme::install(cx).expect("Gallery theme"));
+        let (view, cx) = cx.add_window_view(|_, _| {
+            let mut gallery = Gallery::new();
+            gallery.page = GalleryPage::ComponentSidebar;
+            gallery
+        });
+        cx.simulate_resize(size(px(1000.), px(773.)));
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| { window.activate_window(); window.draw(cx).clear(cx); });
+            cx.run_until_parked();
+        };
+        draw(cx);
+        cx.update(|_, cx| {
+            assert_eq!(components::tokens::ComponentTheme::current(cx).typography.family.as_ref(), "Inter Variable");
+        });
+        view.update(cx, |gallery, cx| { gallery.page = GalleryPage::ComponentButton; cx.notify(); });
+        draw(cx);
+        cx.update(|_, cx| assert_eq!(crate::theme::ThemePalette::current(cx).light.font_sans.as_ref(), "Inter Variable"));
+        view.update(cx, |gallery, cx| { gallery.page = GalleryPage::ComponentSidebar; cx.notify(); });
+        draw(cx);
+        cx.update(|_, cx| assert_eq!(components::tokens::ComponentTheme::current(cx).typography.family.as_ref(), "Inter Variable"));
+    }
+mod cached_header_select_paint {
+    use super::*;
+    use std::{collections::BTreeMap, time::Duration};
+
+    #[allow(dead_code)]
+    mod paint_support {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/view.rs"
+        ));
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct SpriteTally {
+        raw: usize,
+        visible: usize,
+        bright: usize,
+        colors: BTreeMap<[u8; 4], usize>,
+    }
+    fn tally(
+        visual: &mut gpui::VisualTestContext,
+        region: gpui::Bounds<gpui::Pixels>,
+    ) -> SpriteTally {
+        visual.update(|window, _| {
+            let scale = window.scale_factor();
+            let scaled = region.map(|value| gpui::ScaledPixels(f32::from(value) * scale));
+            let sprites = window
+                .painted_monochrome_sprites()
+                .into_iter()
+                .map(|sprite| (sprite.bounds, sprite.content_mask.bounds, sprite.color))
+                .chain(
+                    window
+                        .painted_subpixel_sprites()
+                        .into_iter()
+                        .map(|sprite| (sprite.bounds, sprite.content_mask.bounds, sprite.color)),
+                );
+            let mut tally = SpriteTally {
+                raw: 0,
+                visible: 0,
+                bright: 0,
+                colors: BTreeMap::new(),
+            };
+            for (bounds, mask, color) in sprites {
+                if bounds.intersect(&scaled).is_empty() {
+                    continue;
+                }
+                tally.raw += 1;
+                if bounds.intersect(&mask).intersect(&scaled).is_empty() {
+                    continue;
+                }
+                tally.visible += 1;
+                let rgba = color.to_rgb();
+                if rgba.r > 0.5 && rgba.g > 0.5 && rgba.b > 0.5 && rgba.a > 0.5 {
+                    tally.bright += 1;
+                }
+                let key =
+                    [rgba.r, rgba.g, rgba.b, rgba.a].map(|value| (value * 255.).round() as u8);
+                *tally.colors.entry(key).or_insert(0) += 1;
+            }
+            tally
+        })
+    }
+    fn frames(visual: &mut gpui::VisualTestContext, count: usize) {
+        for _ in 0..count {
+            visual.executor().advance_clock(Duration::from_millis(16));
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.simulate_next_frame(cx);
+            });
+        }
+    }
+    fn label_bounds(
+        visual: &mut gpui::VisualTestContext,
+        label: &str,
+    ) -> gpui::Bounds<gpui::Pixels> {
+        visual.update(|window, _| {
+            let tree: serde_json::Value = serde_json::from_str(
+                &window
+                    .debug_a11y_tree_json()
+                    .expect("Actual gallery AX tree"),
+            )
+            .unwrap();
+            let node = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|node| node["aria"]["label"] == label)
+                .unwrap_or_else(|| panic!("Gallery AX label is absent: {label}"));
+            let id =
+                gpui::accesskit::NodeId(node["accesskit_id"].as_str().unwrap().parse().unwrap());
+            let bounds = window
+                .debug_a11y_node(id)
+                .unwrap()
+                .bounds()
+                .expect("Actual AX bounds");
+            let scale = f64::from(window.scale_factor());
+            gpui::Bounds::from_corners(
+                point(
+                    px((bounds.x0 / scale) as f32),
+                    px((bounds.y0 / scale) as f32),
+                ),
+                point(
+                    px((bounds.x1 / scale) as f32),
+                    px((bounds.y1 / scale) as f32),
+                ),
+            )
+        })
+    }
+    fn click_label(visual: &mut gpui::VisualTestContext, label: &str) {
+        let bounds = label_bounds(visual, label);
+        visual.simulate_click(bounds.center(), gpui::Modifiers::default());
+    }
+    fn snapshot(visual: &mut gpui::VisualTestContext, stage: &str) -> [SpriteTally; 3] {
+        let components = label_bounds(visual, "Components");
+        let brand = visual
+            .debug_bounds("gallery-brand")
+            .expect("Real gallery brand");
+        let theme = visual
+            .debug_bounds("header-theme-mode")
+            .expect("Real distributed header Select");
+        let result = [
+            tally(visual, brand),
+            tally(visual, components),
+            tally(visual, theme),
+        ];
+        eprintln!(
+            "GALLERY_HEADER_PAINT stage={stage} brand={:?} components={:?} theme={:?}",
+            result[0], result[1], result[2]
+        );
+        result
+    }
+    fn probe(
+        cx: &gpui::TestAppContext,
+        mode: ThemeMode,
+        startup_appearance: gpui::WindowAppearance,
+    ) {
+        let mut raster = paint_support::text_context(cx);
+        raster.update(|cx| {
+            crate::theme::install(cx).expect("Gallery theme");
+            kinu_ui::ColorScheme::set_override(mode.color_scheme(), cx);
+            // TestPlatform's platform appearance setter is a no-op. Configure its
+            // test window before Gallery's first render, without a Gallery theme event.
+        });
+        let visual = raster.add_empty_window();
+        let handle = visual.update(|window, _| window.window_handle());
+        let platform_window = visual.cx.test_window(handle);
+        visual.update(|_, _| platform_window.simulate_appearance_change(startup_appearance));
+        visual.run_until_parked();
+        visual.update(|window, _| assert_eq!(window.appearance(), startup_appearance));
+        let gallery = visual.update(|window, cx| {
+            window.replace_root(cx, |window, cx| {
+                cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+                    .detach();
+                let mut gallery = Gallery::new();
+                gallery.page = GalleryPage::ComponentSelect;
+                gallery.theme_mode = mode;
+                gallery
+            })
+        });
+        visual.simulate_resize(size(px(1100.), px(740.)));
+        visual.update(|window, _| {
+            window.activate_window();
+            window.simulate_a11y_activation().unwrap();
+        });
+        frames(visual, 6);
+        visual.update(|window, cx| {
+            assert_eq!(gallery.read(cx).theme_mode, mode);
+            assert_eq!(window.appearance(), startup_appearance);
+            assert_eq!(
+                cx.try_global::<kinu_ui::ColorScheme>().copied(),
+                mode.color_scheme()
+            );
+        });
+        let baseline = snapshot(visual, "before-select");
+        assert!(
+            baseline[1].visible > 0,
+            "The Components label must really paint through the rasterized fixture"
+        );
+        if matches!(startup_appearance, gpui::WindowAppearance::Dark) {
+            assert!(
+                baseline[1].bright > 0,
+                "The dark fixture must begin with bright header text"
+            );
+        }
+        click_label(visual, "Fruit");
+        frames(visual, 6);
+        visual.simulate_keystrokes("down");
+        frames(visual, 1);
+        visual.simulate_keystrokes("enter");
+            settle_header_selection(visual);
+        frames(visual, 8);
+        snapshot(visual, "after-selection");
+        click_label(visual, "Fruit");
+        frames(visual, 6);
+        visual.simulate_keystrokes("escape");
+        frames(visual, 8);
+        snapshot(visual, "after-reopen-escape");
+        let before = visual
+            .debug_bounds("main-preview-scope")
+            .expect("Main preview before scroll")
+            .top();
+        visual.simulate_event(gpui::ScrollEvent {
+            position: point(px(1075.), px(300.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-96.))),
+            modifiers: gpui::Modifiers::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::DiscretePointer,
+        });
+        frames(visual, 8);
+        let after = visual
+            .debug_bounds("main-preview-scope")
+            .expect("Main preview after scroll")
+            .top();
+        assert!(
+            after < before,
+            "The actual virtual document must scroll: {before:?}->{after:?}"
+        );
+        let scrolled = snapshot(visual, "after-main-scroll");
+        let theme = visual.debug_bounds("header-theme-mode").unwrap();
+        visual.simulate_click(theme.center(), gpui::Modifiers::default());
+        frames(visual, 6);
+        snapshot(visual, "after-theme-menu-open");
+        visual.simulate_keystrokes("escape");
+        frames(visual, 8);
+        if matches!(mode, ThemeMode::System) {
+            // Reproduce the observed lifecycle boundary using the real header menu.
+            let theme = visual.debug_bounds("header-theme-mode").unwrap();
+            visual.simulate_click(theme.center(), gpui::Modifiers::default());
+            frames(visual, 6);
+            visual.simulate_keystrokes("end");
+            frames(visual, 1);
+            visual.simulate_keystrokes("enter");
+            settle_header_selection(visual);
+            frames(visual, 8);
+            assert_eq!(
+                gallery.read_with(visual, |gallery, _| gallery.theme_mode),
+                ThemeMode::Dark
+            );
+            let theme = visual.debug_bounds("header-theme-mode").unwrap();
+            visual.simulate_click(theme.center(), gpui::Modifiers::default());
+            frames(visual, 6);
+            visual.simulate_keystrokes("home");
+            frames(visual, 1);
+            visual.simulate_keystrokes("enter");
+            settle_header_selection(visual);
+            frames(visual, 8);
+            visual.update(|window, cx| {
+                assert_eq!(gallery.read(cx).theme_mode, ThemeMode::System);
+                assert!(cx.try_global::<kinu_ui::ColorScheme>().is_none());
+                assert_eq!(window.appearance(), startup_appearance);
+            });
+            let after_event = snapshot(visual, "after-explicit-dark-then-system");
+            visual.simulate_event(gpui::ScrollEvent {
+                position: point(px(1075.), px(300.)),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-48.))),
+                modifiers: gpui::Modifiers::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::DiscretePointer,
+            });
+            frames(visual, 8);
+            let after_event_scroll = snapshot(visual, "after-theme-event-main-scroll");
+            assert_eq!(
+                after_event_scroll, after_event,
+                "Returning to System through the actual Theme event must preserve subsequent header paint"
+            );
+        }
+        assert_eq!(
+            scrolled, baseline,
+            "Header glyph/SVG sprites must retain count, clipping and color after Select plus scroll; mode={mode:?}"
+        );
+    }
+    #[gpui::test]
+    fn initial_system_dark_header_paint_survives_select_cycle_and_virtual_document_scroll(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        probe(cx, ThemeMode::System, gpui::WindowAppearance::Dark);
+    }
+    #[gpui::test]
+    fn explicit_dark_header_control_survives_select_cycle_and_virtual_document_scroll(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        probe(cx, ThemeMode::Dark, gpui::WindowAppearance::Dark);
+    }
+}
+
+}
+
+fn component_manual_sources(
+    item: &str,
+    environment: &kinu_cli::SourceEnvironment,
+) -> gpui::Result<Vec<String>> {
+    if let Some(name) = item.strip_prefix("component-").or_else(|| item.strip_prefix("utility-")) {
+        let name = if name == "dropdown" {
+            "dropdown-menu"
+        } else {
+            name
+        };
+        kinu_cli::component_sources(name, environment)
+    } else {
+        kinu_cli::component_sources(item, environment)
     }
 }
