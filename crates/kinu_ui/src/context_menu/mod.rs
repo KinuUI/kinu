@@ -32,6 +32,51 @@ impl<T: Clone + 'static> ContextMenu<T> {
             inner: Menu::new(id, open),
         }
     }
+    pub(crate) fn native_owner_region(mut self, element: gpui::Stateful<Div>, focus: &gpui::FocusHandle, context: gpui::KeyContext) -> Self {
+        self.inner = self.inner.native_context_region(element, focus, context);
+        self
+    }
+    pub(crate) fn render_native_root(self, window: &mut Window, cx: &mut App) -> (gpui::Stateful<Div>, crate::menu::NativeContextObserver) {
+        self.inner.render_native_root(window, cx)
+    }
+    pub fn appearance(mut self, appearance: crate::menu::MenuAppearance) -> Self {
+        self.inner = self.inner.appearance(appearance);
+        self
+    }
+    /// Forwards the shared native menu's visual slots without changing entry behavior.
+    pub fn parts_presentation(mut self, parts: crate::menu::MenuPartsPresentation) -> Self {
+        self.inner = self.inner.parts_presentation(parts);
+        self
+    }
+    pub fn list_layers(mut self, layers: crate::menu::MenuListLayers) -> Self {
+        self.inner = self.inner.list_layers(layers);
+        self
+    }
+    pub fn viewport_presentation(
+        mut self,
+        render: impl Fn(crate::scroll_area::ScrollViewportPresentation, &Window, &App)
+            -> crate::scroll_area::ScrollViewportPresentation + 'static,
+    ) -> Self {
+        self.inner = self.inner.viewport_presentation(render);
+        self
+    }
+    pub fn group(mut self, group: crate::menu::MenuGroup<T>) -> Self {
+        self.inner = self.inner.group(group);
+        self
+    }
+    pub fn motion(mut self, motion: crate::popup::PopupMotion) -> Self {
+        self.inner = self.inner.motion(motion);
+        self
+    }
+    /// Uses the same scale axes as the shared menu and its submenu layers.
+    pub fn motion_axes(mut self, axes: crate::popup::PopupMotionAxes) -> Self {
+        self.inner = self.inner.motion_axes(axes);
+        self
+    }
+    pub fn match_anchor_width(mut self) -> Self {
+        self.inner = self.inner.match_anchor_width();
+        self
+    }
     pub fn region(mut self, region: Div) -> Self {
         self.inner = self.inner.context_region(region);
         self

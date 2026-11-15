@@ -2,11 +2,15 @@ mod layer;
 mod position;
 mod presence;
 
+pub use layer::InertContent;
+pub(crate) use layer::{ObserveBounds, PresentationLayerClip, PresentationLayers};
+pub(crate) use presence::{PopupFadeState, PopupMotionState, PopupMotionValue};
 pub use layer::{PopupDismissReason, PopupModality};
 pub(crate) use position::{CorridorDecision, PointerCorridor, PopupPositionOptions};
 pub use position::{PopupAlign, PopupAxisCollision, PopupSide};
 pub use presence::{
-    PopupCompletionError, PopupExit, PopupExitToken, PopupPhase, PopupPresence, PopupVisibility,
+    PopupCompletionError, PopupExit, PopupExitToken, PopupFade, PopupMotion, PopupMotionAxes, PopupPhase,
+    PopupPresence, PopupTransformOrigin, PopupVisibility,
 };
 
 use self::{
@@ -178,9 +182,125 @@ pub(crate) struct PopupGeometry {
     pub position: position::PopupPosition,
 }
 
+/// A modal backdrop's source-owned presentation.
+#[derive(Clone, Copy, Debug)]
+pub struct PopupBackdrop {
+    pub color: gpui::Hsla,
+    pub blur_radius: Pixels,
+}
+
+/// Resolved facts for painting a popup and its adornments in the current frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PopupSurfaceState {
+    pub bounds: Bounds<Pixels>,
+    pub anchor: Option<Bounds<Pixels>>,
+    pub side: Option<PopupSide>,
+    pub align: Option<PopupAlign>,
+    pub transform_origin: gpui::Point<Pixels>,
+    pub phase: PopupPhase,
+}
+
+fn presentation_exit(
+    exit: PopupExit,
+    motion: Option<&PopupMotion>,
+    fade: Option<&PopupFade>,
+    reduced: bool,
+) -> PopupExit {
+    if reduced {
+        return PopupExit::Immediate;
+    }
+    let Some(fade) = fade else {
+        return exit;
+    };
+    let duration = fade
+        .exit
+        .duration
+        .max(motion.map_or(std::time::Duration::ZERO, |motion| motion.exit.duration));
+    match exit {
+        PopupExit::Manual => PopupExit::Manual,
+        PopupExit::Immediate => PopupExit::Timed(duration),
+        PopupExit::Timed(requested) => PopupExit::Timed(requested.max(duration)),
+    }
+}
+
+pub(crate) type PopupEdgeDisplacement = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App) -> Pixels>;
+pub(crate) enum PopupBackdropOpacityTarget {
+    Immediate(f32),
+    Transition {
+        opacity: f32,
+        animation: gpui::Animation,
+    },
+}
+impl PopupBackdropOpacityTarget {
+    fn opacity(&self) -> f32 {
+        match self {
+            Self::Immediate(opacity) | Self::Transition { opacity, .. } => *opacity,
+        }
+    }
+}
+pub(crate) type PopupBackdropOpacity =
+    Rc<dyn Fn(&mut Window, &mut App) -> PopupBackdropOpacityTarget>;
+
+struct BackdropOpacityState {
+    target: f32,
+    fade: Option<PopupFadeState>,
+}
+impl BackdropOpacityState {
+    fn new(opacity: f32) -> Self {
+        Self {
+            target: opacity,
+            fade: None,
+        }
+    }
+    fn value(&self, now: Instant) -> f32 {
+        self.fade
+            .as_ref()
+            .map_or(self.target, |fade| fade.value(now, false))
+    }
+    fn synchronize(&mut self, update: PopupBackdropOpacityTarget, now: Instant) -> f32 {
+        match update {
+            PopupBackdropOpacityTarget::Immediate(opacity) => {
+                self.target = opacity;
+                self.fade = None;
+            }
+            PopupBackdropOpacityTarget::Transition { opacity, animation } => {
+                if opacity != self.target {
+                    self.fade = Some(PopupFadeState::new(
+                        self.value(now),
+                        opacity,
+                        animation,
+                        now,
+                    ));
+                    self.target = opacity;
+                }
+            }
+        }
+        self.value(now)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PopupEdgeRelease {
+    displacement: Pixels,
+    duration: Option<std::time::Duration>,
+}
+
 struct PopupSession {
     layer: PopupLayer,
     presence: PopupPresence,
+    motion: Option<PopupMotion>,
+    motion_axes: PopupMotionAxes,
+    motion_distance: Option<(gpui::TranslationLength, gpui::TranslationLength)>,
+    motion_state: Option<PopupMotionState>,
+    edge_release: Option<PopupEdgeRelease>,
+    resolved_edge_motion: bool,
+    last_edge_displacement: Option<Pixels>,
+    backdrop_motion: Option<PopupFade>,
+    backdrop_motion_state: Option<PopupFadeState>,
+    backdrop: Option<PopupBackdrop>,
+    backdrop_opacity: Option<PopupBackdropOpacity>,
+    backdrop_opacity_state: Option<BackdropOpacityState>,
+    prefer_anchor_width: bool,
     focus: FocusHandle,
     trigger_focus: Option<FocusHandle>,
     anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -206,6 +326,121 @@ pub(crate) struct PopupHandle {
 }
 
 impl PopupHandle {
+    pub(crate) fn configure_resolved_edge_motion(&self) {
+        self.session.borrow_mut().resolved_edge_motion = true;
+    }
+    pub(crate) fn configure_backdrop_opacity(&self, opacity: Option<PopupBackdropOpacity>) {
+        self.session.borrow_mut().backdrop_opacity = opacity;
+    }
+    /// Transfers the current gesture offset into the next accepted closing motion.
+    pub(crate) fn begin_edge_release(
+        &self,
+        displacement: Pixels,
+        duration: Option<std::time::Duration>,
+        window: &mut Window,
+    ) {
+        assert!(
+            f32::from(displacement).is_finite(),
+            "popup release displacement must be finite"
+        );
+        self.session.borrow_mut().edge_release = Some(PopupEdgeRelease {
+            displacement,
+            duration,
+        });
+        window.refresh();
+    }
+
+    pub(crate) fn configure_motion_distance(
+        &self,
+        distances: Option<(gpui::TranslationLength, gpui::TranslationLength)>,
+    ) {
+        self.session.borrow_mut().motion_distance = distances;
+    }
+    pub(crate) fn configure_motion_axes(&self, axes: PopupMotionAxes) {
+        self.session.borrow_mut().motion_axes = axes;
+    }
+    pub(crate) fn configure_backdrop_motion(&self, motion: Option<PopupFade>) {
+        if let Some(fade) = &motion {
+            assert!(
+                fade.initial_opacity.is_finite() && (0. ..=1.).contains(&fade.initial_opacity),
+                "popup backdrop opacity must be within zero and one"
+            );
+            assert!(
+                fade.enter.oneshot && fade.exit.oneshot && !fade.enter.synced && !fade.exit.synced,
+                "popup backdrop fade requires one-shot animations"
+            );
+        }
+        let mut state = self.session.borrow_mut();
+        if motion.is_none() {
+            state.backdrop_motion_state = None;
+        }
+        state.backdrop_motion = motion;
+    }
+
+    pub(crate) fn configure_presentation(
+        &self,
+        motion: Option<PopupMotion>,
+        backdrop: Option<PopupBackdrop>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.configure_backdrop_motion(None);
+        self.configure_surface_presentation(motion, backdrop, window, cx);
+    }
+
+    pub(crate) fn configure_presentation_with_backdrop_motion(
+        &self,
+        motion: Option<PopupMotion>,
+        backdrop: Option<PopupBackdrop>,
+        fade: Option<PopupFade>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.configure_backdrop_motion(fade);
+        self.configure_surface_presentation(motion, backdrop, window, cx);
+    }
+
+    fn configure_surface_presentation(
+        &self,
+        motion: Option<PopupMotion>,
+        backdrop: Option<PopupBackdrop>,
+        _: &mut Window,
+        _: &mut App,
+    ) {
+        if let Some(motion) = &motion {
+            assert!(
+                motion.initial_opacity.is_finite() && (0. ..=1.).contains(&motion.initial_opacity),
+                "invalid popup opacity"
+            );
+            assert!(
+                motion.initial_scale.is_finite() && motion.initial_scale >= 0.,
+                "invalid popup scale"
+            );
+            assert!(
+                motion.enter.oneshot
+                    && motion.exit.oneshot
+                    && !motion.enter.synced
+                    && !motion.exit.synced,
+                "popup motion requires one-shot animations"
+            );
+        }
+        let mut state = self.session.borrow_mut();
+        if motion.is_none() {
+            state.motion_state = None;
+        }
+        state.motion = motion;
+        state.motion_axes = PopupMotionAxes::Both;
+        state.resolved_edge_motion = false;
+        state.motion_distance = None;
+        state.backdrop_opacity = None;
+        state.backdrop = backdrop;
+        state.prefer_anchor_width = false;
+    }
+
+    pub(crate) fn prefer_anchor_width(&self) {
+        self.session.borrow_mut().prefer_anchor_width = true;
+    }
+
     pub(crate) fn has_active_descendant(&self) -> bool {
         let layer = self.session.borrow().layer.clone();
         self.layers.borrow().has_active_descendant(&layer)
@@ -275,6 +510,19 @@ impl PopupHandle {
                 RefCell::new(PopupSession {
                     layer,
                     presence: PopupPresence::new(PopupVisibility::Hidden),
+                    motion: None,
+                    motion_axes: PopupMotionAxes::Both,
+                    motion_distance: None,
+                    motion_state: None,
+                    edge_release: None,
+                    resolved_edge_motion: false,
+                    last_edge_displacement: None,
+                    backdrop_motion: None,
+                    backdrop_motion_state: None,
+                    backdrop: None,
+                    backdrop_opacity: None,
+                    backdrop_opacity_state: None,
+                    prefer_anchor_width: false,
                     aligned_scroll: None,
                     focus,
                     trigger_focus: None,
@@ -487,19 +735,35 @@ impl PopupHandle {
             let (Some(session), Some(layers)) = (session.upgrade(), layers.upgrade()) else {
                 return;
             };
-            let (layer, target) = {
+            let (layer, target, policy, focus) = {
                 let state = session.borrow();
                 if state.focus_generation != generation
                     || !state.presence.is_interactive()
-                    || state.focus_policy != PopupFocusPolicy::TabbableContent
+                    || !matches!(
+                        state.focus_policy,
+                        PopupFocusPolicy::TabbableContent | PopupFocusPolicy::Composite
+                    )
                 {
                     return;
                 }
-                (state.layer.clone(), state.initial_focus.clone())
+                (
+                    state.layer.clone(),
+                    state.initial_focus.clone(),
+                    state.focus_policy,
+                    state.focus.clone(),
+                )
             };
             if layers.borrow().is_top(&layer) {
                 match target {
-                    PopupFocusTarget::Default => Self { session, layers }.focus_content(window, cx),
+                    PopupFocusTarget::Default => match policy {
+                        PopupFocusPolicy::Composite => focus.focus(window, cx),
+                        PopupFocusPolicy::TabbableContent => {
+                            Self { session, layers }.focus_content(window, cx)
+                        }
+                        _ => unreachable!(
+                            "initial focus scheduling only accepts active focus policies"
+                        ),
+                    },
                     PopupFocusTarget::None => {}
                     PopupFocusTarget::Handle(target) => {
                         if let Some(target) = target.upgrade()
@@ -543,9 +807,25 @@ impl PopupHandle {
             let mut state = self.session.borrow_mut();
             let was_open = state.presence.is_interactive();
             let was_present = state.presence.is_present();
-            state.presence = state
-                .presence
-                .with_visibility(visibility, exit, Instant::now());
+            let now = Instant::now();
+            let release = state
+                .edge_release
+                .take()
+                .filter(|_| was_open && visibility == PopupVisibility::Hidden);
+            let release_duration = release.and_then(|release| release.duration);
+            let exit = presentation_exit(
+                exit,
+                state.motion.as_ref(),
+                state.backdrop_motion.as_ref(),
+                cx.reduce_motion(),
+            );
+            let exit = match (exit, release_duration) {
+                (PopupExit::Manual, _) => PopupExit::Manual,
+                (_, _) if cx.reduce_motion() => PopupExit::Immediate,
+                (_, Some(duration)) => PopupExit::Timed(duration),
+                (exit, None) => exit,
+            };
+            state.presence = state.presence.with_visibility(visibility, exit, now);
             state.focus_policy = focus_policy;
             state.initial_focus = focus_options.initial;
             state.final_focus = focus_options.final_target;
@@ -553,6 +833,100 @@ impl PopupHandle {
             state.on_dismiss = Some(on_dismiss);
             state.on_complete = on_complete;
             let is_open = state.presence.is_interactive();
+            if was_open != is_open
+                && let Some(motion) = &state.motion
+            {
+                let initial = PopupMotionValue {
+                    opacity: motion.initial_opacity,
+                    scale: motion.initial_scale,
+                    offset: state
+                        .motion_distance
+                        .map_or(motion.enter_offset, |(enter, _)| {
+                            enter.absolute.to_pixels(window.rem_size())
+                        }),
+                    offset_fraction: state
+                        .motion_distance
+                        .map_or(0., |(enter, _)| enter.fraction),
+                };
+                let mut from = if is_open && !was_present {
+                    initial
+                } else {
+                    state
+                        .motion_state
+                        .as_ref()
+                        .map(|motion| motion.value(now, cx.reduce_motion()))
+                        .unwrap_or(if is_open {
+                            initial
+                        } else {
+                            PopupMotionValue::visible()
+                        })
+                };
+                if state.resolved_edge_motion && !(is_open && !was_present) {
+                    let weight = state
+                        .motion_state
+                        .as_ref()
+                        .map_or(1., |motion| motion.edge_weight(now, cx.reduce_motion()));
+                    from.offset +=
+                        release.map_or(state.last_edge_displacement.unwrap_or(px(0.)), |release| {
+                            release.displacement
+                        }) * weight;
+                } else if let Some(release) = release {
+                    from.offset += release.displacement;
+                }
+                let to = if is_open {
+                    PopupMotionValue::visible()
+                } else {
+                    PopupMotionValue {
+                        opacity: motion.initial_opacity,
+                        scale: motion.initial_scale,
+                        offset: state
+                            .motion_distance
+                            .map_or(motion.exit_offset, |(_, exit)| {
+                                exit.absolute.to_pixels(window.rem_size())
+                            }),
+                        offset_fraction: state
+                            .motion_distance
+                            .map_or(0., |(_, exit)| exit.fraction),
+                    }
+                };
+                let mut animation = if is_open {
+                    motion.enter.clone()
+                } else {
+                    motion.exit.clone()
+                };
+                if let Some(duration) = release_duration {
+                    animation.duration = duration;
+                }
+                let motion = PopupMotionState::new(from, to, animation, now);
+                state.motion_state = Some(if state.resolved_edge_motion {
+                    motion.with_edge_weights(0., if is_open { 1. } else { 0. })
+                } else {
+                    motion
+                });
+            }
+            if was_open != is_open
+                && let Some(fade) = &state.backdrop_motion
+            {
+                let from = if is_open && !was_present {
+                    fade.initial_opacity
+                } else {
+                    state
+                        .backdrop_motion_state
+                        .as_ref()
+                        .map(|fade| fade.value(now, cx.reduce_motion()))
+                        .unwrap_or(if is_open { fade.initial_opacity } else { 1. })
+                };
+                let to = if is_open { 1. } else { fade.initial_opacity };
+                let mut animation = if is_open {
+                    fade.enter.clone()
+                } else {
+                    fade.exit.clone()
+                };
+                if let Some(duration) = release_duration {
+                    animation.duration = duration;
+                }
+                state.backdrop_motion_state = Some(PopupFadeState::new(from, to, animation, now));
+            }
             if !is_open
                 || state.focus.contains_focused(window, cx)
                 || trigger_focus.contains_focused(window, cx)
@@ -565,15 +939,19 @@ impl PopupHandle {
                     .focus_generation
                     .checked_add(1)
                     .expect("popup focus generation overflow");
-                state.pending_initial_focus =
-                    if is_open && focus_policy == PopupFocusPolicy::TabbableContent {
-                        Some(state.focus_generation)
-                    } else {
-                        None
-                    };
+                state.pending_initial_focus = if is_open
+                    && matches!(
+                        focus_policy,
+                        PopupFocusPolicy::TabbableContent | PopupFocusPolicy::Composite
+                    ) {
+                    Some(state.focus_generation)
+                } else {
+                    None
+                };
             }
             if !was_open && is_open {
                 state.aligned_scroll = None;
+                state.backdrop_opacity_state = None;
             }
             let reason = state.pending_dismiss.take();
             (
@@ -600,17 +978,6 @@ impl PopupHandle {
         layer.set_active(is_open);
         if !was_open && is_open {
             self.layers.borrow_mut().promote(&layer);
-            if focus_policy == PopupFocusPolicy::Composite {
-                let target = self.session.borrow().initial_focus.clone();
-                match target {
-                    PopupFocusTarget::Default => popup_focus.focus(window, cx),
-                    PopupFocusTarget::None => {}
-                    PopupFocusTarget::Handle(target) => {
-                        let origin = window.focused(cx).map(|focus| focus.downgrade());
-                        Self::apply_focus_target(&target, &origin, window, cx);
-                    }
-                }
-            }
             self.report_complete(PopupVisibility::Visible, window, cx);
         } else if was_open
             && !is_open
@@ -807,6 +1174,12 @@ impl PopupHandle {
         state.layer.set_trigger_bounds(bounds);
     }
 
+    /// Registers an explicit companion without enlarging the placement anchor.
+    pub(crate) fn measure_trigger_companion(&self, bounds: Bounds<Pixels>, window: &Window) {
+        let bounds = window.element_to_window(bounds);
+        self.session.borrow().layer.add_companion_bounds(bounds);
+    }
+
     /// Tests the owner's registered trigger and surface, independently of its placement anchor.
     pub(crate) fn contains_input(&self, point: gpui::Point<Pixels>) -> bool {
         self.session.borrow().layer.contains(point)
@@ -995,6 +1368,35 @@ impl PopupHandle {
         .deferred()
     }
 
+    pub(crate) fn viewport_anchored(
+        &self,
+        anchor: PopupViewportAnchor,
+        child: impl IntoElement,
+    ) -> gpui::Deferred {
+        anchor.validate();
+        PopupPositioner {
+            child: child.into_any_element(),
+            handle: self.clone(),
+            interaction_region: None,
+            placement: PopupPlacement::Viewport(anchor),
+        }
+        .deferred()
+    }
+    pub(crate) fn edge_resolved(
+        &self,
+        edge: PopupEdge,
+        displacement: PopupEdgeDisplacement,
+        child: impl IntoElement,
+    ) -> gpui::Deferred {
+        PopupPositioner {
+            child: child.into_any_element(),
+            handle: self.clone(),
+            interaction_region: None,
+            placement: PopupPlacement::ResolvedEdge { edge, displacement },
+        }
+        .deferred()
+    }
+
     pub(crate) fn positioned_aligned_scrolled(
         &self,
         options: PopupPositionOptions,
@@ -1048,11 +1450,11 @@ impl PopupTextAlignment {
             .reference
             .get()
             .expect("aligned popup requires measured reference text");
-        let target = self
-            .target
-            .get()
-            .expect("aligned popup requires current target text layout");
-        let target = window.layout_bounds(target);
+        let target = self.scroll.viewport().prepared_list_target().unwrap_or_else(|| {
+            let layout = self.target.get()
+                .expect("aligned popup requires current target text layout");
+            window.layout_bounds(layout)
+        });
         let target = window.element_to_window(target);
         let child = window.element_to_window(bounds);
         (
@@ -1348,6 +1750,7 @@ fn place_aligned_scroll(
         matches!(alignment.scroll, PopupScrollAlignment::Initialize(_)) || previous.is_none();
     let (mut placement, position) = if initialize {
         let mut bounds = window.layout_bounds(layout);
+        controller.prepare_layout(window, cx);
         let (_, desired) = alignment.desired_origin(bounds, window);
         // A leading item starts at scroll zero. Consume bottom overflow in
         // surface height instead of requesting an impossible positive offset.
@@ -1371,6 +1774,7 @@ fn place_aligned_scroll(
             bounds = window.layout_bounds(layout);
             popup_size = window.element_to_window(bounds).size;
         }
+        controller.prepare_layout(window, cx);
         let (reference, desired) = alignment.desired_origin(bounds, window);
         let origin = aligned_scroll_origin(desired, reference, popup_size, viewport, padding);
         let desired_local = window
@@ -1463,7 +1867,7 @@ fn place_aligned_scroll(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PopupEdge {
+pub enum PopupEdge {
     Top,
     Right,
     Bottom,
@@ -1498,15 +1902,41 @@ impl PopupEdge {
     }
 }
 
+/// Positions a surface by matching fractional points in the viewport and the surface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PopupViewportAnchor {
+    pub viewport: gpui::Point<f32>,
+    pub surface: gpui::Point<f32>,
+}
+impl PopupViewportAnchor {
+    pub(crate) fn validate(self) {
+        assert!(
+            [
+                self.viewport.x,
+                self.viewport.y,
+                self.surface.x,
+                self.surface.y
+            ]
+            .iter()
+            .all(|value| value.is_finite() && (0. ..=1.).contains(value)),
+            "Popup viewport and surface anchor fractions must be finite and between zero and one"
+        );
+    }
+}
 enum PopupPlacement {
     Anchored {
         options: PopupPositionOptions,
         text_alignment: Option<PopupTextAlignment>,
     },
     Centered,
+    Viewport(PopupViewportAnchor),
     Edge {
         edge: PopupEdge,
         displacement: Pixels,
+    },
+    ResolvedEdge {
+        edge: PopupEdge,
+        displacement: PopupEdgeDisplacement,
     },
 }
 
@@ -1514,21 +1944,141 @@ enum PopupPlacement {
 enum ResolvedPopupPlacement {
     Anchored(PopupGeometry),
     Centered(Bounds<Pixels>),
-    Edge(Bounds<Pixels>),
+    Edge(Bounds<Pixels>, PopupEdge),
 }
 impl ResolvedPopupPlacement {
     fn bounds(self) -> Bounds<Pixels> {
         match self {
             Self::Anchored(geometry) => geometry.position.bounds,
-            Self::Centered(bounds) | Self::Edge(bounds) => bounds,
+            Self::Centered(bounds) | Self::Edge(bounds, _) => bounds,
         }
     }
 
     fn with_scope<R>(self, window: &mut Window, draw: impl FnOnce(&mut Window) -> R) -> R {
         match self {
             Self::Anchored(geometry) => window.with_element_context(geometry, draw),
-            Self::Centered(_) | Self::Edge(_) => draw(window),
+            Self::Centered(_) | Self::Edge(_, _) => draw(window),
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PopupFrame {
+    placement: ResolvedPopupPlacement,
+    surface: PopupSurfaceState,
+    motion: PopupMotionValue,
+    scale: gpui::Point<f32>,
+    pivot: gpui::Point<Pixels>,
+    translation: gpui::Point<Pixels>,
+    backdrop: Option<PopupBackdrop>,
+    backdrop_bounds: Option<Bounds<Pixels>>,
+    backdrop_opacity: f32,
+}
+
+impl PopupFrame {
+    fn with_geometry<R>(self, window: &mut Window, draw: impl FnOnce(&mut Window) -> R) -> R {
+        window.with_element_translation(self.translation, |window| {
+            window.with_element_scale_xy(self.pivot, self.scale, |window| {
+                self.placement.with_scope(window, |window| {
+                    window.with_element_context(self.surface, draw)
+                })
+            })
+        })
+    }
+}
+
+fn popup_surface_state(
+    placement: ResolvedPopupPlacement,
+    options: Option<PopupPositionOptions>,
+    origin: PopupTransformOrigin,
+    phase: PopupPhase,
+) -> PopupSurfaceState {
+    let bounds = placement.bounds();
+    let mut state = PopupSurfaceState {
+        bounds,
+        anchor: None,
+        side: None,
+        align: None,
+        transform_origin: bounds.center(),
+        phase,
+    };
+    if let ResolvedPopupPlacement::Edge(_, edge) = placement {
+        state.side = Some(match edge {
+            PopupEdge::Top => PopupSide::Bottom,
+            PopupEdge::Right => PopupSide::Left,
+            PopupEdge::Bottom => PopupSide::Top,
+            PopupEdge::Left => PopupSide::Right,
+        });
+    }
+    if let ResolvedPopupPlacement::Anchored(geometry) = placement {
+        let options = options.expect("anchored surface requires positioning options");
+        let anchor = geometry.anchor;
+        let side = geometry.position.side;
+        let align = geometry.position.align;
+        let vertical = matches!(side, PopupSide::Top | PopupSide::Bottom);
+        let (start, end, anchor_start, anchor_end, center) = if vertical {
+            (
+                bounds.left(),
+                bounds.right(),
+                anchor.left(),
+                anchor.right(),
+                anchor.center().x,
+            )
+        } else {
+            (
+                bounds.top(),
+                bounds.bottom(),
+                anchor.top(),
+                anchor.bottom(),
+                anchor.center().y,
+            )
+        };
+        let padding = match origin {
+            PopupTransformOrigin::Aligned => px(0.),
+            PopupTransformOrigin::Anchor { padding } => padding.min((end - start) / 2.).max(px(0.)),
+        };
+        let projected = center.max(start + padding).min(end - padding);
+        let cross = if matches!(origin, PopupTransformOrigin::Aligned) {
+            let aligned_origin = match align {
+                PopupAlign::Start => anchor_start + options.align_offset,
+                PopupAlign::End => anchor_end - (end - start) - options.align_offset,
+                PopupAlign::Center => start,
+            };
+            if (start - aligned_origin).abs() <= px(1.) {
+                match align {
+                    PopupAlign::Start => start,
+                    PopupAlign::End => end,
+                    PopupAlign::Center => projected,
+                }
+            } else {
+                projected
+            }
+        } else {
+            projected
+        };
+        state.anchor = Some(anchor);
+        state.side = Some(side);
+        state.align = Some(align);
+        state.transform_origin = match side {
+            PopupSide::Bottom => point(cross, bounds.top() - options.side_offset),
+            PopupSide::Top => point(cross, bounds.bottom() + options.side_offset),
+            PopupSide::Right => point(bounds.left() - options.side_offset, cross),
+            PopupSide::Left => point(bounds.right() + options.side_offset, cross),
+        };
+        if vertical && bounds.top() < anchor.bottom() && bounds.bottom() > anchor.top() {
+            state.transform_origin.y = anchor.center().y;
+        }
+    }
+    state
+}
+
+fn popup_motion_offset(side: Option<PopupSide>, offset: Pixels) -> gpui::Point<Pixels> {
+    match side {
+        Some(PopupSide::Top) => point(px(0.), offset),
+        Some(PopupSide::Bottom) => point(px(0.), -offset),
+        Some(PopupSide::Left) => point(offset, px(0.)),
+        Some(PopupSide::Right) => point(-offset, px(0.)),
+        None => point(px(0.), px(0.)),
     }
 }
 
@@ -1561,7 +2111,7 @@ impl IntoElement for PopupPositioner {
 
 impl Element for PopupPositioner {
     type RequestLayoutState = LayoutId;
-    type PrepaintState = Option<ResolvedPopupPlacement>;
+    type PrepaintState = Option<PopupFrame>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -1599,7 +2149,7 @@ impl Element for PopupPositioner {
         child_layout: &mut LayoutId,
         window: &mut Window,
         cx: &mut App,
-    ) -> Option<ResolvedPopupPlacement> {
+    ) -> Option<PopupFrame> {
         let (measured_anchor, layer, presence) = {
             let state = self.handle.session.borrow();
             (state.anchor.get(), state.layer.clone(), state.presence)
@@ -1645,6 +2195,16 @@ impl Element for PopupPositioner {
                         cx,
                     );
                 }
+                if self.handle.session.borrow().prefer_anchor_width {
+                    let local_anchor = window.window_to_element(anchor)?;
+                    let local_viewport = window.window_to_element(viewport)?;
+                    window.set_layout_preferred_size(
+                        *child_layout,
+                        size(Some((local_anchor.size.width + options.min_anchor_width.unwrap_or(px(0.))).max(px(0.))), None),
+                        local_viewport.size,
+                        cx,
+                    );
+                }
                 let natural_bounds = window.layout_bounds(*child_layout);
                 let natural_size = window.element_to_window(natural_bounds).size;
                 let natural_position = resolve_position(anchor, natural_size, viewport, *options);
@@ -1679,6 +2239,14 @@ impl Element for PopupPositioner {
                     (window.layout_bounds(*child_layout), position)
                 } else {
                     self.handle.session.borrow_mut().aligned_scroll = None;
+                    if !self.handle.session.borrow().prefer_anchor_width {
+                        window.set_layout_preferred_size(
+                            *child_layout,
+                            size(Some(natural_bounds.size.width), None),
+                            local_limit.size,
+                            cx,
+                        );
+                    }
                     window.constrain_layout(*child_layout, local_limit.size, cx);
                     let child_bounds = window.layout_bounds(*child_layout);
                     let popup_size = window.element_to_window(child_bounds).size;
@@ -1692,7 +2260,7 @@ impl Element for PopupPositioner {
                     ResolvedPopupPlacement::Anchored(PopupGeometry { anchor, position }),
                 )
             }
-            PopupPlacement::Edge { edge, displacement } => {
+            PopupPlacement::Edge { edge, .. } | PopupPlacement::ResolvedEdge { edge, .. } => {
                 let Some(local_viewport) = window.window_to_element(viewport) else {
                     return None;
                 };
@@ -1700,12 +2268,29 @@ impl Element for PopupPositioner {
                 window.constrain_layout(*child_layout, local_viewport.size, cx);
                 let child_bounds = window.layout_bounds(*child_layout);
                 let popup_size = window.element_to_window(child_bounds).size;
+                let displacement = match &self.placement {
+                    PopupPlacement::Edge { displacement, .. } => *displacement,
+                    PopupPlacement::ResolvedEdge { displacement, .. } => {
+                        displacement(edge.place(viewport, popup_size, px(0.)), window, cx)
+                    }
+                    _ => unreachable!("edge placement selected above"),
+                };
+                assert!(
+                    f32::from(displacement).is_finite(),
+                    "popup edge displacement must be finite"
+                );
+                if matches!(&self.placement, PopupPlacement::ResolvedEdge { .. }) {
+                    self.handle.session.borrow_mut().last_edge_displacement = Some(displacement);
+                }
                 (
                     child_bounds,
-                    ResolvedPopupPlacement::Edge(edge.place(viewport, popup_size, *displacement)),
+                    ResolvedPopupPlacement::Edge(
+                        edge.place(viewport, popup_size, displacement),
+                        *edge,
+                    ),
                 )
             }
-            PopupPlacement::Centered => {
+            PopupPlacement::Centered | PopupPlacement::Viewport(_) => {
                 let Some(local_viewport) = window.window_to_element(viewport) else {
                     return None;
                 };
@@ -1713,10 +2298,19 @@ impl Element for PopupPositioner {
                 window.constrain_layout(*child_layout, local_viewport.size, cx);
                 let child_bounds = window.layout_bounds(*child_layout);
                 let popup_size = window.element_to_window(child_bounds).size;
+                let anchor = match self.placement {
+                    PopupPlacement::Viewport(anchor) => anchor,
+                    _ => PopupViewportAnchor {
+                        viewport: point(0.5, 0.5),
+                        surface: point(0.5, 0.5),
+                    },
+                };
                 let bounds = Bounds::new(
                     point(
-                        viewport.center().x - popup_size.width / 2.,
-                        viewport.center().y - popup_size.height / 2.,
+                        viewport.left() + viewport.size.width * anchor.viewport.x
+                            - popup_size.width * anchor.surface.x,
+                        viewport.top() + viewport.size.height * anchor.viewport.y
+                            - popup_size.height * anchor.surface.y,
                     ),
                     popup_size,
                 );
@@ -1730,7 +2324,7 @@ impl Element for PopupPositioner {
         if presence.is_interactive() && layer.modality() == PopupModality::Modal {
             let viewport = window.fully_visible_bounds();
             let areas = match placement {
-                ResolvedPopupPlacement::Centered(_) | ResolvedPopupPlacement::Edge(_) => {
+                ResolvedPopupPlacement::Centered(_) | ResolvedPopupPlacement::Edge(_, _) => {
                     [Some(viewport), None, None, None]
                 }
                 ResolvedPopupPlacement::Anchored(_) => match layer.trigger_bounds() {
@@ -1781,20 +2375,147 @@ impl Element for PopupPositioner {
                 }
             }
         }
-        layer.set_popup_bounds(placement.bounds());
+        let (motion, origin, backdrop, backdrop_opacity, opacity_resolver) = {
+            let state = self.handle.session.borrow();
+            let motion = if matches!(&self.placement, PopupPlacement::ResolvedEdge { .. }) {
+                let displacement = state
+                    .last_edge_displacement
+                    .expect("resolved edge was measured above");
+                let mut value = state
+                    .motion_state
+                    .as_ref()
+                    .map(|motion| {
+                        motion.value_with_edge(Instant::now(), cx.reduce_motion(), displacement)
+                    })
+                    .unwrap_or_else(|| {
+                        let mut value = PopupMotionValue::visible();
+                        value.offset = displacement;
+                        value
+                    });
+                value.offset -= displacement;
+                value
+            } else {
+                state
+                    .motion_state
+                    .as_ref()
+                    .map(|motion| motion.value(Instant::now(), cx.reduce_motion()))
+                    .unwrap_or_else(PopupMotionValue::visible)
+            };
+            let origin = state
+                .motion
+                .as_ref()
+                .map(|motion| motion.origin)
+                .unwrap_or(PopupTransformOrigin::Aligned);
+            let opacity = state
+                .backdrop_motion_state
+                .as_ref()
+                .map(|fade| fade.value(Instant::now(), cx.reduce_motion()))
+                .unwrap_or(motion.opacity);
+            (
+                motion,
+                origin,
+                state.backdrop,
+                opacity,
+                state.backdrop_opacity.clone(),
+            )
+        };
+        let opacity_multiplier = if let Some(resolve) = opacity_resolver {
+            let update = resolve(window, cx);
+            let opacity = update.opacity();
+            assert!(
+                opacity.is_finite() && (0. ..=1.).contains(&opacity),
+                "popup backdrop opacity multiplier must be within zero and one"
+            );
+            let now = Instant::now();
+            let mut session = self.handle.session.borrow_mut();
+            let state = session
+                .backdrop_opacity_state
+                .get_or_insert_with(|| BackdropOpacityState::new(opacity));
+            let update = if cx.reduce_motion() {
+                PopupBackdropOpacityTarget::Immediate(opacity)
+            } else if !presence.is_interactive()
+                && matches!(update, PopupBackdropOpacityTarget::Transition { .. })
+            {
+                PopupBackdropOpacityTarget::Immediate(state.value(now))
+            } else {
+                update
+            };
+            let value = state.synchronize(update, now);
+            if state.fade.as_ref().is_some_and(|fade| !fade.finished(now)) {
+                window.request_animation_frame();
+            }
+            value
+        } else {
+            self.handle.session.borrow_mut().backdrop_opacity_state = None;
+            1.
+        };
+        let backdrop_opacity = backdrop_opacity * opacity_multiplier;
+        let options = match self.placement {
+            PopupPlacement::Anchored { options, .. } => Some(options),
+            _ => None,
+        };
+        let surface = popup_surface_state(placement, options, origin, presence.phase());
+        let own_extent = match surface.side {
+            Some(PopupSide::Top | PopupSide::Bottom) => surface.bounds.size.height,
+            Some(PopupSide::Left | PopupSide::Right) => surface.bounds.size.width,
+            None => px(0.),
+        };
+        let shift = popup_motion_offset(
+            surface.side,
+            motion.offset + own_extent * motion.offset_fraction,
+        );
+        let local_pivot = window
+            .window_to_element(Bounds::new(surface.transform_origin, size(px(0.), px(0.))))?
+            .origin;
+        let parent_size = window
+            .element_to_window(Bounds::new(point(px(0.), px(0.)), size(px(1.), px(1.))))
+            .size;
+        let scale = self.handle.session.borrow().motion_axes.factors(motion.scale);
+        let frame = PopupFrame {
+            placement,
+            surface,
+            motion,
+            scale,
+            pivot: local_pivot,
+            translation: point(shift.x / f32::from(parent_size.width), shift.y / f32::from(parent_size.height)),
+            backdrop,
+            backdrop_opacity,
+            backdrop_bounds: if backdrop.is_some() {
+                window.window_to_element(viewport)
+            } else {
+                None
+            },
+        };
+        let visual_bounds = Bounds::new(
+            point(
+                surface.transform_origin.x
+                    + (surface.bounds.left() - surface.transform_origin.x) * scale.x
+                    + shift.x,
+                surface.transform_origin.y
+                    + (surface.bounds.top() - surface.transform_origin.y) * scale.y
+                    + shift.y,
+            ),
+            size(
+                surface.bounds.size.width * scale.x,
+                surface.bounds.size.height * scale.y,
+            ),
+        );
+        layer.set_popup_bounds(visual_bounds);
         let offset = local_bounds.origin - child_bounds.origin;
         window.with_element_offset(offset, |window| {
-            placement.with_scope(window, |window| {
-                window.with_element_context(layer, |window| {
-                    if presence.is_interactive() {
-                        self.child.prepaint(window, cx);
-                    } else {
-                        window.with_inert_content(|window| self.child.prepaint(window, cx));
-                    }
+            frame.with_geometry(window, |window| {
+                window.with_element_opacity(Some(frame.motion.opacity), |window| {
+                    window.with_element_context(layer, |window| {
+                        if presence.is_interactive() {
+                            self.child.prepaint(window, cx);
+                        } else {
+                            window.with_inert_content(|window| self.child.prepaint(window, cx));
+                        }
+                    });
                 });
             });
         });
-        Some(placement)
+        Some(frame)
     }
 
     fn paint(
@@ -1803,11 +2524,11 @@ impl Element for PopupPositioner {
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         _: &mut LayoutId,
-        placement: &mut Option<ResolvedPopupPlacement>,
+        placement: &mut Option<PopupFrame>,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let Some(placement) = *placement else {
+        let Some(frame) = *placement else {
             return;
         };
         let (layer, presence) = {
@@ -1831,17 +2552,43 @@ impl Element for PopupPositioner {
                 }
             });
         }
-        placement.with_scope(window, |window| {
-            window.with_element_context(layer, |window| {
-                if presence.is_interactive() {
-                    self.child.paint(window, cx);
-                } else {
-                    window.with_inert_content(|window| self.child.paint(window, cx));
+        if let Some((backdrop, local)) = frame.backdrop.zip(frame.backdrop_bounds) {
+            window.with_group_opacity(Some(frame.backdrop_opacity), |window| {
+                if backdrop.blur_radius > px(0.) {
+                    window.paint_backdrop_blur(
+                        local,
+                        gpui::Corners::default(),
+                        backdrop.blur_radius,
+                    );
                 }
+                window.paint_quad(gpui::fill(local, backdrop.color));
+            });
+        }
+        frame.with_geometry(window, |window| {
+            window.with_group_opacity(Some(frame.motion.opacity), |window| {
+                window.with_element_context(layer, |window| {
+                    if presence.is_interactive() {
+                        self.child.paint(window, cx);
+                    } else {
+                        window.with_inert_content(|window| self.child.paint(window, cx));
+                    }
+                });
             });
         });
         self.handle.schedule_initial_focus(window, cx);
-        if presence.needs_animation_frame() {
+        let motion_pending = !cx.reduce_motion() && {
+            let state = self.handle.session.borrow();
+            let now = Instant::now();
+            state
+                .motion_state
+                .as_ref()
+                .is_some_and(|motion| !motion.finished(now))
+                || state
+                    .backdrop_motion_state
+                    .as_ref()
+                    .is_some_and(|fade| !fade.finished(now))
+        };
+        if presence.needs_animation_frame() || motion_pending {
             let handle = self.handle.clone();
             window.on_next_frame(move |window, cx| {
                 let (was_present, is_present) = {
@@ -3569,5 +4316,603 @@ mod parent_owner_migration_regression {
                 "the child must depend on B after moving,not become an unrelated root"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod surface_origin_tests {
+    use super::{
+        PopupAlign, PopupAxisCollision, PopupGeometry, PopupPhase, PopupPositionOptions, PopupSide,
+        PopupTransformOrigin, ResolvedPopupPlacement, popup_surface_state, resolve_position,
+    };
+    use gpui::{Bounds, Edges, Pixels, point, px, size};
+
+    fn options(align: PopupAlign) -> PopupPositionOptions {
+        PopupPositionOptions {
+            min_anchor_width: None,
+            side: PopupSide::Bottom,
+            align,
+            side_offset: px(4.),
+            align_offset: px(0.),
+            collision_padding: Edges::all(px(0.)),
+            side_collision: PopupAxisCollision::Keep,
+            align_collision: PopupAxisCollision::Keep,
+        }
+    }
+    fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+    }
+
+    #[test]
+    fn arrowless_aligned_edges_and_arrow_projection_have_distinct_origins() {
+        let anchor = bounds(100., 100., 60., 20.);
+        let options = options(PopupAlign::Start);
+        let position = resolve_position(
+            anchor,
+            size(px(200.), px(80.)),
+            bounds(0., 0., 600., 400.),
+            options,
+        );
+        let placement = ResolvedPopupPlacement::Anchored(PopupGeometry { anchor, position });
+        let aligned = popup_surface_state(
+            placement,
+            Some(options),
+            PopupTransformOrigin::Aligned,
+            PopupPhase::Open,
+        );
+        assert_eq!(
+            aligned.transform_origin,
+            point(position.bounds.left(), position.bounds.top() - px(4.))
+        );
+        let arrow = popup_surface_state(
+            placement,
+            Some(options),
+            PopupTransformOrigin::Anchor { padding: px(10.) },
+            PopupPhase::Open,
+        );
+        assert_eq!(
+            arrow.transform_origin,
+            point(anchor.center().x, position.bounds.top() - px(4.))
+        );
+        assert_ne!(aligned.transform_origin.x, arrow.transform_origin.x);
+    }
+
+    #[test]
+    fn collision_shift_uses_anchor_projection_and_end_offset_matches_position_resolution() {
+        let anchor = bounds(-20., 100., 60., 20.);
+        let mut shifted_options = options(PopupAlign::Start);
+        shifted_options.align_collision = PopupAxisCollision::Shift;
+        let shifted = resolve_position(
+            anchor,
+            size(px(200.), px(80.)),
+            bounds(0., 0., 600., 400.),
+            shifted_options,
+        );
+        assert_eq!(shifted.bounds.left(), px(0.));
+        let state = popup_surface_state(
+            ResolvedPopupPlacement::Anchored(PopupGeometry {
+                anchor,
+                position: shifted,
+            }),
+            Some(shifted_options),
+            PopupTransformOrigin::Aligned,
+            PopupPhase::Open,
+        );
+        assert_eq!(state.transform_origin, point(px(10.), px(120.)));
+
+        let anchor = bounds(300., 100., 60., 20.);
+        let mut end_options = options(PopupAlign::End);
+        end_options.align_offset = px(7.);
+        let end = resolve_position(
+            anchor,
+            size(px(200.), px(80.)),
+            bounds(0., 0., 600., 400.),
+            end_options,
+        );
+        assert_eq!(end.bounds.left(), px(153.));
+        let state = popup_surface_state(
+            ResolvedPopupPlacement::Anchored(PopupGeometry {
+                anchor,
+                position: end,
+            }),
+            Some(end_options),
+            PopupTransformOrigin::Aligned,
+            PopupPhase::Closing,
+        );
+        assert_eq!(
+            state.transform_origin,
+            point(end.bounds.right(), end.bounds.top() - px(4.))
+        );
+        assert_eq!(state.phase, PopupPhase::Closing);
+    }
+}
+
+#[cfg(test)]
+mod independent_backdrop_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn opacity_targets_interpolate_retarget_and_follow_an_active_drag_immediately() {
+        let start = Instant::now();
+        let animation = gpui::Animation::new(Duration::from_millis(100)).with_easing(gpui::linear);
+        let mut state = BackdropOpacityState::new(1.);
+        assert_eq!(
+            state.synchronize(
+                PopupBackdropOpacityTarget::Transition {
+                    opacity: 0.5,
+                    animation: animation.clone(),
+                },
+                start
+            ),
+            1.
+        );
+        let middle = start + Duration::from_millis(50);
+        assert_eq!(state.value(middle), 0.75);
+        assert_eq!(
+            state.synchronize(
+                PopupBackdropOpacityTarget::Transition {
+                    opacity: 0.25,
+                    animation,
+                },
+                middle
+            ),
+            0.75
+        );
+        assert_eq!(state.value(middle + Duration::from_millis(50)), 0.5);
+        assert_eq!(
+            state.synchronize(PopupBackdropOpacityTarget::Immediate(0.6), middle),
+            0.6
+        );
+        assert_eq!(state.value(middle + Duration::from_secs(1)), 0.6);
+        assert!(state.fade.is_none());
+    }
+    #[test]
+    fn presence_waits_for_the_longer_timeline_and_reduce_motion_is_immediate() {
+        let fade = PopupFade {
+            enter: gpui::Animation::new(Duration::from_millis(150)),
+            exit: gpui::Animation::new(Duration::from_millis(350)),
+            initial_opacity: 0.,
+        };
+        let surface = PopupMotion {
+            enter: gpui::Animation::new(Duration::from_millis(200)),
+            exit: gpui::Animation::new(Duration::from_millis(200)),
+            initial_opacity: 0.,
+            initial_scale: 1.,
+            enter_offset: px(40.),
+            exit_offset: px(40.),
+            origin: PopupTransformOrigin::Aligned,
+        };
+        let exit = presentation_exit(
+            PopupExit::Timed(Duration::from_millis(200)),
+            Some(&surface),
+            Some(&fade),
+            false,
+        );
+        assert_eq!(exit, PopupExit::Timed(Duration::from_millis(350)));
+        let start = Instant::now();
+        let closing = PopupPresence::new(PopupVisibility::Visible).with_visibility(
+            PopupVisibility::Hidden,
+            exit,
+            start,
+        );
+        assert!(closing.at(start + Duration::from_millis(200)).is_present());
+        assert!(!closing.at(start + Duration::from_millis(350)).is_present());
+        assert_eq!(
+            presentation_exit(exit, Some(&surface), Some(&fade), true),
+            PopupExit::Immediate
+        );
+    }
+    #[gpui::test]
+    fn backdrop_configuration_is_owned_per_popup_and_legacy_configuration_clears_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{Context, Render, div};
+        struct Probe {
+            checked: Rc<Cell<bool>>,
+        }
+        impl Render for Probe {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let first = PopupHandle::for_element("fade-first".into(), window, cx);
+                let second = PopupHandle::for_element("fade-second".into(), window, cx);
+                let fade = PopupFade {
+                    enter: gpui::Animation::new(Duration::from_millis(150)),
+                    exit: gpui::Animation::new(Duration::from_millis(150)),
+                    initial_opacity: 0.,
+                };
+                first.configure_presentation_with_backdrop_motion(
+                    None,
+                    None,
+                    Some(fade.clone()),
+                    window,
+                    cx,
+                );
+                assert!(first.session.borrow().backdrop_motion.is_some());
+                assert!(second.session.borrow().backdrop_motion.is_none());
+                let start = Instant::now();
+                first.session.borrow_mut().backdrop_motion_state =
+                    Some(PopupFadeState::new(0., 1., fade.enter.clone(), start));
+                let now = start + Duration::from_millis(75);
+                let before = first
+                    .session
+                    .borrow()
+                    .backdrop_motion_state
+                    .as_ref()
+                    .unwrap()
+                    .value(now, false);
+                first.configure_presentation_with_backdrop_motion(
+                    None,
+                    None,
+                    Some(fade),
+                    window,
+                    cx,
+                );
+                assert_eq!(
+                    first
+                        .session
+                        .borrow()
+                        .backdrop_motion_state
+                        .as_ref()
+                        .unwrap()
+                        .value(now, false),
+                    before
+                );
+                first.configure_presentation(None, None, window, cx);
+                assert!(first.session.borrow().backdrop_motion.is_none());
+                assert!(first.session.borrow().backdrop_motion_state.is_none());
+                self.checked.set(true);
+                div()
+            }
+        }
+        let checked = Rc::new(Cell::new(false));
+        let (_, cx) = cx.add_window_view(|_, _| Probe {
+            checked: checked.clone(),
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            checked.get(),
+            "the popup checks must run through the native render phase"
+        );
+    }
+    #[test]
+    fn edge_motion_points_outward_for_each_viewport_side() {
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)));
+        for (edge, expected) in [
+            (PopupEdge::Top, point(px(0.), px(-40.))),
+            (PopupEdge::Right, point(px(40.), px(0.))),
+            (PopupEdge::Bottom, point(px(0.), px(40.))),
+            (PopupEdge::Left, point(px(-40.), px(0.))),
+        ] {
+            let surface = popup_surface_state(
+                ResolvedPopupPlacement::Edge(bounds, edge),
+                None,
+                PopupTransformOrigin::Aligned,
+                PopupPhase::Open,
+            );
+            assert_eq!(popup_motion_offset(surface.side, px(40.)), expected);
+        }
+    }
+}
+
+#[cfg(test)]
+mod relative_surface_motion_tests {
+    use super::*;
+    use gpui::{Context, ParentElement, Render, Styled, TestAppContext};
+    use std::time::Duration;
+
+    struct RelativeSurface {
+        height: Pixels,
+        displacement: Pixels,
+        fraction: f32,
+        scale: f32,
+        motion_scale: f32,
+        motion_axes: PopupMotionAxes,
+        parent_axes: Option<gpui::Point<f32>>,
+        resolve: Option<PopupEdgeDisplacement>,
+        observed: Rc<Cell<Option<Bounds<Pixels>>>>,
+        popup: Rc<RefCell<Option<PopupHandle>>>,
+    }
+    impl RelativeSurface {
+        fn new(height: Pixels) -> Self {
+            Self {
+                height,
+                displacement: px(0.),
+                fraction: 0.,
+                scale: 1.,
+                motion_scale: 1.,
+                motion_axes: PopupMotionAxes::Both,
+                parent_axes: None,
+                resolve: None,
+                observed: Rc::new(Cell::new(None)),
+                popup: Rc::new(RefCell::new(None)),
+            }
+        }
+    }
+    impl Render for RelativeSurface {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let popup = PopupHandle::for_element("relative-edge-surface".into(), window, cx);
+            *self.popup.borrow_mut() = Some(popup.clone());
+            let animation = gpui::Animation::new(Duration::from_millis(450));
+            popup.configure_presentation(
+                Some(PopupMotion {
+                    enter: animation.clone(),
+                    exit: animation.clone(),
+                    initial_opacity: 1.,
+                    initial_scale: 1.,
+                    enter_offset: px(0.),
+                    exit_offset: px(0.),
+                    origin: PopupTransformOrigin::Aligned,
+                }),
+                None,
+                window,
+                cx,
+            );
+            popup.configure_motion_distance(Some((
+                gpui::TranslationLength {
+                    absolute: px(2.).into(),
+                    fraction: 1.,
+                },
+                gpui::TranslationLength {
+                    absolute: px(2.).into(),
+                    fraction: 1.,
+                },
+            )));
+            popup.configure_motion_axes(self.motion_axes);
+            if self.resolve.is_some() {
+                popup.configure_resolved_edge_motion();
+            }
+            popup.synchronize_with_focus(
+                PopupVisibility::Visible,
+                PopupExit::Immediate,
+                PopupModality::NonModal,
+                PopupFocusOptions::new(PopupFocusPolicy::Composite),
+                cx.focus_handle(),
+                Rc::new(|_, _, _| {}),
+                None,
+                window,
+                cx,
+            );
+            popup.session.borrow_mut().motion_state = Some(PopupMotionState::new(
+                PopupMotionValue {
+                    opacity: 1.,
+                    scale: self.motion_scale,
+                    offset: px(2.) * self.fraction,
+                    offset_fraction: self.fraction,
+                },
+                PopupMotionValue::visible(),
+                animation,
+                Instant::now() + Duration::from_secs(60),
+            ));
+            let observed = self.observed.clone();
+            let content = popup.decorate_measured_popup(
+                gpui::div()
+                    .id("relative-pane")
+                    .flex()
+                    .flex_col()
+                    .w(px(200.))
+                    .child(gpui::div().h(self.height).flex_none()),
+                Some(Rc::new(move |bounds, _, _| observed.set(Some(bounds)))),
+            );
+            let content = match self.resolve.clone() {
+                Some(resolve) => popup.edge_resolved(PopupEdge::Bottom, resolve, content),
+                None => popup.edge(PopupEdge::Bottom, self.displacement, content),
+            };
+            let mut root = gpui::div().size_full().scale(self.scale);
+            if let Some(axes) = self.parent_axes {
+                root = root.scale_x(axes.x).scale_y(axes.y);
+            }
+            root.child(content)
+        }
+    }
+    #[gpui::test]
+    fn axis_motion_preserves_the_other_dimension_and_parent_axis_translation(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, _| RelativeSurface::new(px(120.)));
+        cx.simulate_resize(size(px(800.), px(600.)));
+        for (axes, width, height) in [
+            (PopupMotionAxes::Both, 100., 60.),
+            (PopupMotionAxes::Horizontal, 100., 120.),
+            (PopupMotionAxes::Vertical, 200., 60.),
+        ] {
+            view.update(cx, |view, cx| {
+                view.motion_scale = 0.5;
+                view.motion_axes = axes;
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let bounds = view.read_with(cx, |view, _| view.observed.get().unwrap());
+            assert_eq!(bounds.size, size(px(width), px(height)));
+        }
+        view.update(cx, |view, cx| {
+            view.parent_axes = Some(point(0.5, 2.));
+            view.motion_scale = 1.;
+            view.fraction = 1.;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let bounds = view.read_with(cx, |view, _| view.observed.get().unwrap());
+        let viewport = cx.update(|window, _| window.fully_visible_bounds());
+        assert_eq!(bounds.size, size(px(100.), px(240.)));
+        assert_eq!(bounds.top(), viewport.bottom() + px(2.));
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let bounds = view.read_with(cx, |view, _| view.observed.get().unwrap());
+        assert_eq!(bounds.top(), viewport.bottom() - px(240.));
+    }
+    #[gpui::test]
+    fn relative_travel_resolves_auto_height_each_frame_and_composes_with_drag(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, _| {
+            let mut view = RelativeSurface::new(px(120.));
+            view.fraction = 1.;
+            view
+        });
+        let observed = view.read_with(cx, |view, _| view.observed.clone());
+        cx.simulate_resize(size(px(800.), px(600.)));
+        for height in [120., 220.] {
+            view.update(cx, |view, cx| {
+                view.height = px(height);
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let bounds = observed.get().expect("Prepainted relative surface");
+            let viewport = cx.update(|window, _| window.fully_visible_bounds());
+            assert_eq!(bounds.size.height, px(height));
+            assert_eq!(bounds.top(), viewport.bottom() + px(2.));
+        }
+        view.update(cx, |view, cx| {
+            view.fraction = 0.5;
+            view.height = px(320.);
+            view.displacement = px(30.);
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let viewport = cx.update(|window, _| window.fully_visible_bounds());
+        assert_eq!(
+            observed.get().unwrap().top(),
+            viewport.bottom() - px(160.) + px(31.)
+        );
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            observed.get().unwrap().top(),
+            viewport.bottom() - px(320.) + px(30.)
+        );
+    }
+
+    #[gpui::test]
+    fn resolved_edge_uses_current_surface_extent_on_the_first_frame_and_resize(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, _| {
+            let mut view = RelativeSurface::new(px(120.));
+            view.resolve = Some(Rc::new(|bounds, _, _| bounds.size.height / 2.));
+            view
+        });
+        cx.simulate_resize(size(px(800.), px(600.)));
+        for (height, scale) in [(120., 1.), (220., 1.), (240., 1.25)] {
+            view.update(cx, |view, cx| {
+                view.height = px(height);
+                view.scale = scale;
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let bounds = view.read_with(cx, |view, _| view.observed.get().unwrap());
+            let viewport = cx.update(|window, _| window.fully_visible_bounds());
+            assert_eq!(bounds.size.height, px(height * scale));
+            assert_eq!(bounds.top(), viewport.bottom() - bounds.size.height / 2.);
+        }
+    }
+
+    fn synchronize_visibility(
+        popup: &PopupHandle,
+        visibility: PopupVisibility,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        popup.synchronize_with_focus(
+            visibility,
+            PopupExit::Timed(Duration::from_millis(450)),
+            PopupModality::NonModal,
+            PopupFocusOptions::new(PopupFocusPolicy::Composite),
+            popup.focus_handle(),
+            Rc::new(|_, _, _| {}),
+            None,
+            window,
+            cx,
+        );
+    }
+
+    #[gpui::test]
+    fn gesture_release_preserves_offset_and_overrides_surface_fade_and_retention(
+        cx: &mut TestAppContext,
+    ) {
+        for displacement in [px(75.), px(-12.)] {
+            let (view, cx) = cx.add_window_view(|_, _| RelativeSurface::new(px(200.)));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let popup = view.read_with(cx, |view, _| view.popup.borrow().as_ref().unwrap().clone());
+            cx.update(|window, cx| {
+                popup.configure_backdrop_motion(Some(PopupFade {
+                    enter: gpui::Animation::new(Duration::from_millis(450)),
+                    exit: gpui::Animation::new(Duration::from_millis(450)),
+                    initial_opacity: 0.,
+                }));
+                popup.begin_edge_release(displacement, Some(Duration::from_millis(80)), window);
+                synchronize_visibility(&popup, PopupVisibility::Hidden, window, cx);
+                let state = popup.session.borrow();
+                let before_start = Instant::now() - Duration::from_secs(1);
+                let motion = state.motion_state.as_ref().unwrap();
+                assert_eq!(motion.value(before_start, false).offset, displacement);
+                assert!(motion.finished(Instant::now() + Duration::from_millis(100)));
+                assert!(
+                    state
+                        .backdrop_motion_state
+                        .as_ref()
+                        .unwrap()
+                        .finished(Instant::now() + Duration::from_millis(100))
+                );
+                assert!(
+                    !state
+                        .presence
+                        .at(Instant::now() + Duration::from_millis(100))
+                        .is_present()
+                );
+                assert!(state.edge_release.is_none());
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn rejected_release_does_not_affect_a_later_independent_close(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| RelativeSurface::new(px(200.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let popup = view.read_with(cx, |view, _| view.popup.borrow().as_ref().unwrap().clone());
+        cx.update(|window, cx| {
+            popup.begin_edge_release(px(75.), Some(Duration::from_millis(80)), window);
+            synchronize_visibility(&popup, PopupVisibility::Visible, window, cx);
+            assert!(popup.session.borrow().edge_release.is_none());
+            synchronize_visibility(&popup, PopupVisibility::Hidden, window, cx);
+            let state = popup.session.borrow();
+            let motion = state.motion_state.as_ref().unwrap();
+            assert_eq!(
+                motion
+                    .value(Instant::now() - Duration::from_secs(1), false)
+                    .offset,
+                px(0.)
+            );
+            assert!(!motion.finished(Instant::now() + Duration::from_millis(100)));
+            assert!(
+                state
+                    .presence
+                    .at(Instant::now() + Duration::from_millis(100))
+                    .is_present()
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn independent_close_retains_the_last_resolved_snap_position(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| {
+            let mut view = RelativeSurface::new(px(200.));
+            view.resolve = Some(Rc::new(|bounds, _, _| bounds.size.height / 2.));
+            view
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let popup = view.read_with(cx, |view, _| view.popup.borrow().as_ref().unwrap().clone());
+        cx.update(|window, cx| {
+            synchronize_visibility(&popup, PopupVisibility::Hidden, window, cx);
+            let state = popup.session.borrow();
+            assert_eq!(
+                state
+                    .motion_state
+                    .as_ref()
+                    .unwrap()
+                    .value(Instant::now() - Duration::from_secs(1), false)
+                    .offset,
+                px(100.)
+            );
+        });
     }
 }

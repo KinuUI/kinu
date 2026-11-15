@@ -687,3 +687,85 @@ fn modal_dialog_and_alert_hide_background_ax_until_accepted_close(cx: &mut TestA
         leaks.join("; ")
     );
 }
+
+#[gpui::test]
+fn triggerless_dialog_uses_viewport_anchor_and_restores_actual_previous_focus(
+    cx: &mut TestAppContext,
+) {
+    struct Palette {
+        open: bool,
+        previous: FocusHandle,
+        input: FocusHandle,
+    }
+    impl Render for Palette {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let close = cx.listener(|this, _, _, cx| {
+                this.open = false;
+                cx.notify();
+            });
+            div()
+                .child(
+                    Button::new("previous")
+                        .track_focus(&self.previous)
+                        .child("Previous"),
+                )
+                .child(
+                    Dialog::new("palette", self.open)
+                        .viewport_anchor(crate::popup::PopupViewportAnchor {
+                            viewport: gpui::point(0.5, 1. / 3.),
+                            surface: gpui::point(0.5, 0.),
+                        })
+                        .title("Command Palette")
+                        .description("Search for a command to run...")
+                        .content(
+                            div()
+                                .debug_selector(|| "palette".into())
+                                .w(px(240.))
+                                .h(px(120.))
+                                .child(
+                                    crate::Input::new("query", "")
+                                        .track_focus(&self.input)
+                                        .accessibility_label("Search commands"),
+                                ),
+                        )
+                        .on_open_change(move |_, _, window, cx| close(&(), window, cx)),
+                )
+        }
+    }
+    let (view, cx) = cx.add_window_view(|_, cx| Palette {
+        open: false,
+        previous: cx.focus_handle(),
+        input: cx.focus_handle(),
+    });
+    cx.update(|window, _| window.simulate_a11y_activation().expect("AX activation"));
+    draw(cx);
+    let previous = view.read_with(cx, |view, _| view.previous.clone());
+    cx.update(|window, cx| previous.focus(window, cx));
+    view.update(cx, |view, cx| {
+        view.open = true;
+        cx.notify();
+    });
+    draw(cx);
+    let bounds = cx.debug_bounds("palette").expect("visible palette");
+    cx.update(|window, _| {
+        let viewport = window.fully_visible_bounds();
+        assert!((bounds.top() - (viewport.top() + viewport.size.height / 3.)).abs() < px(1.));
+        assert!((bounds.center().x - viewport.center().x).abs() < px(1.));
+    });
+    let tree = accessibility(cx);
+    let modal = tree
+        .nodes
+        .values()
+        .find(|node| node.aria.role == "Dialog")
+        .expect("modal dialog semantics");
+    assert_eq!(modal.aria.label.as_deref(), Some("Command Palette"));
+    assert_eq!(
+        modal.aria.description.as_deref(),
+        Some("Search for a command to run...")
+    );
+    let input = view.read_with(cx, |view, _| view.input.clone());
+    cx.update(|window, _| assert!(input.is_focused(window)));
+    key(cx, "escape");
+    assert!(!view.read_with(cx, |view, _| view.open));
+    cx.update(|window, _| assert!(previous.is_focused(window)));
+}

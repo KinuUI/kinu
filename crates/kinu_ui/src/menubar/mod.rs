@@ -7,7 +7,7 @@ use crate::{
 };
 use gpui::{
     App, Bounds, Context, Div, ElementId, Entity, FocusHandle, Global, InteractiveElement,
-    IntoElement, KeyBinding, ParentElement, Pixels, RenderOnce, Role, SharedString, Stateful,
+    IntoElement, KeyBinding, ParentElement, Pixels, Refineable, RenderOnce, Role, SharedString, Stateful,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
 };
 use std::{cell::Cell, collections::HashSet, rc::Rc};
@@ -16,6 +16,7 @@ use std::{cell::Cell, collections::HashSet, rc::Rc};
 pub struct MenubarMenu<T: Clone + 'static> {
     id: ElementId,
     trigger: Button,
+    trigger_style: Option<Rc<dyn Fn(crate::menu::MenuRowState) -> StyleRefinement>>,
     menu: Menu<T>,
 }
 impl<T: Clone + 'static> MenubarMenu<T> {
@@ -25,7 +26,37 @@ impl<T: Clone + 'static> MenubarMenu<T> {
             menu: Menu::new(id.clone(), false).content(content),
             id,
             trigger,
+            trigger_style: None,
         }
+    }
+    /// Supplies presentation from existing open, focus, and disabled facts.
+    pub fn trigger_style(
+        mut self,
+        style: impl Fn(crate::menu::MenuRowState) -> StyleRefinement + 'static,
+    ) -> Self {
+        self.trigger_style = Some(Rc::new(style));
+        self
+    }
+    /// Supplies caller-owned surface contents and final style overrides.
+    pub fn content(mut self, content: Div) -> Self {
+        self.menu = self.menu.content(content);
+        self
+    }
+    pub fn appearance(mut self, appearance: crate::menu::MenuAppearance) -> Self {
+        self.menu = self.menu.appearance(appearance);
+        self
+    }
+    pub fn group(mut self, group: crate::menu::MenuGroup<T>) -> Self {
+        self.menu = self.menu.group(group);
+        self
+    }
+    pub fn motion(mut self, motion: crate::popup::PopupMotion) -> Self {
+        self.menu = self.menu.motion(motion);
+        self
+    }
+    pub fn match_anchor_width(mut self) -> Self {
+        self.menu = self.menu.match_anchor_width();
+        self
     }
     pub fn item(mut self, item: MenuItem<T>) -> Self {
         self.menu = self.menu.item(item);
@@ -63,6 +94,10 @@ impl<T: Clone + 'static> MenubarMenu<T> {
     }
     pub fn separator(mut self, content: Div) -> Self {
         self.menu = self.menu.separator(content);
+        self
+    }
+    pub fn align_offset(mut self, offset: Pixels) -> Self {
+        self.menu = self.menu.align_offset(offset);
         self
     }
     pub fn side_offset(mut self, offset: Pixels) -> Self {
@@ -431,9 +466,21 @@ impl<T: Clone + 'static> RenderOnce for Menubar<T> {
                     }
                 }),
             };
+            let mut trigger = descriptor.trigger;
+            if let Some(style) = descriptor.trigger_style {
+                let presentation = style(crate::menu::MenuRowState {
+                    kind: crate::menu::MenuRowKind::Submenu {
+                        open: self.open.as_ref() == Some(&id),
+                    },
+                    highlighted: entries[index].focus.is_focused(window),
+                    disabled: self.disabled || trigger.control.disabled,
+                    inset: false,
+                });
+                trigger.style().refine(&presentation);
+            }
             let menu = descriptor
                 .menu
-                .trigger(descriptor.trigger)
+                .trigger(trigger)
                 .disabled(self.disabled)
                 .modality(PopupModality::Modal)
                 .in_menubar(self.open.as_ref() == Some(&id), host)

@@ -1,8 +1,13 @@
 use super::parts::{
-    MeasuredElement, SelectEntry, SelectGroup, SelectItem, SelectItemState, SelectList,
-    SelectPopup, SelectPositioner, SelectScrollDownArrow, SelectScrollUpArrow, SelectSeparator,
-    SelectTrigger, TextContext, TextMeasurement, ValueContext, ValueOwner, item_text_scope,
-    text_scope,
+    MeasuredElement, SelectEntry, SelectGroup, SelectIcon, SelectItem, SelectItemIndicator,
+    SelectItemState, SelectItemText, SelectList, SelectPopup, SelectPositioner,
+    SelectScrollDownArrow, SelectScrollUpArrow, SelectSeparator, SelectTrigger, SelectValue,
+    TextContext, TextMeasurement, ValueContext, ValueOwner, item_text_scope, text_scope,
+};
+use super::{
+    SelectAppearance, SelectGlyph, SelectIconPresentation, SelectIndicatorPresentation,
+    SelectListLayers, SelectListPresentation, SelectPartsPresentation, SelectRowPresentation,
+    SelectTriggerState,
 };
 use crate::{
     DisabledFocus, FieldControl, FieldControlBinding, FieldLabelBehavior, Selection,
@@ -10,9 +15,10 @@ use crate::{
     input::{Buffer, from_utf16, to_utf16},
     popup::{
         PopupActions, PopupDismissReason, PopupExit, PopupFocusOptions, PopupFocusPolicy,
-        PopupFocusTarget, PopupHandle, PopupModality, PopupScrollAlignment, PopupVisibility,
+        PopupFocusTarget, PopupHandle, PopupModality, PopupMotion, PopupMotionAxes, PopupScrollAlignment,
+        PopupVisibility,
     },
-    scroll_area::{ScrollDirection, ScrollViewport},
+    scroll_area::{ScrollDirection, ScrollViewport, ScrollViewportPresentation},
 };
 use gpui::{
     AccessibleAction, AnyElement, App, Bounds, Div, Element, ElementContextScope, ElementId,
@@ -120,9 +126,12 @@ type ItemEquality<T> = Rc<dyn Fn(&T, &T) -> bool>;
 
 fn selection_contains_item<T>(
     selected: &Selection<T>,
-    item: &T,
+    item: &Option<T>,
     compare: &ItemEquality<T>,
 ) -> bool {
+    let Some(item) = item else {
+        return matches!(selected, Selection::Single(None));
+    };
     match selected {
         Selection::Single(value) => value.as_ref().is_some_and(|value| compare(item, value)),
         Selection::Multiple(values) => values.iter().any(|value| compare(item, value)),
@@ -149,12 +158,65 @@ fn toggled_matching_values<T: Clone>(
     }
 }
 
+#[cfg(test)]
+fn zero_height_style(style: &StyleRefinement) -> bool {
+    let mut resolved = gpui::Style::default();
+    resolved.refine(style);
+    resolved.size.height == gpui::Length::from(px(0.))
+        && (resolved.min_size.height == gpui::Length::Auto
+            || resolved.min_size.height == gpui::Length::from(px(0.)))
+        && resolved.padding.top == gpui::DefiniteLength::from(px(0.))
+        && resolved.padding.bottom == gpui::DefiniteLength::from(px(0.))
+        && resolved.border_widths.top == gpui::AbsoluteLength::from(px(0.))
+        && resolved.border_widths.bottom == gpui::AbsoluteLength::from(px(0.))
+        && resolved.aspect_ratio.is_none()
+}
+
+fn default_item_content<T>(item: &mut SelectItem<T>, p: &SelectAppearance, parts: &SelectPartsPresentation) {
+            if !item.has_content {
+                let mut text = SelectItemText::new();
+                *text.style() = p.item_text.clone();
+                let mut indicator = SelectItemIndicator::new()
+                    .keep_mounted(parts.indicator_keep_mounted)
+                    .child(parts.glyph(p, SelectGlyph::Indicator));
+                *indicator.style() = p.indicator.clone();
+                if let Some(icon) = &item.icon {
+                    item.control.extend([super::parts::PresentedIcon::new(
+                        icon.clone(),
+                        parts.item_icon.clone(),
+                    )
+                    .into_any_element()]);
+                }
+                item.control
+                    .extend([text.into_any_element(), indicator.into_any_element()]);
+            }
+}
+
+fn reusable_select_item<T: Clone>(item: &mut SelectItem<T>) -> SelectItem<T> {
+    assert!(!item.has_content, "Only native default select content is repeatable");
+    let mut cloned = SelectItem::with_value(item.id.clone(), item.value.clone(), item.label.clone());
+    *cloned.control.style() = item.control.style().clone();
+    cloned.control.disabled = item.control.disabled;
+    cloned.control.hover_style = item.control.hover_style.clone();
+    cloned.control.active_style = item.control.active_style.clone();
+    cloned.control.disabled_style = item.control.disabled_style.clone();
+    cloned.icon = item.icon.clone();
+    cloned.focus_style = item.focus_style.clone();
+    cloned.selected_style = item.selected_style.clone();
+    cloned.highlighted_style = item.highlighted_style.clone();
+    cloned.transition = item.transition.clone();
+    cloned
+}
+
 struct Runtime {
     trigger_focus: FocusHandle,
     handles: HashMap<ElementId, FocusHandle>,
     text_bounds: HashMap<ElementId, Rc<TextMeasurement>>,
     row_bounds: HashMap<ElementId, Rc<TextMeasurement>>,
     scroll: ScrollHandle,
+    virtual_list: Option<gpui::ListState>,
+    virtual_ids: Vec<ElementId>,
+    virtual_generation: u64,
     pending_reveal: Option<ElementId>,
     value_bounds: Rc<TextMeasurement>,
     highlighted: Option<ElementId>,
@@ -168,6 +230,26 @@ struct Runtime {
     pointer_origin: Option<Point<Pixels>>,
     opened_at: Option<Instant>,
     pressed_item: Option<ElementId>,
+    pointer_highlighted: Option<ElementId>,
+    pointer_position: Option<Point<Pixels>>,
+    trigger_hovered: bool,
+    decorative_active_id: Option<ElementId>,
+    measured_session: u64,
+    measured_offset: Point<Pixels>,
+    measured_viewport: Option<Bounds<Pixels>>,
+    measured_window_size: gpui::Size<Pixels>,
+    open_session: u64,
+    selection_revision: u64,
+    selected_ids: Rc<[ElementId]>,
+    initial_selected_ids: Rc<[ElementId]>,
+    acknowledgement: Option<gpui::Task<()>>,
+    list_bounds: Rc<TextMeasurement>,
+}
+
+impl Runtime {
+    fn scroll_offset(&self) -> Point<Pixels> {
+        self.virtual_list.as_ref().map_or_else(|| self.scroll.offset(), gpui::ListState::scroll_px_offset_for_scrollbar)
+    }
 }
 
 struct ImeSession {
@@ -177,7 +259,7 @@ struct ImeSession {
 
 struct OptionInfo<T> {
     id: ElementId,
-    value: T,
+    value: Option<T>,
     label: SharedString,
     enabled: bool,
 }
@@ -196,6 +278,8 @@ struct Behavior<T> {
     on_open_change: Option<OpenChange>,
     on_value_change: Option<ValueChange<T>>,
     field: Option<FieldControlBinding>,
+    acknowledgement_delay: Duration,
+    decorative_active_row: Option<Rc<dyn Fn(&SelectListPresentation) -> Option<ElementId>>>,
 }
 
 impl<T: Clone + PartialEq + 'static> Behavior<T> {
@@ -249,6 +333,126 @@ impl<T: Clone + PartialEq + 'static> Behavior<T> {
             .collect()
     }
 
+    fn clear_pointer_presentation(&self, cx: &mut App) {
+        self.state.update(cx, |runtime, cx| {
+            let had_pointer = runtime.pointer_position.take().is_some();
+            let had_active = runtime.decorative_active_id.take().is_some();
+            let changed = had_pointer || had_active;
+            if changed {
+                cx.notify();
+            }
+        });
+    }
+
+    fn presentation_snapshot(
+        &self,
+        active: Option<ElementId>,
+        window: &Window,
+        cx: &App,
+    ) -> SelectListPresentation {
+        let runtime = self.state.read(cx);
+        let viewport_bounds = runtime.measured_viewport
+            .expect("Select presentation requires native viewport measurement");
+        let rows = self
+            .items
+            .iter()
+            .map(|item| SelectRowPresentation {
+                id: item.id.clone(),
+                bounds: runtime.row_bounds[&item.id].window_bounds.get().filter(|bounds| {
+                    runtime.virtual_list.is_none() || !bounds.intersect(&viewport_bounds).is_empty()
+                }),
+                enabled: item.enabled,
+                selected: selection_contains_item(
+                    &self.selected,
+                    &item.value,
+                    &self.is_item_equal_to_value,
+                ),
+            })
+            .collect::<Vec<_>>()
+            .into();
+        let keyboard_origin = window.last_input_was_keyboard();
+        SelectListPresentation {
+            rows,
+            selected_ids: runtime.selected_ids.clone(),
+            pointer_highlighted: runtime.pointer_highlighted.clone(),
+            pointer_position: runtime.pointer_position,
+            decorative_active_id: active,
+            keyboard_focused: (runtime.accepted_open && keyboard_origin)
+                .then(|| {
+                    self.items
+                        .iter()
+                        .find(|item| runtime.handles[&item.id].is_focused(window))
+                        .map(|item| item.id.clone())
+                })
+                .flatten(),
+            keyboard_origin,
+            list_bounds: runtime.list_bounds.window_bounds.get(),
+            viewport_bounds,
+            open: runtime.accepted_open,
+            open_session: runtime.open_session,
+        }
+    }
+
+    fn project_decoration(&self, facts: &SelectListPresentation, cx: &mut App) {
+        let Some(project) = &self.decorative_active_row else {
+            return;
+        };
+        let ready = {
+            let runtime = self.state.read(cx);
+            facts.open
+                && !self.disabled
+                && runtime.measured_session == runtime.open_session
+                && runtime.measured_offset == runtime.scroll_offset()
+                && (runtime.virtual_list.is_some() || facts.rows.iter().all(|row| row.bounds.is_some()))
+                && if facts.keyboard_origin {
+                    facts.keyboard_focused.as_ref().is_some_and(|id| {
+                        facts.rows.iter().any(|row| &row.id == id && row.enabled)
+                    })
+                } else {
+                    facts
+                        .pointer_position
+                        .is_some_and(|point| facts.viewport_bounds.contains(&point))
+                }
+        };
+        let active = if ready { project(facts) } else { None };
+        assert!(
+            active
+                .as_ref()
+                .is_none_or(|id| facts.rows.iter().any(|row| &row.id == id && row.enabled)),
+            "Select decorative projection must reference an enabled registered row: {active:?}"
+        );
+        self.state.update(cx, |runtime, cx| {
+            if runtime.decorative_active_id != active {
+                runtime.decorative_active_id = active;
+                cx.notify();
+            }
+        });
+    }
+
+    fn refresh_decoration(&self, window: &Window, cx: &mut App) {
+        if self.decorative_active_row.is_none() {
+            return;
+        }
+        let ready = {
+            let runtime = self.state.read(cx);
+            runtime.measured_viewport.is_some()
+                && runtime.measured_session == runtime.open_session
+                && runtime.measured_offset == runtime.scroll_offset()
+                && runtime.measured_window_size == window.viewport_size()
+        };
+        if !ready {
+            self.state.update(cx, |runtime, cx| {
+                if runtime.decorative_active_id.take().is_some() {
+                    cx.notify();
+                }
+            });
+            return;
+        }
+        let active = self.state.read(cx).decorative_active_id.clone();
+        let facts = self.presentation_snapshot(active, window, cx);
+        self.project_decoration(&facts, cx);
+    }
+
     fn request_open(
         &self,
         open: bool,
@@ -274,13 +478,19 @@ impl<T: Clone + PartialEq + 'static> Behavior<T> {
         if self.disabled || self.read_only || !self.items[index].enabled {
             return;
         }
-        let value = match &self.selected {
-            Selection::Single(_) => Selection::Single(Some(self.items[index].value.clone())),
-            Selection::Multiple(values) => Selection::Multiple(toggled_matching_values(
-                values,
-                &self.items[index].value,
-                &self.is_item_equal_to_value,
-            )),
+        self.state
+            .update(cx, |state, _| state.acknowledgement = None);
+        if reason != SelectValueChangeReason::Pointer {
+            self.clear_pointer_presentation(cx);
+        }
+        let value = match (&self.selected, &self.items[index].value) {
+            (Selection::Single(_), value) => Selection::Single(value.clone()),
+            (Selection::Multiple(values), Some(value)) => Selection::Multiple(
+                toggled_matching_values(values, value, &self.is_item_equal_to_value),
+            ),
+            (Selection::Multiple(_), None) => {
+                panic!("Select: a clear item requires single selection")
+            }
         };
         if value != self.selected
             && let Some(callback) = &self.on_value_change
@@ -291,8 +501,36 @@ impl<T: Clone + PartialEq + 'static> Behavior<T> {
             callback(&value, reason, window, cx);
         }
         if self.open && matches!(self.selected, Selection::Single(_)) {
-            self.popup
-                .dismiss(PopupDismissReason::Selection, window, cx);
+            if matches!(
+                reason,
+                SelectValueChangeReason::Pointer
+                    | SelectValueChangeReason::Keyboard
+                    | SelectValueChangeReason::Accessibility
+            ) && !self.acknowledgement_delay.is_zero()
+            {
+                let popup = self.popup.clone();
+                let delay = self.acknowledgement_delay;
+                self.state.update(cx, |state, cx| {
+                    let session = state.open_session;
+                    state.acknowledgement = Some(cx.spawn_in(window, async move |state, cx| {
+                        cx.background_executor().timer(delay).await;
+                        let Ok(should_close) = state.update_in(cx, |state, _, _| {
+                            state.acknowledgement = None;
+                            state.accepted_open && state.open_session == session
+                        }) else {
+                            return;
+                        };
+                        if should_close {
+                            let _ = cx.update(|window, cx| {
+                                popup.dismiss(PopupDismissReason::Selection, window, cx)
+                            });
+                        }
+                    }));
+                });
+            } else {
+                self.popup
+                    .dismiss(PopupDismissReason::Selection, window, cx);
+            }
         }
     }
 
@@ -512,6 +750,7 @@ impl<T: Clone + PartialEq + 'static> Behavior<T> {
     }
 
     fn clear_highlight(&self, cx: &mut App) {
+        self.clear_pointer_presentation(cx);
         self.state.update(cx, |runtime, cx| {
             let changed = runtime.highlighted.is_some()
                 || runtime.pressed_item.is_some()
@@ -526,6 +765,7 @@ impl<T: Clone + PartialEq + 'static> Behavior<T> {
     }
 
     fn navigate(&self, index: usize, window: &mut Window, cx: &mut App) {
+        self.clear_pointer_presentation(cx);
         if self.disabled || !self.items[index].enabled {
             return;
         }
@@ -542,6 +782,20 @@ impl<T: Clone + PartialEq + 'static> Behavior<T> {
 /// independent of the selected value. IDs and values must be unique within the root.
 #[derive(IntoElement)]
 pub struct Select<T: Clone + PartialEq + 'static> {
+    appearance: Option<Rc<SelectAppearance>>,
+    parts_presentation: Rc<SelectPartsPresentation>,
+    leading_icon: Option<super::presentation::IconRenderer>,
+    list_layers: SelectListLayers,
+    viewport_slot:
+        Option<Rc<dyn Fn(AnyElement, ScrollHandle, &mut Window, &mut App) -> AnyElement>>,
+    viewport_presentation:
+        Option<Rc<dyn Fn(ScrollViewportPresentation, &Window, &App) -> ScrollViewportPresentation>>,
+    acknowledgement_delay: Duration,
+    placeholder: SharedString,
+    invalid: bool,
+    motion: Option<PopupMotion>,
+    motion_axes: PopupMotionAxes,
+    match_anchor_width: bool,
     id: ElementId,
     element: Div,
     selected: Selection<T>,
@@ -570,6 +824,18 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
     pub fn new(id: impl Into<ElementId>, selected: Selection<T>, open: bool) -> Self {
         Self {
             id: id.into(),
+            appearance: None,
+            parts_presentation: Rc::new(SelectPartsPresentation::new()),
+            leading_icon: None,
+            list_layers: SelectListLayers::new(),
+            viewport_slot: None,
+            viewport_presentation: None,
+            acknowledgement_delay: Duration::ZERO,
+            placeholder: SharedString::default(),
+            invalid: false,
+            motion: None,
+            motion_axes: PopupMotionAxes::Both,
+            match_anchor_width: false,
             element: div(),
             selected,
             is_item_equal_to_value: Rc::new(|item, value| item == value),
@@ -591,6 +857,204 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             modality: PopupModality::Modal,
             exit: PopupExit::Immediate,
             actions: None,
+        }
+    }
+    /// Places decorative layers around measured native rows without input ownership.
+    pub fn parts_presentation(mut self, presentation: SelectPartsPresentation) -> Self {
+        self.parts_presentation = Rc::new(presentation);
+        self
+    }
+    /// Supplies a fresh leading icon for the native default trigger content.
+    pub fn leading_icon(
+        mut self,
+        render: impl Fn(&SelectIconPresentation, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.leading_icon = Some(Rc::new(render));
+        self
+    }
+    pub fn list_layers(mut self, layers: SelectListLayers) -> Self {
+        self.list_layers = layers;
+        self
+    }
+    /// Wraps the native scrolling viewport without replacing input or reveal rules.
+    pub fn viewport_slot(
+        mut self,
+        render: impl Fn(AnyElement, ScrollHandle, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.viewport_slot = Some(Rc::new(render));
+        self
+    }
+    /// Decorates the existing native viewport and its layers using the same scroll owner.
+    pub fn viewport_presentation(
+        mut self,
+        present: impl Fn(ScrollViewportPresentation, &Window, &App) -> ScrollViewportPresentation
+        + 'static,
+    ) -> Self {
+        self.viewport_presentation = Some(Rc::new(present));
+        self
+    }
+    /// Holds an explicitly activated single option visible before requesting closure.
+    pub fn selection_acknowledgement(mut self, delay: Duration) -> Self {
+        self.acknowledgement_delay = delay;
+        self
+    }
+    /// Supplies presentation and default parts without changing selection or input ownership.
+    pub fn appearance(mut self, appearance: SelectAppearance) -> Self {
+        self.appearance = Some(Rc::new(appearance));
+        self
+    }
+    pub fn trigger_style(mut self, style: StyleRefinement) -> Self {
+        let mut trigger = self
+            .trigger
+            .take()
+            .unwrap_or_else(|| SelectTrigger::new((self.id.clone(), "trigger")));
+        trigger.style().refine(&style);
+        self.trigger = Some(trigger);
+        self
+    }
+    pub fn popup_style(mut self, style: StyleRefinement) -> Self {
+        self.popup.style().refine(&style);
+        self
+    }
+    pub fn placeholder(mut self, text: impl Into<SharedString>) -> Self {
+        self.placeholder = text.into();
+        self
+    }
+    pub fn invalid(mut self, invalid: bool) -> Self {
+        self.invalid = invalid;
+        self
+    }
+    pub fn motion(mut self, motion: PopupMotion) -> Self {
+        self.motion = Some(motion);
+        self
+    }
+    /// Uses the shared popup scale policy without changing selection or layout.
+    pub fn motion_axes(mut self, axes: PopupMotionAxes) -> Self {
+        self.motion_axes = axes;
+        self
+    }
+    pub fn match_anchor_width(mut self) -> Self {
+        self.match_anchor_width = true;
+        self
+    }
+    fn apply_appearance(&mut self) {
+        let Some(p) = &self.appearance else {
+            return;
+        };
+        fn refine(target: &mut StyleRefinement, defaults: &StyleRefinement) {
+            let caller = target.clone();
+            *target = defaults.clone();
+            target.refine(&caller);
+        }
+        let placeholder = match &self.selected {
+            Selection::Single(value) => value.is_none(),
+            Selection::Multiple(values) => values.is_empty(),
+        };
+        let mut trigger = self
+            .trigger
+            .take()
+            .unwrap_or_else(|| SelectTrigger::new((self.id.clone(), "trigger")));
+        let state = SelectTriggerState {
+            placeholder,
+            disabled: self.disabled || trigger.control.disabled,
+            invalid: self.invalid
+                || self
+                    .field
+                    .as_ref()
+                    .is_some_and(FieldControlBinding::invalid),
+            open: self.open,
+        };
+        let style = (p.trigger)(state);
+        refine(trigger.style(), &style.base);
+        let mut hover = style.hover;
+        if let Some(caller) = trigger.control.hover_style.take() {
+            hover.refine(&caller);
+        }
+        trigger.control.hover_style = Some(hover);
+        let mut disabled = style.disabled;
+        if let Some(caller) = trigger.control.disabled_style.take() {
+            disabled.refine(&caller);
+        }
+        trigger.control.disabled_style = Some(disabled);
+        let mut focus = style.focus;
+        if let Some(caller) = trigger.focus_style.take() {
+            focus.refine(&caller);
+        }
+        trigger.control.element = trigger.control.element.focus_visible(|_| focus);
+        if let Some(transition) = style.transition {
+            trigger.control.element = trigger.control.element.transition(transition);
+        }
+        if !trigger.has_content {
+            let mut value = SelectValue::new(self.placeholder.clone());
+            value.label_renderer = self.parts_presentation.value_label.clone();
+            *value.style() = p.value.clone();
+            let mut icon =
+                SelectIcon::new().child(self.parts_presentation.glyph(p, SelectGlyph::Trigger));
+            *icon.style() = p.icon.clone();
+            if let Some(leading) = &self.leading_icon {
+                trigger = trigger.child(super::parts::PresentedIcon::new(
+                    leading.clone(),
+                    self.parts_presentation.trigger_leading_icon.clone(),
+                ));
+            }
+            trigger = trigger.child(value).child(icon);
+        }
+        self.trigger = Some(trigger);
+        refine(self.popup.style(), &p.popup);
+        refine(self.list.style(), &p.list);
+        if self.list.scroll_padding.is_none() {
+            self.list.scroll_padding = Some(p.scroll_padding);
+        }
+        if self.scroll_up_arrow.is_none() {
+            let mut arrow = SelectScrollUpArrow::new((self.id.clone(), "scroll-up"))
+                .child(self.parts_presentation.glyph(p, SelectGlyph::ScrollUp));
+            *arrow.style() = p.scroll_arrow.clone();
+            self.scroll_up_arrow = Some(arrow);
+        }
+        if self.scroll_down_arrow.is_none() {
+            let mut arrow = SelectScrollDownArrow::new((self.id.clone(), "scroll-down"))
+                .child(self.parts_presentation.glyph(p, SelectGlyph::ScrollDown));
+            *arrow.style() = p.scroll_arrow.clone();
+            self.scroll_down_arrow = Some(arrow);
+        }
+        fn item<T>(
+            item: &mut SelectItem<T>,
+            p: &SelectAppearance,
+            parts: &SelectPartsPresentation,
+        ) {
+            refine(item.style(), &p.item);
+            let mut selected = parts.item_selected.clone();
+            if let Some(caller) = item.selected_style.take() {
+                selected.refine(&caller);
+            }
+            item.selected_style = Some(selected);
+            item.transition = parts.item_transition.clone();
+            let mut highlighted = p.item_highlighted.clone();
+            if let Some(caller) = item.highlighted_style.take() {
+                highlighted.refine(&caller);
+            }
+            item.highlighted_style = Some(highlighted);
+            let mut disabled = p.item_disabled.clone();
+            if let Some(caller) = item.control.disabled_style.take() {
+                disabled.refine(&caller);
+            }
+            item.control.disabled_style = Some(disabled);
+
+        }
+        for entry in &mut self.entries {
+            match entry {
+                SelectEntry::Item(value) => item(value, p, &self.parts_presentation),
+                SelectEntry::Group(group) => {
+                    refine(group.style(), &p.group);
+                    if let Some(label) = &mut group.label {
+                        refine(label.style(), &p.group_label);
+                    }
+                    for value in &mut group.items {
+                        item(value, p, &self.parts_presentation);
+                    }
+                }
+                SelectEntry::Separator(separator) => refine(separator.style(), &p.separator),
+            }
         }
     }
     /// Matches a registered item to a controlled value. Arguments are item, then value.
@@ -617,18 +1081,24 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         self
     }
     pub fn item(mut self, item: SelectItem<T>) -> Self {
-        self.entries.push(SelectEntry::Item(item));
-        self.validate_entries();
+        let entry = SelectEntry::Item(item);
+        self.validate_added_entry(&entry);
+        self.entries.push(entry);
         self
     }
+    pub fn clear_item(self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        self.item(SelectItem::clear(id, label))
+    }
     pub fn group(mut self, group: SelectGroup<T>) -> Self {
-        self.entries.push(SelectEntry::Group(group));
-        self.validate_entries();
+        let entry = SelectEntry::Group(group);
+        self.validate_added_entry(&entry);
+        self.entries.push(entry);
         self
     }
     pub fn separator(mut self, separator: SelectSeparator) -> Self {
-        self.entries.push(SelectEntry::Separator(separator));
-        self.validate_entries();
+        let entry = SelectEntry::Separator(separator);
+        self.validate_added_entry(&entry);
+        self.entries.push(entry);
         self
     }
     pub fn scroll_up_arrow(mut self, arrow: SelectScrollUpArrow) -> Self {
@@ -639,6 +1109,31 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         self.scroll_down_arrow = Some(arrow);
         self
     }
+    fn validate_added_entry(&self, added: &SelectEntry<T>) {
+        let mut ids = HashSet::new();
+        for entry in &self.entries {
+            ids.insert(entry.id());
+            if matches!(entry, SelectEntry::Group(_)) {
+                ids.extend(entry.items().iter().map(|item| &item.id));
+            }
+        }
+        assert!(ids.insert(added.id()), "Select {}: duplicate entry id {}", self.id, added.id());
+        let mut added_values = Vec::new();
+        for item in added.items() {
+            if matches!(added, SelectEntry::Group(_)) {
+                assert!(ids.insert(&item.id), "Select {}: duplicate item id {}", self.id, item.id);
+            }
+            assert!(item.value.is_some() || matches!(self.selected, Selection::Single(_)),
+                "Select {}: a clear item requires single selection", self.id);
+            assert!(
+                !self.entries.iter().flat_map(SelectEntry::items).any(|existing| existing.value == item.value)
+                    && !added_values.contains(&&item.value),
+                "Select {}: duplicate item value", self.id,
+            );
+            added_values.push(&item.value);
+        }
+    }
+    #[cfg(test)]
     fn validate_entries(&self) {
         let mut ids = HashSet::new();
         let mut values = Vec::new();
@@ -658,6 +1153,11 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
                         item.id
                     );
                 }
+                assert!(
+                    item.value.is_some() || matches!(self.selected, Selection::Single(_)),
+                    "Select {}: a clear item requires single selection",
+                    self.id
+                );
                 assert!(
                     !values.contains(&&item.value),
                     "Select {}: duplicate item value",
@@ -766,6 +1266,17 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
             self.id
         );
         self.disabled |= crate::fieldset::controls_disabled(window);
+        self.apply_appearance();
+        let repeatable_list = self.appearance.is_some()
+            && self.viewport_slot.is_none()
+            && !self.entries.is_empty()
+            && self.entries.iter().all(|entry| matches!(entry, SelectEntry::Item(item) if !item.has_content));
+        if let Some(mut trigger) = self.trigger.take() {
+            if let Some(style) = trigger.focus_style.take() {
+                trigger.control = trigger.control.focus_visible(|_| style);
+            }
+            self.trigger = Some(trigger);
+        }
         self.positioner.options.min_anchor_width = self.popup.min_anchor_width;
         let multiple = matches!(self.selected, Selection::Multiple(_));
         let text_input_enabled = !self.disabled && (self.open || (!self.read_only && !multiple));
@@ -782,6 +1293,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                 text_bounds: HashMap::new(),
                 row_bounds: HashMap::new(),
                 scroll: ScrollHandle::new(),
+                virtual_list: None,
+                virtual_ids: Vec::new(),
+                virtual_generation: 0,
                 pending_reveal: None,
                 value_bounds: Rc::new(TextMeasurement::new()),
                 highlighted: None,
@@ -795,6 +1309,20 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                 pointer_origin: None,
                 opened_at: None,
                 pressed_item: None,
+                pointer_highlighted: None,
+                pointer_position: None,
+                trigger_hovered: false,
+                decorative_active_id: None,
+                measured_session: 0,
+                measured_offset: Point::default(),
+                measured_viewport: None,
+                measured_window_size: gpui::Size::default(),
+                open_session: 0,
+                selection_revision: 0,
+                selected_ids: Rc::from([]),
+                initial_selected_ids: Rc::from([]),
+                acknowledgement: None,
+                list_bounds: Rc::new(TextMeasurement::new()),
             });
         let items: Rc<Vec<_>> = Rc::new(
             self.entries
@@ -830,7 +1358,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
             .map(|value| {
                 items
                     .iter()
-                    .find(|item| (self.is_item_equal_to_value)(&item.value, value))
+                    .find(|item| {
+                        item.value
+                            .as_ref()
+                            .is_some_and(|item| (self.is_item_equal_to_value)(item, value))
+                    })
                     .unwrap_or_else(|| {
                         panic!(
                             "Select {}: selected value must have a registered item",
@@ -850,6 +1382,15 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                 .join(", ")
                 .into()
         });
+        let selected_ids: Rc<[ElementId]> = items
+            .iter()
+            .filter(|item| {
+                selection_contains_item(&self.selected, &item.value, &self.is_item_equal_to_value)
+            })
+            .map(|item| item.id.clone())
+            .collect::<Vec<_>>()
+            .into();
+        let registered_ids: HashSet<ElementId> = items.iter().map(|item| item.id.clone()).collect();
         let (initial_focus, just_opened) = state.update(cx, |runtime, cx| {
             if runtime.ime.as_ref().is_some_and(|ime| {
                 !text_input_enabled
@@ -864,13 +1405,13 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
             }
             runtime
                 .handles
-                .retain(|id, _| items.iter().any(|item| &item.id == id));
+                .retain(|id, _| registered_ids.contains(id));
             runtime
                 .text_bounds
-                .retain(|id, _| items.iter().any(|item| &item.id == id));
+                .retain(|id, _| registered_ids.contains(id));
             runtime
                 .row_bounds
-                .retain(|id, _| items.iter().any(|item| &item.id == id));
+                .retain(|id, _| registered_ids.contains(id));
             for item in items.iter() {
                 runtime
                     .handles
@@ -886,7 +1427,29 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                     .or_insert_with(|| Rc::new(TextMeasurement::new()));
             }
             let opened = self.open && !runtime.accepted_open;
+            if runtime.selected_ids != selected_ids {
+                runtime.selection_revision = runtime
+                    .selection_revision
+                    .checked_add(1)
+                    .expect("Select selection revision overflow");
+                runtime.selected_ids = selected_ids.clone();
+            }
             if opened {
+                runtime.initial_selected_ids = selected_ids.clone();
+                runtime.decorative_active_id = None;
+                runtime.measured_session = 0;
+                runtime.measured_viewport = None;
+                for row in runtime.row_bounds.values() {
+                    row.window_bounds.set(None);
+                }
+                runtime.list_bounds.window_bounds.set(None);
+                runtime.open_session = runtime
+                    .open_session
+                    .checked_add(1)
+                    .expect("Select open session overflow");
+                runtime.acknowledgement = None;
+                runtime.pointer_highlighted = None;
+                runtime.pointer_position = None;
                 let entries = items
                     .iter()
                     .map(|item| CollectionItem {
@@ -907,6 +1470,25 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
             }
             runtime.accepted_open = self.open;
             runtime.multiple = multiple;
+            if !self.open || self.disabled || self.read_only {
+                runtime.acknowledgement = None;
+                runtime.pointer_highlighted = None;
+                runtime.pointer_position = None;
+                runtime.decorative_active_id = None;
+            }
+            if runtime.measured_offset != runtime.scroll_offset()
+                || runtime.measured_window_size != window.viewport_size()
+            {
+                runtime.measured_session = 0;
+                runtime.decorative_active_id = None;
+            }
+            if runtime
+                .decorative_active_id
+                .as_ref()
+                .is_some_and(|id| !items.iter().any(|item| &item.id == id && item.enabled))
+            {
+                runtime.decorative_active_id = None;
+            }
             if !self.open {
                 runtime.pressed_item = None;
                 runtime.pending_reveal = None;
@@ -940,7 +1522,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
             on_open_change: self.on_open_change,
             on_value_change: self.on_value_change,
             field: self.field.clone(),
+            acknowledgement_delay: self.acknowledgement_delay,
+            decorative_active_row: self.parts_presentation.decorative_active_row.clone(),
         });
+        let rendered_decorative_active = state.read(cx).decorative_active_id.clone();
         let trigger_focus = state.read(cx).trigger_focus.clone();
         let mut focus_options = PopupFocusOptions::new(PopupFocusPolicy::Composite);
         focus_options.final_target = if trigger_disabled {
@@ -950,17 +1535,39 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
         };
         let dismiss_change = behavior.on_open_change.clone();
         let dismiss_enabled = self.open;
+        let dismiss_state = state.downgrade();
+        let motion = if self.positioner.align_item_with_trigger {
+            None
+        } else {
+            self.motion.clone()
+        };
+        let exit = match &motion {
+            Some(motion) if !cx.reduce_motion() => PopupExit::Timed(motion.exit.duration),
+            Some(_) => PopupExit::Immediate,
+            None => self.exit,
+        };
+        popup.configure_presentation(motion, None, window, cx);
+        popup.configure_motion_axes(self.motion_axes);
+        if self.match_anchor_width {
+            popup.prefer_anchor_width();
+        }
         popup.synchronize_with_focus(
             if self.open {
                 PopupVisibility::Visible
             } else {
                 PopupVisibility::Hidden
             },
-            self.exit,
+            exit,
             self.modality,
             focus_options,
             trigger_focus.clone(),
             Rc::new(move |reason, window, cx| {
+                let _ = dismiss_state.update(cx, |state, _| {
+                    state.acknowledgement = None;
+                    state.pointer_highlighted = None;
+                    state.pointer_position = None;
+                    state.decorative_active_id = None;
+                });
                 if dismiss_enabled && let Some(change) = &dismiss_change {
                     change(false, SelectOpenChangeReason::Dismiss(reason), window, cx);
                 }
@@ -1047,7 +1654,32 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                 }
             })
             .on_prepainted(move |bounds, window, _| measured_popup.measure_trigger(bounds, window));
-        let trigger = trigger.render(DisabledFocus::RetainCurrent, window, cx);
+        let mut trigger = trigger
+            .render(DisabledFocus::RetainCurrent, window, cx)
+            .aria_invalid(
+                self.invalid
+                    || self
+                        .field
+                        .as_ref()
+                        .is_some_and(FieldControlBinding::invalid),
+            );
+        let trigger_hover = state.clone();
+        trigger = trigger.on_hover(move |hovered, _, cx| {
+            trigger_hover.update(cx, |runtime, cx| {
+                if runtime.trigger_hovered != *hovered {
+                    runtime.trigger_hovered = *hovered;
+                    cx.notify();
+                }
+            });
+        });
+        let trigger_icon_facts = SelectIconPresentation::new(
+            self.id.clone(),
+            state.read(cx).trigger_hovered && !trigger_disabled,
+            !selected_labels.is_empty(),
+            false,
+            trigger_disabled,
+            self.open,
+        );
         let trigger = if trigger_disabled {
             trigger.into_any_element()
         } else {
@@ -1064,15 +1696,27 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
             labels: selected_labels,
             measurement: state.read(cx).value_bounds.clone(),
         };
-        let mut root = self.element.id(self.id).child(ElementContextScope::new(
-            typed_value,
-            text_scope(value_context, trigger),
-        ));
+        let mut root = self
+            .element
+            .id(self.id.clone())
+            .child(ElementContextScope::new(
+                typed_value,
+                text_scope(
+                    value_context,
+                    ElementContextScope::new(trigger_icon_facts, trigger),
+                ),
+            ));
         if !popup.presence().is_present() {
             return ElementContextScope::new(value_owner, root).into_any_element();
         }
         let highlighted = state.read(cx).highlighted.clone();
-        let list_padding = self.list.scroll_padding;
+        let list_measurement = state.read(cx).list_bounds.clone();
+        let list_padding = self
+            .list
+            .scroll_padding
+            .unwrap_or_else(|| gpui::Edges::all(px(0.)));
+        let pointer_motion = behavior.clone();
+        let pointer_exit = behavior.clone();
         let mut list = self
             .list
             .element
@@ -1083,24 +1727,74 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
             .aria_multiselectable(matches!(self.selected, Selection::Multiple(_)))
             .scroll_padding(list_padding)
             .flex()
-            .flex_col();
-        let render_option = |index: usize,
-                             item: SelectItem<T>,
+            .flex_col()
+            .on_mouse_move(move |event, window, cx| {
+                pointer_motion.state.update(cx, |runtime, cx| {
+                    if runtime.pointer_position != Some(event.position) {
+                        runtime.pointer_position = Some(event.position);
+                        cx.notify();
+                    }
+                });
+                pointer_motion.refresh_decoration(window, cx);
+            })
+            .on_hover(move |hovered, _, cx| {
+                if !hovered {
+                    pointer_exit.clear_pointer_presentation(cx);
+                }
+            });
+        let option_behavior = behavior.clone();
+        let option_state = state.clone();
+        let option_selected = self.selected.clone();
+        let option_equal = self.is_item_equal_to_value.clone();
+        let option_field = self.field.clone();
+        let option_parts = self.parts_presentation.clone();
+        let option_appearance = self.appearance.clone();
+        let option_disabled = self.disabled;
+        let option_open = self.open;
+        let option_active = rendered_decorative_active.clone();
+        let render_option = Rc::new(move |index: usize,
+                             mut item: SelectItem<T>,
                              window: &mut Window,
                              cx: &mut App|
          -> AnyElement {
+            let behavior = &option_behavior;
+            let state = &option_state;
+            if let Some(p) = &option_appearance {
+                default_item_content(&mut item, p, &option_parts);
+            }
+            if let Some(style) = item.focus_style.take() {
+                item.control = item.control.focus_visible(|_| style);
+            }
             let selected =
-                selection_contains_item(&self.selected, &item.value, &self.is_item_equal_to_value);
+                selection_contains_item(&option_selected, &item.value, &option_equal);
             let active = highlighted.as_ref() == Some(&item.id);
             let item_focus = state.read(cx).handles[&item.id].clone();
             let row_measurement = state.read(cx).row_bounds[&item.id].clone();
+            let indicator_state = {
+                let runtime = state.read(cx);
+                SelectIndicatorPresentation {
+                    selected,
+                    initially_selected: runtime.initial_selected_ids.contains(&item.id),
+                    selection_revision: runtime.selection_revision,
+                    open_session: runtime.open_session,
+                }
+            };
+            let mut icon_facts = SelectIconPresentation::new(
+                item.id.clone(),
+                state.read(cx).pointer_highlighted.as_ref() == Some(&item.id),
+                selected,
+                active,
+                !behavior.items[index].enabled,
+                option_open,
+            );
+            icon_facts.decorative_active = option_active.as_ref() == Some(&item.id);
             let item_state = SelectItemState {
                 selected,
                 highlighted: active,
                 disabled: !behavior.items[index].enabled,
             };
-            if let Some(field) = &self.field
-                && !self.disabled
+            if let Some(field) = &option_field
+                && !option_disabled
                 && !item.control.disabled
             {
                 field.register_focus(&item_focus);
@@ -1114,24 +1808,35 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
             let mut control = item
                 .control
                 .flex_none()
-                .disabled(self.disabled || !behavior.items[index].enabled)
+                .disabled(option_disabled || !behavior.items[index].enabled)
                 .track_focus(&item_focus)
                 .tab_stop(active);
+            if let Some(transition) = item.transition {
+                control.element = control.element.transition(transition);
+            }
             if selected && let Some(style) = item.selected_style {
                 control.style().refine(&style);
             }
             if active && let Some(style) = item.highlighted_style {
                 control.style().refine(&style);
             }
+            if option_active.as_ref() == Some(&item.id) {
+                control
+                    .style()
+                    .refine(&option_parts.item_decorative_active);
+            }
             control.element = behavior.with_keyboard(control.element, &item_focus, window);
             let pointer_down = behavior.clone();
             let pointer_up = behavior.clone();
             let pointer_move = behavior.clone();
             let accessible = behavior.clone();
+            let pointer_exit = behavior.clone();
             let item_id = item.id;
             control.element = control
                 .element
                 .role(Role::ListBoxOption)
+                .aria_position_in_set(index + 1)
+                .aria_size_of_set(behavior.items.len())
                 .aria_selected(selected)
                 .aria_label(item.label)
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -1165,7 +1870,26 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                 })
                 .on_mouse_move(move |_, window, cx| {
                     if pointer_move.highlight_item_on_hover && pointer_move.items[index].enabled {
+                        pointer_move.state.update(cx, |runtime, cx| {
+                            let id = pointer_move.items[index].id.clone();
+                            if runtime.pointer_highlighted.as_ref() != Some(&id) {
+                                runtime.pointer_highlighted = Some(id);
+                                cx.notify();
+                            }
+                        });
                         pointer_move.highlight(index, window, cx);
+                    }
+                })
+                .on_hover(move |hovered, _, cx| {
+                    if !hovered {
+                        pointer_exit.state.update(cx, |runtime, cx| {
+                            if runtime.pointer_highlighted.as_ref()
+                                == Some(&pointer_exit.items[index].id)
+                            {
+                                runtime.pointer_highlighted = None;
+                                cx.notify();
+                            }
+                        });
                     }
                 })
                 .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
@@ -1173,32 +1897,132 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                 });
             MeasuredElement {
                 child: ElementContextScope::new(
-                    item_state,
-                    item_text_scope(
-                        text_context,
-                        if behavior.items[index].enabled {
-                            behavior.native_input(
-                                control.render(DisabledFocus::RetainCurrent, window, cx),
-                                item_focus.clone(),
-                            )
-                        } else {
-                            control
-                                .render(DisabledFocus::RetainCurrent, window, cx)
-                                .into_any_element()
-                        },
+                    icon_facts,
+                    ElementContextScope::new(
+                        indicator_state,
+                        ElementContextScope::new(
+                            item_state,
+                            item_text_scope(
+                                text_context,
+                                if behavior.items[index].enabled {
+                                    behavior.native_input(
+                                        control.render(DisabledFocus::RetainCurrent, window, cx),
+                                        item_focus.clone(),
+                                    )
+                                } else {
+                                    control
+                                        .render(DisabledFocus::RetainCurrent, window, cx)
+                                        .into_any_element()
+                                },
+                            ),
+                        ),
                     ),
                 )
                 .into_any_element(),
                 measurement: row_measurement,
             }
             .into_any_element()
-        };
+        });
+        let mut row_layouts = Vec::new();
+        let (controller, native_viewport) = if repeatable_list {
+            let mut rows = self.entries.into_iter().map(|entry| match entry {
+                SelectEntry::Item(item) => item,
+                _ => unreachable!("repeatable projection contains only native items"),
+            }).collect::<Vec<_>>();
+            let ids = rows.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
+            let needs_list = just_opened || state.read(cx).virtual_ids != ids || state.read(cx).virtual_list.is_none();
+            let list_state = if needs_list {
+                let mut probe = render_option(0, reusable_select_item(&mut rows[0]), window, cx);
+                let size = probe.layout_as_root(gpui::size(gpui::AvailableSpace::MinContent, gpui::AvailableSpace::MinContent), window, cx);
+                let value = gpui::ListState::new(0, gpui::ListAlignment::Top, window.viewport_size().height)
+                    .with_uniform_item_height(size.height);
+                value.splice_focusable(0..0, rows.iter().map(|row| state.read(cx).handles.get(&row.id).cloned()));
+                state.update(cx, |runtime, _| {
+                    runtime.virtual_ids = ids;
+                    runtime.virtual_generation = runtime.virtual_generation.checked_add(1)
+                        .expect("Select virtual viewport generation overflow");
+                    runtime.virtual_list = Some(value.clone());
+                });
+                value
+            } else {
+                state.read(cx).virtual_list.as_ref().expect("accepted virtual select list").clone()
+            };
+            let reveal = state.update(cx, |runtime, _| {
+                for measurement in runtime.row_bounds.values().chain(runtime.text_bounds.values()) {
+                    measurement.window_bounds.set(None);
+                    measurement.layout_id.set(None);
+                }
+                runtime.pending_reveal.take().map(|id| {
+                    (runtime.virtual_ids.iter().position(|row| row == &id)
+                        .expect("Select reveal identifies a registered row"),
+                     runtime.row_bounds[&id].layout_id.clone())
+                })
+            });
+            let viewport_id: ElementId = ("select-viewport", state.entity_id()).into();
+            let viewport_id = (viewport_id, format!("list-{}", state.read(cx).virtual_generation)).into();
+            let mut controller = ScrollViewport::for_list(viewport_id, list_state.clone(), window, cx)
+                .scroll_padding(list_padding);
+            if self.positioner.align_item_with_trigger {
+                let index = selected_index.unwrap_or(0);
+                let layout = state.read(cx).text_bounds[&behavior.items[index].id].layout_id.clone();
+                controller = controller.list_target(index, layout);
+            }
+            if let Some((index, layout)) = reveal
+                && !(just_opened && self.positioner.align_item_with_trigger)
+            {
+                controller = controller.reveal_list_target(index, layout.clone())
+                    .reveal(layout, gpui::ScrollStrategy::Nearest);
+            }
+            let row_factory = render_option.clone();
+            let mut group = div();
+            if let Some(appearance) = &self.appearance {
+                group.style().refine(&appearance.group);
+            }
+            let mut group_style = gpui::Style::default();
+            group_style.refine(group.style());
+            let gap = group_style.gap.height;
+            let count = rows.len();
+            let padding = list.style().padding.clone();
+            let mut virtual_rows = gpui::list(list_state, move |index, window, cx| {
+                let row = row_factory(index, reusable_select_item(&mut rows[index]), window, cx);
+                let mut container = div().w_full().flex().flex_col().child(row);
+                if index + 1 < count {
+                    container = container.pb(gap);
+                }
+                container.into_any_element()
+            }).with_sizing_behavior(gpui::ListSizingBehavior::Infer).w_full().flex_1().min_h_0();
+            virtual_rows.style().padding.top = padding.top;
+            virtual_rows.style().padding.bottom = padding.bottom;
+            group = group.flex().flex_col().flex_1().min_h_0().gap(px(0.))
+                .child(controller.bind_list(virtual_rows));
+            list = list.flex_1().min_h_0().child(group);
+            list.style().padding.top = Some(gpui::DefiniteLength::from(px(0.)));
+            list.style().padding.bottom = Some(gpui::DefiniteLength::from(px(0.)));
+            (controller, MeasuredElement { child: list.into_any_element(), measurement: list_measurement }.into_any_element())
+        } else {
+            state.update(cx, |runtime, _| { runtime.virtual_list = None; runtime.virtual_ids.clear(); });
         let mut option_index = 0;
-        for entry in self.entries {
+        let flat_group_style = self.appearance.as_ref().map(|appearance| &appearance.group);
+        let mut entries = self.entries.into_iter().peekable();
+        while let Some(entry) = entries.next() {
             match entry {
                 SelectEntry::Item(item) => {
-                    list = list.child(render_option(option_index, item, window, cx));
+                    let row = render_option(option_index, item, window, cx);
                     option_index += 1;
+                    if let Some(style) = flat_group_style {
+                        let mut group = div();
+                        group.style().refine(style);
+                        group = group.flex().flex_col().flex_none().child(row);
+                        while let Some(SelectEntry::Item(item)) =
+                            entries.next_if(|entry| matches!(entry, SelectEntry::Item(_)))
+                        {
+                            group = group.child(render_option(option_index, item, window, cx));
+                            option_index += 1;
+                        }
+                        list = list.child(group);
+                    } else {
+                        list = list.child(row);
+                    }
                 }
                 SelectEntry::Group(group) => {
                     let mut element = group
@@ -1222,7 +2046,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                 }
             }
         }
-        let (scroll, reveal, row_layouts) = state.update(cx, |runtime, _| {
+        let (scroll, reveal, native_row_layouts) = state.update(cx, |runtime, _| {
             let reveal = runtime
                 .pending_reveal
                 .take()
@@ -1234,6 +2058,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                 .collect::<Vec<_>>();
             (runtime.scroll.clone(), reveal, rows)
         });
+        row_layouts = native_row_layouts;
         let mut controller = ScrollViewport::new(
             ("select-viewport", state.entity_id()).into(),
             scroll,
@@ -1246,7 +2071,61 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
         {
             controller = controller.reveal(reveal, gpui::ScrollStrategy::Nearest);
         }
-        let viewport = controller.clone().element(list, cx);
+        let native_viewport = MeasuredElement {
+            child: controller.clone().element(list, cx).into_any_element(),
+            measurement: list_measurement,
+        }
+        .into_any_element();
+
+            (controller, native_viewport)
+        };
+        let viewport = native_viewport;
+        let snapshot_behavior = behavior.clone();
+        let viewport = if self.list_layers.behind.is_some()
+            || self.list_layers.above.is_some()
+            || self.parts_presentation.decorative_active_row.is_some()
+        {
+            crate::popup::PresentationLayers {
+                clip: crate::popup::PresentationLayerClip::Viewport,
+                child: viewport,
+                behind: self.list_layers.behind,
+                above: self.list_layers.above,
+                snapshot: Rc::new(move |bounds, window, cx| {
+                    snapshot_behavior.state.update(cx, |runtime, _| {
+                        runtime.measured_session = runtime.open_session;
+                        runtime.measured_offset = runtime.scroll_offset();
+                        runtime.measured_window_size = window.viewport_size();
+                        runtime.measured_viewport = Some(if runtime.virtual_list.is_some() {
+                            bounds
+                        } else {
+                            window.element_to_window(runtime.scroll.bounds())
+                        });
+                    });
+                    let facts = snapshot_behavior.presentation_snapshot(
+                        rendered_decorative_active.clone(),
+                        window,
+                        cx,
+                    );
+                    snapshot_behavior.project_decoration(&facts, cx);
+                    facts
+                }),
+            }
+            .into_any_element()
+        } else {
+            viewport
+        };
+
+        let viewport = match self.viewport_presentation {
+            Some(present) => {
+                present(controller.clone().presentation(viewport), window, cx).into_any_element()
+            }
+            None if repeatable_list => controller.clone().presentation(viewport).into_any_element(),
+            None => viewport,
+        };
+        let viewport = match self.viewport_slot {
+            Some(wrap) => wrap(viewport, state.read(cx).scroll.clone(), window, cx),
+            None => viewport,
+        };
         let mut surface = popup.decorate_popup(
             self.popup
                 .element
@@ -1298,7 +2177,18 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                     .on_interaction(move |_, cx| interaction.clear_highlight(cx)),
             );
         }
-        let surface = behavior.native_input(surface, popup.focus_handle());
+        let popup_icon_facts = SelectIconPresentation::new(
+            (self.id.clone(), "popup-icons").into(),
+            false,
+            false,
+            false,
+            self.disabled,
+            self.open,
+        );
+        let surface = behavior.native_input(
+            ElementContextScope::new(popup_icon_facts, surface),
+            popup.focus_handle(),
+        );
         let text_index = selected_index.or_else(|| (!behavior.items.is_empty()).then_some(0));
         if self.positioner.align_item_with_trigger
             && let Some(index) = text_index

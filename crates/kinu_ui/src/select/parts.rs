@@ -52,11 +52,15 @@ fn item_text_context<'a>(window: &'a Window, part: &str) -> &'a TextContext {
 /// A styled trigger descriptor whose input and combobox semantics belong to Select.
 pub struct SelectTrigger {
     pub(super) control: Pressable,
+    pub(super) has_content: bool,
+    pub(super) focus_style: Option<StyleRefinement>,
 }
 impl SelectTrigger {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             control: Pressable::new(id),
+            has_content: false,
+            focus_style: None,
         }
     }
     /// Disables only this trigger's input and tab stop.
@@ -74,7 +78,7 @@ impl SelectTrigger {
         self
     }
     pub fn focus_visible(mut self, style: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
-        self.control = self.control.focus_visible(style);
+        self.focus_style = Some(style(StyleRefinement::default()));
         self
     }
     pub fn disabled_style(
@@ -92,6 +96,7 @@ impl Styled for SelectTrigger {
 }
 impl ParentElement for SelectTrigger {
     fn extend(&mut self, children: impl IntoIterator<Item = AnyElement>) {
+        self.has_content = true;
         self.control.extend(children);
     }
 }
@@ -175,12 +180,18 @@ impl ValueContent {
     }
 }
 
+enum ValuePlaceholder {
+    Text(SharedString),
+    Content(AnyElement),
+}
+
 /// Displays selection content or the supplied empty-state text.
 #[derive(IntoElement)]
 pub struct SelectValue {
     element: Stateful<Div>,
     content: ValueContent,
-    placeholder: AnyElement,
+    placeholder: ValuePlaceholder,
+    pub(super) label_renderer: Option<super::presentation::LabelRenderer>,
     format_labels: Option<Rc<dyn Fn(&[SharedString]) -> SharedString>>,
 }
 impl SelectValue {
@@ -189,14 +200,15 @@ impl SelectValue {
         Self {
             element: div().id("select-value"),
             content: ValueContent::Automatic,
-            placeholder: placeholder.into_any_element(),
+            placeholder: ValuePlaceholder::Text(placeholder),
+            label_renderer: None,
             format_labels: None,
         }
     }
     /// Replaces the content shown when no registered value is selected.
     /// Explicit children, render_value and format_labels take precedence.
     pub fn placeholder_content(mut self, content: impl IntoElement) -> Self {
-        self.placeholder = content.into_any_element();
+        self.placeholder = ValuePlaceholder::Content(content.into_any_element());
         self
     }
 
@@ -251,12 +263,19 @@ impl RenderOnce for SelectValue {
             .clone();
         let measurement = context.measurement;
         let observed = measurement.clone();
+        let present_label = |label: SharedString| match &self.label_renderer {
+            Some(render) => render(label),
+            None => label.into_any_element(),
+        };
         let element = content_with_default(self.element, self.content.children(), || {
             match self.format_labels {
-                Some(format) => format(&context.labels).into_any_element(),
+                Some(format) => present_label(format(&context.labels)),
                 None => match context.text {
-                    Some(text) => text.into_any_element(),
-                    None => self.placeholder,
+                    Some(text) => present_label(text),
+                    None => match self.placeholder {
+                        ValuePlaceholder::Text(label) => present_label(label),
+                        ValuePlaceholder::Content(content) => content,
+                    },
                 },
             }
         });
@@ -323,7 +342,7 @@ impl SelectPositioner {
                 side_offset: px(0.),
                 align_offset: px(0.),
                 collision_padding: Edges::all(px(5.)),
-                side_collision: PopupAxisCollision::FlipThenShift,
+                side_collision: PopupAxisCollision::Flip,
                 align_collision: PopupAxisCollision::FlipThenShift,
             },
         }
@@ -399,17 +418,17 @@ impl Styled for SelectPopup {
 /// The application-styled listbox containing registered SelectItems.
 pub struct SelectList {
     pub(super) element: Stateful<Div>,
-    pub(super) scroll_padding: Edges<Pixels>,
+    pub(super) scroll_padding: Option<Edges<Pixels>>,
 }
 impl SelectList {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             element: div().id(id),
-            scroll_padding: Edges::all(px(0.)),
+            scroll_padding: None,
         }
     }
     pub fn scroll_padding(mut self, padding: Edges<Pixels>) -> Self {
-        self.scroll_padding = padding;
+        self.scroll_padding = Some(padding);
         self
     }
 }
@@ -526,6 +545,9 @@ impl<T> SelectGroup<T> {
     pub fn item(mut self, item: SelectItem<T>) -> Self {
         self.items.push(item);
         self
+    }
+    pub fn clear_item(self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        self.item(SelectItem::clear(id, label))
     }
 }
 impl<T> Styled for SelectGroup<T> {
@@ -652,24 +674,46 @@ impl RenderOnce for StatefulItemChild {
 
 /// An option's value, searchable label, and application-owned presentation.
 pub struct SelectItem<T> {
+    pub(super) has_content: bool,
+    pub(super) icon: Option<super::presentation::IconRenderer>,
     pub(super) id: ElementId,
-    pub(super) value: T,
+    pub(super) value: Option<T>,
     pub(super) label: SharedString,
     pub(super) control: Pressable,
+    pub(super) focus_style: Option<StyleRefinement>,
     pub(super) selected_style: Option<StyleRefinement>,
     pub(super) highlighted_style: Option<StyleRefinement>,
+    pub(super) transition: Option<gpui::StyleTransition>,
 }
 impl<T> SelectItem<T> {
     pub fn new(id: impl Into<ElementId>, value: T, label: impl Into<SharedString>) -> Self {
-        let id = id.into();
+        Self::with_value(id.into(), Some(value), label.into())
+    }
+    /// A single-selection option that requests the unselected value.
+    pub fn clear(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self::with_value(id.into(), None, label.into())
+    }
+    pub(super) fn with_value(id: ElementId, value: Option<T>, label: SharedString) -> Self {
         Self {
             control: Pressable::new(id.clone()),
+            has_content: false,
+            icon: None,
             id,
             value,
             label: label.into(),
+            focus_style: None,
             selected_style: None,
             highlighted_style: None,
+            transition: None,
         }
+    }
+    /// Supplies a fresh decorative leading icon for the native default option content.
+    pub fn icon(
+        mut self,
+        render: impl Fn(&super::SelectIconPresentation, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.icon = Some(Rc::new(render));
+        self
     }
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.control = self.control.disabled(disabled);
@@ -680,6 +724,7 @@ impl<T> SelectItem<T> {
         mut self,
         build: impl FnOnce(SelectItemState) -> E + 'static,
     ) -> Self {
+        self.has_content = true;
         self.control.extend([StatefulItemChild {
             build: Box::new(move |state| build(state).into_any_element()),
         }
@@ -695,7 +740,7 @@ impl<T> SelectItem<T> {
         self
     }
     pub fn focus_visible(mut self, style: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
-        self.control = self.control.focus_visible(style);
+        self.focus_style = Some(style(StyleRefinement::default()));
         self
     }
     pub fn selected(mut self, style: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
@@ -721,6 +766,7 @@ impl<T> Styled for SelectItem<T> {
 }
 impl<T> ParentElement for SelectItem<T> {
     fn extend(&mut self, children: impl IntoIterator<Item = AnyElement>) {
+        self.has_content = true;
         self.control.extend(children);
     }
 }
@@ -830,8 +876,16 @@ impl RenderOnce for SelectItemIndicator {
 }
 
 /// Delegates the same layout box while excluding decorative descendants from accessibility.
-struct DecorativeElement {
+/// Draws decorative content without exposing its subtree to accessibility clients.
+pub struct DecorativeElement {
     child: AnyElement,
+}
+impl DecorativeElement {
+    pub fn new(child: impl IntoElement) -> Self {
+        Self {
+            child: child.into_any_element(),
+        }
+    }
 }
 impl IntoElement for DecorativeElement {
     type Element = Self;
@@ -905,9 +959,56 @@ pub(super) struct MeasuredElement {
     pub(super) measurement: Rc<TextMeasurement>,
 }
 impl IntoElement for MeasuredElement {
-    type Element = crate::scroll_area::MeasuredLayout;
-    fn into_element(self) -> Self::Element {
-        crate::scroll_area::MeasuredLayout::new(self.child, self.measurement.layout_id.clone())
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+impl Element for MeasuredElement {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let layout = self.child.request_layout(window, cx);
+        self.measurement.layout_id.set(Some(layout));
+        (layout, ())
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.prepaint(window, cx);
+        self.measurement
+            .window_bounds
+            .set(Some(window.element_to_window(bounds)));
+    }
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
     }
 }
 
@@ -1658,6 +1759,135 @@ mod tests {
                 px(0.),
                 "explicit empty children suppress default arrow content"
             );
+        }
+    }
+    struct PresentedValueFixture {
+        text: Option<SharedString>,
+        mode: DisplayMode,
+        calls: Rc<RefCell<Vec<SharedString>>>,
+        measurement: Rc<TextMeasurement>,
+    }
+    impl Render for PresentedValueFixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let calls = self.calls.clone();
+            let mut value = SelectValue::new("Placeholder");
+            value.label_renderer = Some(Rc::new(move |label| {
+                calls.borrow_mut().push(label);
+                div().w(px(64.)).h(px(38.)).into_any_element()
+            }));
+            value = match self.mode {
+                DisplayMode::Default => value,
+                DisplayMode::Formatted => value.format_labels(|_| "Formatted".into()),
+                DisplayMode::RichPlaceholder => value.placeholder_content(div().size(px(11.))),
+                DisplayMode::Explicit => value.child(div().size(px(13.))),
+                DisplayMode::ExplicitEmpty => value.children(Vec::<AnyElement>::new()),
+            };
+            div().flex().items_start().child(text_scope(
+                TextContext {
+                    text: self.text.clone(),
+                    labels: Rc::from([]),
+                    selected: self.text.is_some(),
+                    measurement: self.measurement.clone(),
+                },
+                value,
+            ))
+        }
+    }
+    #[gpui::test]
+    fn label_presentation_preserves_native_text_resolution_and_explicit_content(
+        cx: &mut TestAppContext,
+    ) {
+        for (mode, text, expected, size) in [
+            (
+                DisplayMode::Default,
+                None,
+                Some("Placeholder"),
+                gpui::size(px(64.), px(38.)),
+            ),
+            (
+                DisplayMode::Default,
+                Some("Selected"),
+                Some("Selected"),
+                gpui::size(px(64.), px(38.)),
+            ),
+            (
+                DisplayMode::Default,
+                Some(""),
+                Some(""),
+                gpui::size(px(64.), px(38.)),
+            ),
+            (
+                DisplayMode::Formatted,
+                None,
+                Some("Formatted"),
+                gpui::size(px(64.), px(38.)),
+            ),
+            (
+                DisplayMode::RichPlaceholder,
+                None,
+                None,
+                gpui::size(px(11.), px(11.)),
+            ),
+            (
+                DisplayMode::Explicit,
+                Some("Selected"),
+                None,
+                gpui::size(px(13.), px(13.)),
+            ),
+            (
+                DisplayMode::ExplicitEmpty,
+                Some("Selected"),
+                None,
+                gpui::size(px(0.), px(0.)),
+            ),
+        ] {
+            let calls = Rc::new(RefCell::new(Vec::new()));
+            let measurement = Rc::new(TextMeasurement::new());
+            let (_, window) = cx.add_window_view(|_, _| PresentedValueFixture {
+                mode,
+                text: text.map(SharedString::from),
+                calls: calls.clone(),
+                measurement: measurement.clone(),
+            });
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            if let Some(expected) = expected {
+                assert!(!calls.borrow().is_empty());
+                assert!(
+                    calls
+                        .borrow()
+                        .iter()
+                        .all(|label| label.as_ref() == expected)
+                );
+            } else {
+                assert!(calls.borrow().is_empty());
+            }
+            assert_eq!(measurement.window_bounds.get().unwrap().size, size);
+        }
+    }
+}
+
+#[derive(IntoElement)]
+pub(super) struct PresentedIcon {
+    render: super::presentation::IconRenderer,
+    style: StyleRefinement,
+}
+impl PresentedIcon {
+    pub(super) fn new(render: super::presentation::IconRenderer, style: StyleRefinement) -> Self {
+        Self { render, style }
+    }
+}
+impl RenderOnce for PresentedIcon {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let facts = window
+            .element_context::<super::SelectIconPresentation>()
+            .expect("Select icon requires its native part scope")
+            .clone();
+        let mut container = div();
+        container.style().refine(&self.style);
+        crate::popup::InertContent {
+            child: container
+                .child((self.render)(&facts, window, cx))
+                .into_any_element(),
         }
     }
 }

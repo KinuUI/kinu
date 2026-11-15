@@ -11,6 +11,13 @@ use gpui::{
 pub struct PopoverTrigger {
     pub(super) control: Pressable,
 }
+impl From<crate::Button> for PopoverTrigger {
+    fn from(button: crate::Button) -> Self {
+        Self {
+            control: button.control,
+        }
+    }
+}
 impl PopoverTrigger {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
@@ -65,7 +72,7 @@ impl PopoverPositioner {
                 side_offset: px(0.),
                 align_offset: px(0.),
                 collision_padding: Edges::all(px(5.)),
-                side_collision: PopupAxisCollision::FlipThenShift,
+                side_collision: PopupAxisCollision::Flip,
                 align_collision: PopupAxisCollision::FlipThenShift,
             },
         }
@@ -126,6 +133,10 @@ pub struct PopoverPopup {
     pub(super) final_focus: PopoverFocusTarget,
 }
 impl PopoverPopup {
+    pub fn accessibility_label(mut self, label: impl Into<gpui::SharedString>) -> Self {
+        self.element = self.element.aria_label(label);
+        self
+    }
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             element: div().id(id),

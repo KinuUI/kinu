@@ -546,7 +546,7 @@ impl<T: Clone + 'static> NavigationMenu<T> {
                 side_offset: px(0.),
                 align_offset: px(0.),
                 collision_padding: gpui::Edges::all(px(0.)),
-                side_collision: PopupAxisCollision::FlipThenShift,
+                side_collision: PopupAxisCollision::Flip,
                 align_collision: PopupAxisCollision::Shift,
             },
         }

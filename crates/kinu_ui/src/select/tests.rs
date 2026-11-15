@@ -315,6 +315,24 @@ enum GroupCaptionContent {
     Removed,
 }
 
+#[derive(IntoElement)]
+struct DecorativeRowProbe {
+    index: u8,
+    captured: Rc<RefCell<BTreeMap<u8, (SelectIconPresentation, gpui::Hsla)>>>,
+}
+impl RenderOnce for DecorativeRowProbe {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let facts = window
+            .element_context::<SelectIconPresentation>()
+            .expect("native row icon facts")
+            .clone();
+        self.captured
+            .borrow_mut()
+            .insert(self.index, (facts, window.text_style().color));
+        gpui::Empty
+    }
+}
+
 struct Harness {
     ime_labels: Option<[SharedString; 4]>,
     group_caption: GroupCaptionContent,
@@ -368,6 +386,14 @@ struct Harness {
     focus_on_change: Option<FocusHandle>,
     field_focused: bool,
     tab_actions: Rc<Cell<usize>>,
+    presentation_samples: Rc<RefCell<Vec<SelectListPresentation>>>,
+    acknowledgement_delay: Duration,
+    popup_motion: Option<(PopupMotion, PopupMotionAxes)>,
+    viewport_wraps: Rc<Cell<usize>>,
+    viewport_decorator:
+        Option<Rc<dyn Fn(ScrollViewportPresentation) -> ScrollViewportPresentation>>,
+    decorative_parts: Option<SelectPartsPresentation>,
+    decorative_rows: Rc<RefCell<BTreeMap<u8, (SelectIconPresentation, gpui::Hsla)>>>,
 }
 
 impl Harness {
@@ -425,6 +451,13 @@ impl Harness {
             focus_on_change: None,
             field_focused: false,
             tab_actions: Rc::new(Cell::new(0)),
+            presentation_samples: Rc::new(RefCell::new(Vec::new())),
+            acknowledgement_delay: Duration::ZERO,
+            popup_motion: None,
+            viewport_wraps: Rc::new(Cell::new(0)),
+            viewport_decorator: None,
+            decorative_parts: None,
+            decorative_rows: Rc::new(RefCell::new(BTreeMap::new())),
         }
     }
 }
@@ -503,6 +536,16 @@ impl Render for Harness {
                     .side_offset(px(4.)),
             )
             .popup(popup);
+        if let Some((motion, axes)) = &self.popup_motion {
+            select = select.motion(motion.clone()).motion_axes(*axes);
+        }
+        if let Some(parts) = &self.decorative_parts {
+            select = select.parts_presentation(parts.clone());
+        }
+        if let Some(decorate) = &self.viewport_decorator {
+            let decorate = decorate.clone();
+            select = select.viewport_presentation(move |native, _, _| decorate(native));
+        }
         let mut list = SelectList::new("list");
         if let Some(height) = self.list_max_height {
             list = list.max_h(height);
@@ -538,6 +581,18 @@ impl Render for Harness {
             select = select.scroll_up_arrow(up).scroll_down_arrow(down);
         }
         // The public callback has separate typed arguments; bind the entity weakly.
+        let samples = self.presentation_samples.clone();
+        let wraps = self.viewport_wraps.clone();
+        select = select
+            .selection_acknowledgement(self.acknowledgement_delay)
+            .list_layers(SelectListLayers::new().behind(move |facts, _, _| {
+                samples.borrow_mut().push(facts.clone());
+                div().into_any_element()
+            }))
+            .viewport_slot(move |native, _, _, _| {
+                wraps.set(wraps.get() + 1);
+                native
+            });
         let weak = cx.weak_entity();
         select = select.on_open_change(move |open, reason, _, cx| {
             weak.update(cx, |this, cx| {
@@ -601,6 +656,12 @@ impl Render for Harness {
                         capture_label,
                     }
                 });
+            if self.decorative_parts.is_some() {
+                item = item.child(DecorativeRowProbe {
+                    index: index as u8,
+                    captured: self.decorative_rows.clone(),
+                });
+            }
             if index == 2
                 && let Some(probe) = &self.state_probe
             {
@@ -794,6 +855,46 @@ fn click_field_label(cx: &mut VisualTestContext) {
     let position = gpui::point(trigger.left() + px(12.), trigger.top() - px(14.));
     cx.simulate_click(position, Modifiers::default());
     draw(cx);
+}
+
+#[gpui::test]
+fn vertical_popup_motion_preserves_width_and_keyboard_selection(cx: &mut TestAppContext) {
+    let animation = gpui::Animation::new(Duration::from_secs(60)).with_easing(|_| 0.);
+    let motion = PopupMotion {
+        enter: animation.clone(),
+        exit: animation,
+        initial_opacity: 1.,
+        initial_scale: 0.5,
+        enter_offset: px(0.),
+        exit_offset: px(0.),
+        origin: crate::PopupTransformOrigin::Aligned,
+    };
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut view = Harness::new();
+        view.open = true;
+        view.align_with_trigger = false;
+        view.popup_motion = Some((motion, PopupMotionAxes::Both));
+        view
+    });
+    draw(cx);
+    let uniform = view.read_with(cx, |view, _| view.list_bounds.get().unwrap());
+    view.update(cx, |view, cx| {
+        view.popup_motion.as_mut().unwrap().1 = PopupMotionAxes::Vertical;
+        cx.notify();
+    });
+    draw(cx);
+    let vertical = view.read_with(cx, |view, _| view.list_bounds.get().unwrap());
+    assert_eq!(vertical.size.width, uniform.size.width * 2.);
+    assert_eq!(vertical.size.height, uniform.size.height);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    draw(cx);
+    let reduced = view.read_with(cx, |view, _| view.list_bounds.get().unwrap());
+    assert_eq!(reduced.size.width, vertical.size.width);
+    assert_eq!(reduced.size.height, vertical.size.height * 2.);
+    key(cx, "end");
+    key(cx, "enter");
+    assert_eq!(view.read_with(cx, |view, _| view.selected.clone()), Selection::Single(Some(3)));
+    assert!(!view.read_with(cx, |view, _| view.open));
 }
 
 #[gpui::test]
@@ -5667,5 +5768,1321 @@ mod ime_native_adapter_regressions {
                 assert!(!view.open);
             });
         }
+    }
+}
+
+struct DefaultPartsFixture {
+    selected: Selection<&'static str>,
+    open: bool,
+    invalid: bool,
+    explicit_invalid: bool,
+    observed: Rc<Cell<Option<SelectTriggerState>>>,
+}
+impl Render for DefaultPartsFixture {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let observed = self.observed.clone();
+        let mut appearance = SelectAppearance::new(
+            move |state| {
+                observed.set(Some(state));
+                crate::select::SelectTriggerAppearance {
+                    base: StyleRefinement::default()
+                        .w(px(160.))
+                        .h(px(32.))
+                        .flex()
+                        .items_center(),
+                    ..crate::select::SelectTriggerAppearance::default()
+                }
+            },
+            |_| div().size(px(16.)).into_any_element(),
+        );
+        appearance.popup = StyleRefinement::default().w(px(160.));
+        appearance.item = StyleRefinement::default().h(px(28.)).flex();
+        let open = cx.listener(|this, open: &bool, _, cx| {
+            this.open = *open;
+            cx.notify();
+        });
+        let selected = cx.listener(|this, value: &Selection<&'static str>, _, cx| {
+            this.selected = value.clone();
+            cx.notify();
+        });
+        Field::new(
+            "fruits",
+            Select::new("default-parts", self.selected.clone(), self.open)
+                .appearance(appearance)
+                .invalid(self.explicit_invalid)
+                .placeholder("Choose a fruit")
+                .accessibility_label("Fruit")
+                .item(SelectItem::new("apple", "apple", "Apple"))
+                .item(SelectItem::new("banana", "banana", "Banana"))
+                .on_open_change(move |value, _, window, cx| open(&value, window, cx))
+                .on_value_change(move |value, _, window, cx| selected(value, window, cx)),
+        )
+        .invalid(self.invalid)
+    }
+}
+#[gpui::test]
+fn default_parts_use_owned_values_and_field_invalidity_without_caller_assembly(
+    cx: &mut TestAppContext,
+) {
+    let observed = Rc::new(Cell::new(None));
+    let captured = observed.clone();
+    let (view, cx) = cx.add_window_view(|_, _| DefaultPartsFixture {
+        selected: Selection::Single(None),
+        open: false,
+        invalid: true,
+        explicit_invalid: false,
+        observed: captured,
+    });
+    draw(cx);
+    assert_eq!(
+        observed.get(),
+        Some(SelectTriggerState {
+            placeholder: true,
+            disabled: false,
+            invalid: true,
+            open: false,
+        })
+    );
+    for (field_invalid, explicit_invalid) in [(false, true), (false, false), (true, true)] {
+        view.update(cx, |view, cx| {
+            view.invalid = field_invalid;
+            view.explicit_invalid = explicit_invalid;
+            cx.notify();
+        });
+        draw(cx);
+        assert_eq!(
+            observed.get().unwrap().invalid,
+            field_invalid || explicit_invalid
+        );
+    }
+    cx.update(|window, cx| window.focus_next(cx));
+    key(cx, "enter");
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    draw(cx);
+    key(cx, "end");
+    key(cx, "enter");
+    assert_eq!(
+        view.read_with(cx, |view, _| view.selected.clone()),
+        Selection::Single(Some("banana"))
+    );
+    assert!(!view.read_with(cx, |view, _| view.open));
+}
+
+#[test]
+fn clear_option_is_distinct_from_an_option_typed_value() {
+    let compare: ItemEquality<Option<&str>> = Rc::new(|left, right| left == right);
+    assert!(selection_contains_item(
+        &Selection::Single(None),
+        &None,
+        &compare
+    ));
+    assert!(!selection_contains_item(
+        &Selection::Single(Some(None)),
+        &None,
+        &compare
+    ));
+    assert!(selection_contains_item(
+        &Selection::Single(Some(None)),
+        &Some(None),
+        &compare
+    ));
+}
+#[test]
+#[should_panic(expected = "a clear item requires single selection")]
+fn multiple_selection_rejects_a_clear_item() {
+    let _ = Select::<u8>::new("multiple-clear", Selection::Multiple(Vec::new()), false)
+        .clear_item("clear", "None");
+}
+#[test]
+#[should_panic(expected = "duplicate item value")]
+fn duplicate_clear_items_are_rejected() {
+    let _ = Select::<u8>::new("duplicate-clear", Selection::Single(None), false)
+        .clear_item("first-clear", "None")
+        .clear_item("second-clear", "None");
+}
+#[gpui::test]
+fn clear_item_uses_native_commit_and_retains_the_empty_field_contract(cx: &mut TestAppContext) {
+    struct ClearFixture {
+        selected: Selection<u8>,
+        open: bool,
+        reasons: Vec<SelectValueChangeReason>,
+        invalid: bool,
+    }
+    impl Render for ClearFixture {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let appearance = SelectAppearance::new(
+                |_| crate::select::SelectTriggerAppearance {
+                    base: StyleRefinement::default().w(px(160.)).h(px(32.)),
+                    ..crate::select::SelectTriggerAppearance::default()
+                },
+                |_| div().size(px(16.)).into_any_element(),
+            );
+            let view = cx.entity().downgrade();
+            let opened = cx.listener(|this, open: &bool, _, cx| {
+                this.open = *open;
+                cx.notify();
+            });
+            let change = cx.listener(|this, selected: &Selection<u8>, _, cx| {
+                this.selected = selected.clone();
+                cx.notify();
+            });
+            let field_state = cx.listener(|this, state: &crate::FieldState, _, _| {
+                this.invalid = state.invalid();
+            });
+            let control = Select::new("clearable", self.selected.clone(), self.open)
+                .appearance(appearance)
+                .placeholder("Select a fruit")
+                .clear_item("clear", "Select a fruit")
+                .item(SelectItem::new("apple", 1, "Apple"))
+                .on_open_change(move |open, _, window, cx| opened(&open, window, cx))
+                .on_value_change(move |selected, reason, window, cx| {
+                    change(selected, window, cx);
+                    if let Some(view) = view.upgrade() {
+                        view.update(cx, |this, _| this.reasons.push(reason));
+                    }
+                });
+            Field::new("required-clear", control)
+                .required("Choose a fruit")
+                .validation_mode(FieldValidationMode::OnChange)
+                .on_state_change(field_state)
+        }
+    }
+    let (view, cx) = cx.add_window_view(|_, _| ClearFixture {
+        selected: Selection::Single(Some(1)),
+        open: false,
+        reasons: Vec::new(),
+        invalid: false,
+    });
+    draw(cx);
+    cx.update(|window, cx| window.focus_next(cx));
+    key(cx, "enter");
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    draw(cx);
+    key(cx, "home");
+    key(cx, "enter");
+    assert_eq!(
+        view.read_with(cx, |view, _| view.selected.clone()),
+        Selection::Single(None)
+    );
+    assert!(!view.read_with(cx, |view, _| view.open));
+    assert_eq!(
+        view.read_with(cx, |view, _| view.reasons.clone()),
+        vec![SelectValueChangeReason::Keyboard]
+    );
+    assert!(view.read_with(cx, |view, _| view.invalid));
+    assert!(!Select::<u8>::new("empty-field", Selection::Single(None), false).field_filled());
+}
+
+#[derive(Clone, Copy)]
+enum PaddingArrangement {
+    Flat,
+    ExplicitGroup,
+    Segments,
+    Bare,
+}
+struct PopupPaddingFixture {
+    arrangement: PaddingArrangement,
+}
+impl Render for PopupPaddingFixture {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let popup_color: gpui::Hsla = gpui::rgb(0xc13759).into();
+        let item_color: gpui::Hsla = gpui::rgb(0x26b497).into();
+        let item = |id: &'static str| {
+            SelectItem::new(id, id, id)
+                .h(px(24.))
+                .w_full()
+                .bg(item_color)
+        };
+        let mut select = Select::new(
+            "padding-select",
+            Selection::Single(None::<&'static str>),
+            true,
+        )
+        .positioner(SelectPositioner::new().align_item_with_trigger(false))
+        .trigger_style(StyleRefinement::default().w(px(160.)).h(px(24.)))
+        .popup_style(StyleRefinement::default().w(px(160.)).bg(popup_color));
+        if !matches!(self.arrangement, PaddingArrangement::Bare) {
+            let mut p = SelectAppearance::new(
+                |_| crate::select::SelectTriggerAppearance::default(),
+                |_| div().into_any_element(),
+            );
+            p.group = StyleRefinement::default().p(px(4.));
+            p.separator = StyleRefinement::default().h(px(1.)).w_full();
+            select = select.appearance(p);
+        }
+        select = match self.arrangement {
+            PaddingArrangement::ExplicitGroup => {
+                select.group(SelectGroup::new("explicit").item(item("a")).item(item("b")))
+            }
+            PaddingArrangement::Segments => select
+                .item(item("a"))
+                .item(item("b"))
+                .separator(SelectSeparator::new("separator"))
+                .item(item("c")),
+            _ => select.item(item("a")).item(item("b")),
+        };
+        div().p(px(20.)).child(select)
+    }
+}
+fn painted_padding_bounds(cx: &mut VisualTestContext) -> (Bounds<Pixels>, Vec<Bounds<Pixels>>) {
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        let convert = |bounds: Bounds<gpui::ScaledPixels>| {
+            Bounds::new(
+                bounds.origin.map(|v| px(v.0 / scale)),
+                gpui::size(
+                    px(bounds.size.width.0 / scale),
+                    px(bounds.size.height.0 / scale),
+                ),
+            )
+        };
+        let popup_color: gpui::Hsla = gpui::rgb(0xc13759).into();
+        let item_color: gpui::Hsla = gpui::rgb(0x26b497).into();
+        let quads = window.painted_quads();
+        let popup = convert(
+            quads
+                .iter()
+                .find(|quad| quad.background.as_solid() == Some(popup_color))
+                .expect("painted popup")
+                .bounds,
+        );
+        let mut items = quads
+            .iter()
+            .filter(|quad| quad.background.as_solid() == Some(item_color))
+            .map(|quad| convert(quad.bounds))
+            .collect::<Vec<_>>();
+        items.sort_by(|a, b| f32::from(a.top()).total_cmp(&f32::from(b.top())));
+        (popup, items)
+    })
+}
+#[gpui::test]
+fn styled_flat_select_items_keep_the_same_painted_group_padding_as_explicit_groups(
+    cx: &mut TestAppContext,
+) {
+    for arrangement in [
+        PaddingArrangement::Flat,
+        PaddingArrangement::ExplicitGroup,
+        PaddingArrangement::Segments,
+        PaddingArrangement::Bare,
+    ] {
+        let (_, cx) = cx.add_window_view(|_, _| PopupPaddingFixture { arrangement });
+        draw(cx);
+        let (popup, items) = painted_padding_bounds(cx);
+        let padding = if matches!(arrangement, PaddingArrangement::Bare) {
+            px(0.)
+        } else {
+            px(4.)
+        };
+        assert_eq!(
+            items.len(),
+            if matches!(arrangement, PaddingArrangement::Segments) {
+                3
+            } else {
+                2
+            }
+        );
+        assert_eq!(
+            items[0].top() - popup.top(),
+            padding,
+            "first painted item inset"
+        );
+        assert_eq!(
+            popup.bottom() - items.last().unwrap().bottom(),
+            padding,
+            "last painted item inset"
+        );
+        for item in &items {
+            assert_eq!(
+                item.left() - popup.left(),
+                padding,
+                "painted item left inset"
+            );
+            assert_eq!(
+                popup.right() - item.right(),
+                padding,
+                "painted item right inset"
+            );
+        }
+        assert_eq!(
+            items[1].top(),
+            items[0].bottom(),
+            "consecutive flat rows share one padded group"
+        );
+        if matches!(arrangement, PaddingArrangement::Segments) {
+            assert_eq!(
+                items[2].top() - items[1].bottom(),
+                px(9.),
+                "separator splits two independently padded flat segments"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn list_layers_receive_current_native_rows_and_separate_input_origins(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut view = Harness::new();
+        view.selected = Selection::Single(Some(0));
+        view
+    });
+    draw(cx);
+    focus_trigger(cx);
+    key(cx, "down");
+    let first = view.read_with(cx, |view, _| {
+        view.presentation_samples.borrow().last().unwrap().clone()
+    });
+    assert!(first.open);
+    assert!(first.open_session > 0);
+    assert_eq!(first.rows.len(), 4);
+    assert!(first.rows.iter().all(|row| row.bounds.is_some()));
+    assert!(first.list_bounds.is_some());
+    assert_eq!(first.selected_ids.len(), 1);
+    assert_eq!(first.keyboard_focused, Some(first.rows[0].id.clone()));
+    assert!(first.keyboard_origin);
+    assert!(first.pointer_highlighted.is_none());
+    let target = cx.debug_bounds("option-2").unwrap().center();
+    cx.simulate_mouse_move(target, None, Modifiers::default());
+    draw(cx);
+    let pointer = view.read_with(cx, |view, _| {
+        view.presentation_samples.borrow().last().unwrap().clone()
+    });
+    assert_eq!(
+        pointer.pointer_highlighted,
+        Some(pointer.rows[2].id.clone())
+    );
+    assert!(!pointer.keyboard_origin);
+    assert!(pointer.keyboard_focused.is_none());
+    let disabled = cx.debug_bounds("option-1").unwrap().center();
+    cx.simulate_mouse_move(disabled, None, Modifiers::default());
+    draw(cx);
+    let disabled_hover = view.read_with(cx, |view, _| {
+        view.presentation_samples.borrow().last().unwrap().clone()
+    });
+    assert_eq!(disabled_hover.pointer_position, Some(disabled));
+    assert!(!disabled_hover.rows[1].enabled);
+    cx.simulate_mouse_move(gpui::point(px(900.), px(900.)), None, Modifiers::default());
+    draw(cx);
+    assert!(view.read_with(cx, |view, _| {
+        view.presentation_samples
+            .borrow()
+            .last()
+            .unwrap()
+            .pointer_position
+            .is_none()
+    }));
+    key(cx, "escape");
+    key(cx, "down");
+    let reopened = view.read_with(cx, |view, _| {
+        view.presentation_samples.borrow().last().unwrap().clone()
+    });
+    assert!(reopened.open_session > first.open_session);
+    assert!(reopened.pointer_highlighted.is_none());
+    assert!(view.read_with(cx, |view, _| view.viewport_wraps.get()) > 0);
+}
+
+#[gpui::test]
+fn pointer_acknowledgement_restarts_and_cancels_on_escape_and_reopen(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut view = Harness::new();
+        view.acknowledgement_delay = Duration::from_millis(300);
+        view
+    });
+    draw(cx);
+    focus_trigger(cx);
+    key(cx, "down");
+    let first = cx.debug_bounds("option-0").unwrap().center();
+    cx.simulate_click(first, Modifiers::default());
+    draw(cx);
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |view, _| view.open));
+    assert_eq!(
+        view.read_with(cx, |view, _| view.selected.clone()),
+        Selection::Single(Some(0))
+    );
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    let second = cx.debug_bounds("option-2").unwrap().center();
+    cx.simulate_click(second, Modifiers::default());
+    draw(cx);
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(150));
+    cx.run_until_parked();
+    draw(cx);
+    assert!(view.read_with(cx, |view, _| view.open));
+    key(cx, "escape");
+    key(cx, "down");
+    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    draw(cx);
+    assert!(
+        view.read_with(cx, |view, _| view.open),
+        "previous open session must not close a reopened popup"
+    );
+    let second = cx.debug_bounds("option-2").unwrap().center();
+    cx.simulate_click(second, Modifiers::default());
+    draw(cx);
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    draw(cx);
+    assert!(!view.read_with(cx, |view, _| view.open));
+}
+
+#[gpui::test]
+fn native_default_icon_slots_expose_facts_without_stealing_input_or_names(cx: &mut TestAppContext) {
+    struct IconFixture {
+        open: bool,
+        seen: Rc<RefCell<Vec<(SelectGlyph, SelectIconPresentation)>>>,
+        leading: Rc<RefCell<Vec<SelectIconPresentation>>>,
+        icon_clicks: Rc<Cell<usize>>,
+    }
+    impl Render for IconFixture {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mut appearance = SelectAppearance::new(
+                |_| super::super::SelectTriggerAppearance {
+                    base: StyleRefinement::default()
+                        .w(px(180.))
+                        .h(px(36.))
+                        .flex()
+                        .items_center(),
+                    ..Default::default()
+                },
+                |_| gpui::Empty.into_any_element(),
+            );
+            appearance.popup = StyleRefinement::default().w(px(180.));
+            appearance.item = StyleRefinement::default().h(px(32.)).flex();
+            let seen = self.seen.clone();
+            let parts = SelectPartsPresentation::new()
+                .item_selected(StyleRefinement::default().bg(gpui::rgb(0x235689)))
+                .item_transition(gpui::StyleTransition::text_border_colors(
+                    gpui::Animation::new(Duration::from_millis(80)),
+                ))
+                .indicator_keep_mounted(true)
+                .glyph_with_state(move |part, facts, _, _| {
+                    seen.borrow_mut().push((part, facts.clone()));
+                    div().size(px(12.)).into_any_element()
+                });
+            let leading = self.leading.clone();
+            let clicks = self.icon_clicks.clone();
+            let item_seen = self.leading.clone();
+            let open = cx.listener(|this, open: &bool, _, cx| {
+                this.open = *open;
+                cx.notify();
+            });
+            Select::new("icons", Selection::Single(Some(1u8)), self.open)
+                .appearance(appearance)
+                .parts_presentation(parts)
+                .accessibility_label("Icon select")
+                .leading_icon(move |facts, _, _| {
+                    leading.borrow_mut().push(facts.clone());
+                    let clicks = clicks.clone();
+                    div()
+                        .id("decorative-trigger-icon")
+                        .debug_selector(|| "decorative-trigger-icon".into())
+                        .size(px(12.))
+                        .role(Role::Button)
+                        .aria_label("Hidden icon action")
+                        .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                        .into_any_element()
+                })
+                .item(SelectItem::new("one", 1u8, "One").icon(move |facts, _, _| {
+                    item_seen.borrow_mut().push(facts.clone());
+                    div().size(px(12.)).into_any_element()
+                }))
+                .item(SelectItem::new("two", 2u8, "Two"))
+                .on_open_change(move |value, _, window, cx| open(&value, window, cx))
+        }
+    }
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let leading = Rc::new(RefCell::new(Vec::new()));
+    let clicks = Rc::new(Cell::new(0));
+    let (view, cx) = cx.add_window_view(|_, _| IconFixture {
+        open: false,
+        seen: seen.clone(),
+        leading: leading.clone(),
+        icon_clicks: clicks.clone(),
+    });
+    draw(cx);
+    activate_accessibility(cx);
+    assert!(
+        leading
+            .borrow()
+            .iter()
+            .any(|facts| facts.id == "icons".into() && facts.selected && !facts.open)
+    );
+    let icon = cx.debug_bounds("decorative-trigger-icon").unwrap();
+    cx.simulate_click(icon.center(), Modifiers::default());
+    draw(cx);
+    assert_eq!(
+        clicks.get(),
+        0,
+        "decorative icon must not take the trigger's click"
+    );
+    assert!(view.read_with(cx, |view, _| view.open));
+    assert!(
+        seen.borrow()
+            .iter()
+            .any(|(part, facts)| *part == SelectGlyph::Indicator && facts.selected && facts.open)
+    );
+    assert!(
+        seen.borrow()
+            .iter()
+            .any(|(part, facts)| *part == SelectGlyph::Indicator && !facts.selected && facts.open),
+        "keep_mounted must retain the unselected glyph for retraction"
+    );
+    assert!(
+        leading
+            .borrow()
+            .iter()
+            .any(|facts| facts.id == "one".into() && facts.selected)
+    );
+    let tree = accessibility_tree(cx);
+    assert!(
+        !tree
+            .nodes
+            .values()
+            .any(|node| node.aria.label.as_deref() == Some("Hidden icon action"))
+    );
+    cx.update(|window, _| {
+        assert!(
+            window
+                .painted_quads()
+                .iter()
+                .any(|quad| quad.background.as_solid() == Some(gpui::rgb(0x235689).into()))
+        )
+    });
+}
+
+fn nearest_decoration(facts: &SelectListPresentation) -> Option<ElementId> {
+    let pointer = facts.pointer_position?;
+    facts
+        .rows
+        .iter()
+        .filter(|row| row.enabled)
+        .min_by(|a, b| {
+            let a = a.bounds.expect("measured row").center();
+            let b = b.bounds.expect("measured row").center();
+            f32::from(a.y - pointer.y)
+                .abs()
+                .total_cmp(&f32::from(b.y - pointer.y).abs())
+        })
+        .map(|row| row.id.clone())
+}
+
+#[gpui::test]
+fn decorative_projection_shares_one_id_without_moving_native_focus_or_selection(
+    cx: &mut TestAppContext,
+) {
+    let color: gpui::Hsla = gpui::rgb(0x147b36).into();
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut view = Harness::new();
+        view.decorative_parts = Some(
+            SelectPartsPresentation::new()
+                .decorative_active_row(nearest_decoration)
+                .item_decorative_active(StyleRefinement::default().text_color(color)),
+        );
+        view
+    });
+    draw(cx);
+    focus_trigger(cx);
+    key(cx, "down");
+    let before = view.read_with(cx, |view, _| {
+        view.presentation_samples.borrow().last().unwrap().clone()
+    });
+    assert!(before.decorative_active_id.is_none());
+    let focus = cx.update(|window, cx| window.focused(cx));
+    let disabled = cx.debug_bounds("option-1").unwrap();
+    let pointer = gpui::point(disabled.center().x, disabled.bottom() - px(1.));
+    cx.simulate_mouse_move(pointer, None, Modifiers::default());
+    draw(cx);
+    let facts = view.read_with(cx, |view, _| {
+        view.presentation_samples.borrow().last().unwrap().clone()
+    });
+    let expected = facts.rows[2].id.clone();
+    assert_eq!(facts.decorative_active_id, Some(expected.clone()));
+    assert_eq!(
+        cx.update(|window, cx| window.focused(cx)),
+        focus,
+        "decorative nearest must not become keyboard navigation"
+    );
+    assert_eq!(
+        view.read_with(cx, |view, _| view.selected.clone()),
+        Selection::Single(None)
+    );
+    let rows = view.read_with(cx, |view, _| view.decorative_rows.borrow().clone());
+    assert!(rows[&2].0.decorative_active);
+    assert_eq!(rows[&2].1, color);
+    assert!(
+        rows.iter()
+            .all(|(index, (icon, _))| icon.decorative_active == (*index == 2)),
+        "all row icons must use the layer's latched ID"
+    );
+    key(cx, "down");
+    let facts = view.read_with(cx, |view, _| {
+        view.presentation_samples.borrow().last().unwrap().clone()
+    });
+    assert!(facts.decorative_active_id.is_none());
+    assert!(facts.pointer_position.is_none());
+    assert!(facts.keyboard_focused.is_some());
+    key(cx, "escape");
+    key(cx, "down");
+    assert!(view.read_with(cx, |view, _| {
+        view.presentation_samples
+            .borrow()
+            .last()
+            .unwrap()
+            .decorative_active_id
+            .is_none()
+    }));
+}
+
+#[gpui::test]
+fn keyboard_decoration_uses_the_registered_focus_row_without_a_pointer(
+    cx: &mut TestAppContext,
+) {
+    let color: gpui::Hsla = gpui::rgb(0x147b36).into();
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut view = Harness::new();
+        view.decorative_parts = Some(
+            SelectPartsPresentation::new()
+                .decorative_active_row(|facts| {
+                    if facts.keyboard_origin {
+                        facts.keyboard_focused.clone()
+                    } else {
+                        nearest_decoration(facts)
+                    }
+                })
+                .item_decorative_active(StyleRefinement::default().text_color(color)),
+        );
+        view
+    });
+    draw(cx);
+    focus_trigger(cx);
+    key(cx, "down");
+    draw(cx);
+    for navigation in ["down", "home", "end"] {
+        key(cx, navigation);
+        draw(cx);
+        let facts = view.read_with(cx, |view, _| {
+            view.presentation_samples.borrow().last().unwrap().clone()
+        });
+        assert!(facts.keyboard_origin);
+        assert!(facts.pointer_position.is_none());
+        let expected = facts.keyboard_focused.expect("keyboard focus row");
+        assert_eq!(facts.decorative_active_id, Some(expected.clone()));
+        let rows = view.read_with(cx, |view, _| view.decorative_rows.borrow().clone());
+        assert_eq!(
+            rows.values().filter(|(icon, _)| icon.decorative_active).count(),
+            1,
+        );
+        let (icon, foreground) = rows.values().find(|(icon, _)| icon.decorative_active).unwrap();
+        assert_eq!(icon.id, expected);
+        assert_eq!(*foreground, color);
+        assert_eq!(
+            view.read_with(cx, |view, _| view.selected.clone()),
+            Selection::Single(None),
+        );
+    }
+    let last_open = view.read_with(cx, |view, _| {
+        view.presentation_samples.borrow().last().unwrap().clone()
+    });
+    let sample_count = view.read_with(cx, |view, _| view.presentation_samples.borrow().len());
+    key(cx, "escape");
+    draw(cx);
+    assert!(!view.read_with(cx, |view, _| view.open));
+    assert_eq!(
+        view.read_with(cx, |view, _| view.presentation_samples.borrow().len()),
+        sample_count,
+        "closed content does not publish a new presentation snapshot",
+    );
+    key(cx, "down");
+    draw(cx);
+    let reopened = view.read_with(cx, |view, _| {
+        view.presentation_samples.borrow().last().unwrap().clone()
+    });
+    assert!(reopened.open_session > last_open.open_session);
+    assert_eq!(reopened.decorative_active_id, reopened.keyboard_focused);
+    assert_eq!(reopened.decorative_active_id, Some(reopened.rows[0].id.clone()));
+    assert_ne!(reopened.decorative_active_id, last_open.decorative_active_id);
+}
+
+#[gpui::test]
+fn decorative_projection_remeasures_after_scroll_and_ancestor_scale(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut view = Harness::new();
+        view.option_count = 40;
+        view.list_max_height = Some(px(120.));
+        view.decorative_parts =
+            Some(SelectPartsPresentation::new().decorative_active_row(nearest_decoration));
+        view
+    });
+    draw(cx);
+    focus_trigger(cx);
+    key(cx, "down");
+    let bounds = view.read_with(cx, |view, _| {
+        view.presentation_samples
+            .borrow()
+            .last()
+            .unwrap()
+            .viewport_bounds
+    });
+    let pointer = bounds.center();
+    cx.simulate_mouse_move(pointer, None, Modifiers::default());
+    draw(cx);
+    let initial = view.read_with(cx, |view, _| {
+        view.presentation_samples.borrow().last().unwrap().clone()
+    });
+    assert_eq!(initial.decorative_active_id, nearest_decoration(&initial));
+    wheel(cx, pointer);
+    draw(cx);
+    let wheeled = view.read_with(cx, |view, _| {
+        view.presentation_samples.borrow().last().unwrap().clone()
+    });
+    assert_eq!(wheeled.decorative_active_id, nearest_decoration(&wheeled));
+    assert_ne!(
+        wheeled.decorative_active_id, initial.decorative_active_id,
+        "wheel movement must not project using pre-scroll bounds"
+    );
+    view.update(cx, |view, cx| {
+        view.scale = 0.8;
+        cx.notify();
+    });
+    draw(cx);
+    draw(cx);
+    let scaled = view.read_with(cx, |view, _| {
+        view.presentation_samples.borrow().last().unwrap().clone()
+    });
+    if scaled.viewport_bounds.contains(&pointer) {
+        assert_eq!(scaled.decorative_active_id, nearest_decoration(&scaled));
+    } else {
+        assert!(scaled.decorative_active_id.is_none());
+    }
+    key(cx, "end");
+    let scrolled = view.read_with(cx, |view, _| {
+        view.presentation_samples.borrow().last().unwrap().clone()
+    });
+    assert!(
+        scrolled.decorative_active_id.is_none(),
+        "keyboard scrolling must not reuse an old hover ID"
+    );
+    let pointer = scrolled.viewport_bounds.center();
+    cx.simulate_mouse_move(pointer, None, Modifiers::default());
+    draw(cx);
+    draw(cx);
+    let scrolled = view.read_with(cx, |view, _| {
+        view.presentation_samples.borrow().last().unwrap().clone()
+    });
+    assert_eq!(scrolled.decorative_active_id, nearest_decoration(&scrolled));
+}
+
+#[gpui::test]
+fn explicit_keyboard_and_accessibility_item_presses_acknowledge_before_closing(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut view = Harness::new();
+        view.acknowledgement_delay = Duration::from_millis(300);
+        view
+    });
+    draw(cx);
+    focus_trigger(cx);
+    key(cx, "down");
+    key(cx, "enter");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |view, _| view.open));
+    assert_eq!(
+        view.read_with(cx, |view, _| view.selected.clone()),
+        Selection::Single(Some(0))
+    );
+    cx.executor().advance_clock(Duration::from_millis(299));
+    cx.run_until_parked();
+    draw(cx);
+    assert!(view.read_with(cx, |view, _| view.open));
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    draw(cx);
+    assert!(!view.read_with(cx, |view, _| view.open));
+    activate_accessibility(cx);
+    let tree = accessibility_tree(cx);
+    let trigger = tree
+        .nodes
+        .values()
+        .find(|node| node.aria.role == "ComboBox")
+        .unwrap();
+    accessible_click(cx, trigger);
+    let tree = accessibility_tree(cx);
+    let option = tree
+        .nodes
+        .values()
+        .find(|node| {
+            node.aria.role == "ListBoxOption" && node.aria.label.as_deref() == Some("Fuji")
+        })
+        .unwrap();
+    accessible_click(cx, option);
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |view, _| view.open));
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    draw(cx);
+    assert!(!view.read_with(cx, |view, _| view.open));
+}
+
+#[gpui::test]
+fn closed_typeahead_does_not_start_an_item_press_acknowledgement(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut view = Harness::new();
+        view.acknowledgement_delay = Duration::from_millis(300);
+        view
+    });
+    draw(cx);
+    focus_trigger(cx);
+    key(cx, "f");
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |view, _| view.selected.clone()),
+        Selection::Single(Some(2))
+    );
+    assert!(!view.read_with(cx, |view, _| view.open));
+    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    draw(cx);
+    assert!(view.read_with(cx, |view, _| view.open_requests.is_empty()));
+}
+
+#[gpui::test]
+fn viewport_presentation_preserves_native_layout_scroll_and_keyboard_reveal(
+    cx: &mut TestAppContext,
+) {
+    let mask_bounds = Rc::new(Cell::new(None));
+    let bar_state = Rc::new(Cell::new(None));
+    let mask_calls = Rc::new(Cell::new(0usize));
+    let mask_capture = mask_bounds.clone();
+    let state_capture = bar_state.clone();
+    let calls_capture = mask_calls.clone();
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut view = Harness::new();
+        view.option_count = 40;
+        view.list_max_height = Some(px(120.));
+        view.viewport_decorator = Some(Rc::new(move |native| {
+            let state = state_capture.clone();
+            let mask = mask_capture.clone();
+            let calls = calls_capture.clone();
+            native
+                .scrollbar(
+                    crate::ScrollAreaScrollbar::new(
+                        gpui::Axis::Vertical,
+                        crate::ScrollAreaThumb::new().bg(gpui::rgb(0x5a174b)),
+                    )
+                    .w(px(10.))
+                    .state_style(move |facts| {
+                        state.set(Some(*facts));
+                        StyleRefinement::default()
+                    }),
+                )
+                .mask(move |bounds, _, window| {
+                    mask.set(Some(bounds));
+                    calls.set(calls.get() + 1);
+                    window.paint_quad(gpui::fill(bounds, gpui::white()));
+                })
+        }));
+        view
+    });
+    draw(cx);
+    focus_trigger(cx);
+    key(cx, "down");
+    let before = view.read_with(cx, |view, _| {
+        view.presentation_samples.borrow().last().unwrap().clone()
+    });
+    assert!(
+        mask_calls.get() > 0,
+        "the public presentation hook must actually paint its mask"
+    );
+    assert_eq!(
+        mask_bounds.get(),
+        Some(before.viewport_bounds),
+        "decoration must preserve the native viewport's layout box"
+    );
+    assert!(bar_state.get().unwrap().area.max_position.y > px(0.));
+    assert_eq!(bar_state.get().unwrap().area.position.y, px(0.));
+    let origin = before.rows[0].bounds.unwrap().top();
+    wheel(cx, before.viewport_bounds.center());
+    draw(cx);
+    let after = view.read_with(cx, |view, _| {
+        view.presentation_samples.borrow().last().unwrap().clone()
+    });
+    assert_eq!(before.viewport_bounds, after.viewport_bounds);
+    assert_eq!(
+        origin - after.rows[0].bounds.unwrap().top(),
+        px(48.),
+        "one native wheel event must scroll once"
+    );
+    assert_eq!(
+        bar_state.get().unwrap().area.position.y,
+        px(48.),
+        "scrollbar must observe the same native handle as the rows"
+    );
+    key(cx, "end");
+    let revealed = view.read_with(cx, |view, _| {
+        view.presentation_samples.borrow().last().unwrap().clone()
+    });
+    let last = revealed.rows.last().unwrap().bounds.unwrap();
+    assert!(
+        last.bottom() <= revealed.viewport_bounds.bottom() + px(1.),
+        "native keyboard reveal must survive presentation: {last:?}, {:?}",
+        revealed.viewport_bounds
+    );
+    assert!(
+        view.read_with(cx, |view, _| view.viewport_wraps.get()) > 0,
+        "the existing viewport_slot remains connected"
+    );
+}
+
+
+mod select_scale_measurement {
+    use super::*;
+
+    struct Fixture {
+        count: usize,
+        open: bool,
+        generated: Rc<Cell<usize>>,
+    }
+
+    impl Render for Fixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let mut appearance = SelectAppearance::new(
+                |_| crate::SelectTriggerAppearance {
+                    base: StyleRefinement::default().w(px(240.)).h(px(32.)).flex().items_center(),
+                    ..Default::default()
+                },
+                |_| gpui::Empty.into_any_element(),
+            );
+            appearance.popup = StyleRefinement::default().w(px(240.)).max_h(px(160.));
+            appearance.item = StyleRefinement::default().h(px(24.)).flex().items_center();
+            appearance.scroll_arrow = StyleRefinement::default().h(px(0.)).overflow_hidden();
+            let mut select = Select::new("scale-select", Selection::Single(None::<usize>), self.open)
+                .appearance(appearance)
+                .positioner(SelectPositioner::new().align_item_with_trigger(false))
+                .accessibility_label("Scale select");
+            for index in 0..self.count {
+                let generated = self.generated.clone();
+                select.entries.push(SelectEntry::Item(
+                    SelectItem::new(("scale-option", index), index, format!("Option {index:05}"))
+                        .icon(move |_, _, _| {
+                            generated.set(generated.get() + 1);
+                            div().size(px(12.)).into_any_element()
+                        }),
+                ));
+            }
+            // Match the public builder's validation once, excluding repeated builder validation
+            // so the measurement isolates option rendering rather than insertion complexity.
+            select.validate_entries();
+            select
+        }
+    }
+
+    #[gpui::test]
+    fn repeatable_options_forced_draw_measurement(cx: &mut TestAppContext) {
+        for count in [100, 1_000, 10_000] {
+            let generated = Rc::new(Cell::new(0));
+            let (view, cx) = cx.add_window_view(|_, _| Fixture {
+                count,
+                open: false,
+                generated: generated.clone(),
+            });
+            draw(cx);
+            assert_eq!(generated.get(), 0, "closed options must not be laid out");
+            view.update(cx, |view, cx| {
+                view.open = true;
+                cx.notify();
+            });
+            generated.set(0);
+            let started = std::time::Instant::now();
+            draw(cx);
+            eprintln!(
+                "SELECT_SCALE count={count} phase=open icon_factory_calls={} two_draw_wall_ms={:.3}",
+                generated.get(), started.elapsed().as_secs_f64() * 1000.,
+            );
+            assert!(generated.get() > 0, "open options must render");
+            generated.set(0);
+            view.update(cx, |_, cx| cx.notify());
+            let started = std::time::Instant::now();
+            draw(cx);
+            eprintln!(
+                "SELECT_SCALE count={count} phase=forced_redraw icon_factory_calls={} two_draw_wall_ms={:.3}",
+                generated.get(), started.elapsed().as_secs_f64() * 1000.,
+            );
+            assert!(generated.get() > 0, "forced redraw must render options");
+        }
+    }
+}
+
+#[test]
+fn incremental_validation_compares_each_new_value_only_with_prior_values() {
+    #[derive(Clone)]
+    struct Counted {
+        value: usize,
+        comparisons: Rc<Cell<usize>>,
+    }
+    impl PartialEq for Counted {
+        fn eq(&self, other: &Self) -> bool {
+            self.comparisons.set(self.comparisons.get() + 1);
+            self.value == other.value
+        }
+    }
+    let comparisons = Rc::new(Cell::new(0));
+    let mut select = Select::new("validation-scale", Selection::Single(None), false);
+    let count = 128;
+    for index in 0..count {
+        select = select.item(SelectItem::new(("value", index), Counted {
+            value: index,
+            comparisons: comparisons.clone(),
+        }, format!("Value {index}")));
+    }
+    assert_eq!(comparisons.get(), count * (count - 1) / 2,
+        "Appending a unique option must not recompare pairs from validated prefixes");
+}
+
+#[test]
+#[should_panic(expected = "duplicate item value")]
+fn incremental_validation_rejects_duplicates_inside_new_group_immediately() {
+    let _ = Select::new("duplicate-group", Selection::Single(None::<usize>), false)
+        .group(SelectGroup::new("group")
+            .item(SelectItem::new("first", 1, "First"))
+            .item(SelectItem::new("second", 1, "Second")));
+}
+
+#[test]
+#[should_panic(expected = "duplicate item id")]
+fn incremental_validation_rejects_group_item_colliding_with_prior_group_id() {
+    let _ = Select::new("duplicate-id", Selection::Single(None::<usize>), false)
+        .group(SelectGroup::new("prior-group").item(SelectItem::new("first", 1, "First")))
+        .group(SelectGroup::new("next-group").item(SelectItem::new("prior-group", 2, "Second")));
+}
+
+#[derive(gpui::IntoElement)]
+struct CapturedSelectRuntime<T: Clone + PartialEq + 'static> {
+    child: Select<T>,
+    id: ElementId,
+    captured: Rc<RefCell<Option<Entity<Runtime>>>>,
+}
+impl<T: Clone + PartialEq + 'static> RenderOnce for CapturedSelectRuntime<T> {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let rendered = self.child.render(window, cx).into_any_element();
+        let state = window.use_keyed_state((self.id, "select-runtime"), cx,
+            |_, _| -> Runtime { panic!("Select runtime must already exist") });
+        *self.captured.borrow_mut() = Some(state);
+        rendered
+    }
+}
+fn capture_select_runtime<T: Clone + PartialEq + 'static>(
+    child: Select<T>,
+    id: &'static str,
+    captured: Rc<RefCell<Option<Entity<Runtime>>>>,
+) -> CapturedSelectRuntime<T> {
+    CapturedSelectRuntime { child, id: id.into(), captured }
+}
+
+#[gpui::test]
+fn repeatable_flat_select_bounds_generation_and_preserves_variable_heights(cx: &mut TestAppContext) {
+    struct Fixture {
+        heights: Vec<Pixels>,
+        generated: Rc<Cell<usize>>,
+        runtime: Rc<RefCell<Option<Entity<Runtime>>>>,
+    }
+    impl Render for Fixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let mut appearance = SelectAppearance::new(
+                |_| crate::SelectTriggerAppearance {
+                    base: StyleRefinement::default().w(px(240.)).h(px(32.)),
+                    ..Default::default()
+                },
+                |_| gpui::Empty.into_any_element(),
+            );
+            appearance.popup = StyleRefinement::default().w(px(240.)).max_h(px(55.));
+            appearance.scroll_arrow = StyleRefinement::default().h(px(0.)).overflow_hidden();
+            let mut select = Select::new("variable-scale", Selection::Single(None::<usize>), true)
+                .appearance(appearance)
+                .positioner(SelectPositioner::new().align_item_with_trigger(false));
+            for (index, height) in self.heights.iter().enumerate() {
+                let generated = self.generated.clone();
+                select = select.item(SelectItem::new(("row", index), index, format!("Row {index}"))
+                    .h(*height)
+                    .icon(move |_, _, _| {
+                        generated.set(generated.get() + 1);
+                        div().size(px(12.)).into_any_element()
+                    }));
+            }
+            capture_select_runtime(select, "variable-scale", self.runtime.clone())
+        }
+    }
+    let generated = Rc::new(Cell::new(0));
+    let captured = Rc::new(RefCell::new(None));
+    let (view, cx) = cx.add_window_view(|_, _| Fixture {
+        heights: vec![px(20.), px(44.), px(28.)],
+        generated: generated.clone(),
+        runtime: captured.clone(),
+    });
+    draw(cx);
+    {
+        let state = captured.borrow().clone().expect("runtime captured during prepaint");
+        state.read_with(cx, |runtime, _| {
+        let list = runtime.virtual_list.as_ref().expect("repeatable flat rows use the native list");
+        let total = list.max_offset_for_scrollbar().y + list.viewport_bounds().size.height;
+        assert_eq!(total, px(92.), "Actual 20/44/28 heights must replace the initial hint");
+        });
+    }
+    view.update(cx, |view, cx| {
+        view.heights = vec![px(24.); 1_000];
+        cx.notify();
+    });
+    generated.set(0);
+    draw(cx);
+    assert!(generated.get() > 0 && generated.get() < 200,
+        "Only the viewport, overdraw and focused item may generate: {}", generated.get());
+}
+
+#[gpui::test]
+fn owned_option_content_keeps_the_native_scroll_path(cx: &mut TestAppContext) {
+    struct Fixture {
+        runtime: Rc<RefCell<Option<Entity<Runtime>>>>,
+    }
+    impl Render for Fixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let mut appearance = SelectAppearance::new(
+                |_| crate::SelectTriggerAppearance {
+                    base: StyleRefinement::default().w(px(180.)).h(px(32.)),
+                    ..Default::default()
+                },
+                |_| gpui::Empty.into_any_element(),
+            );
+            appearance.popup = StyleRefinement::default().w(px(180.)).max_h(px(120.));
+            appearance.scroll_arrow = StyleRefinement::default().h(px(0.)).overflow_hidden();
+            let select = Select::new("owned-select", Selection::Single(None::<usize>), true)
+                .appearance(appearance)
+                .positioner(SelectPositioner::new().align_item_with_trigger(false))
+                .item(SelectItem::new("owned", 1, "Owned label")
+                    .child(div().h(px(24.)).child("Owned content")))
+                .item(SelectItem::new("once", 2, "Stateful label")
+                    .child_with_state(|state| div().h(px(24.)).child(if state.selected { "Selected" } else { "Unselected" })));
+            capture_select_runtime(select, "owned-select", self.runtime.clone())
+        }
+    }
+    let captured = Rc::new(RefCell::new(None));
+    let (_, cx) = cx.add_window_view(|_, _| Fixture { runtime: captured.clone() });
+    draw(cx);
+    {
+        let state = captured.borrow().clone().expect("runtime captured during prepaint");
+        state.read_with(cx, |runtime, _| {
+        assert!(runtime.virtual_list.is_none(), "Owned content is never cloned or factory-reused");
+        assert!(runtime.row_bounds[&ElementId::from("owned")].window_bounds.get().is_some());
+        assert!(runtime.row_bounds[&ElementId::from("once")].window_bounds.get().is_some());
+        });
+    }
+}
+
+
+#[test]
+fn virtual_arrow_eligibility_requires_an_exact_zero_height_contract() {
+    assert!(zero_height_style(&StyleRefinement::default().h(px(0.))));
+    assert!(zero_height_style(&StyleRefinement::default().h(px(0.)).min_h(px(0.))));
+    assert!(!zero_height_style(&StyleRefinement::default().h(px(0.)).min_h(px(10.))));
+    assert!(!zero_height_style(&StyleRefinement::default().h(px(0.)).py(px(2.))));
+    assert!(!zero_height_style(&StyleRefinement::default().h(px(0.)).border_t_1()));
+}
+
+#[test]
+fn repeated_item_focus_visible_matches_gpui_replacement_semantics() {
+    let item = SelectItem::new("focus", 1usize, "Focus")
+        .focus_visible(|style| style.h(px(10.)))
+        .focus_visible(|style| style.w(px(20.)));
+    let style = item.focus_style.expect("last focus style");
+    assert_eq!(style.size.width, Some(gpui::Length::from(px(20.))));
+    assert_eq!(style.size.height, None, "GPUI evaluates each callback from an empty refinement");
+}
+
+#[gpui::test]
+fn prepared_flat_select_aligns_offscreen_selection_and_reveals_a_distinct_keyboard_target(cx: &mut TestAppContext) {
+    struct Fixture {
+        open: bool,
+        runtime: Rc<RefCell<Option<Entity<Runtime>>>>,
+        generated: Rc<Cell<usize>>,
+        generated_indices: Rc<RefCell<HashSet<usize>>>,
+    }
+    impl Render for Fixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let mut appearance = SelectAppearance::new(
+                |_| crate::SelectTriggerAppearance {
+                    base: StyleRefinement::default().w(px(240.)).h(px(32.)).flex().items_center(),
+                    ..Default::default()
+                },
+                |_| gpui::Empty.into_any_element(),
+            );
+            appearance.popup = StyleRefinement::default().w(px(240.)).max_h(px(160.));
+            appearance.item = StyleRefinement::default().h(px(24.)).flex().items_center();
+            appearance.item_text = StyleRefinement::default().line_height(px(20.));
+            appearance.value = StyleRefinement::default().line_height(px(20.));
+            appearance.group = StyleRefinement::default().flex().flex_col().flex_none().p(px(4.));
+            appearance.scroll_arrow = StyleRefinement::default().h(px(12.));
+            let mut select = Select::new("prepared-flat", Selection::Single(Some(720usize)), self.open)
+                .appearance(appearance);
+            for index in 0..1_000 {
+                let generated = self.generated.clone();
+                let generated_indices = self.generated_indices.clone();
+                select = select.item(SelectItem::new(("prepared-row", index), index, format!("Option {index:03}"))
+                    .icon(move |_, _, _| {
+                        generated.set(generated.get() + 1);
+                        generated_indices.borrow_mut().insert(index);
+                        div().size(px(12.)).into_any_element()
+                    }));
+            }
+            capture_select_runtime(select, "prepared-flat", self.runtime.clone())
+        }
+    }
+    let captured = Rc::new(RefCell::new(None));
+    let generated = Rc::new(Cell::new(0));
+    let generated_indices = Rc::new(RefCell::new(HashSet::new()));
+    let (view, cx) = cx.add_window_view(|_, _| Fixture {
+        open: false,
+        runtime: captured.clone(),
+        generated: generated.clone(),
+        generated_indices: generated_indices.clone(),
+    });
+    draw(cx);
+    generated.set(0);
+    generated_indices.borrow_mut().clear();
+    view.update(cx, |view, cx| { view.open = true; cx.notify(); });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let state = captured.borrow().clone().expect("runtime captured during prepaint");
+    {
+        state.read_with(cx, |runtime, _| {
+        assert!(runtime.virtual_list.is_some(), "Default item-aligned rows remain virtual with visible arrows");
+        let list = runtime.virtual_list.as_ref().unwrap();
+        assert!(list.viewport_bounds().size.height <= px(160.),
+            "Flow group flex-none must not expand the native viewport beyond the popup cap: {:?}", list.viewport_bounds());
+        assert!(list.max_offset_for_scrollbar().y > px(0.),
+            "A thousand rows in a 160px popup must retain a positive scroll range");
+        let reference = runtime.value_bounds.window_bounds.get().expect("trigger text measured");
+        let selected = runtime.text_bounds[&ElementId::from(("prepared-row", 720usize))]
+            .window_bounds.get().expect("offscreen selected text mounted on the first open frame");
+        assert!(f32::from(reference.center().y - selected.center().y).abs() <= 0.5,
+            "First-frame selected text must align to the trigger: reference={reference:?}, selected={selected:?}");
+        let distinct = generated_indices.borrow().len();
+        assert!(distinct > 0 && distinct < 200,
+            "Offscreen alignment must generate a bounded subset, not all options: distinct={distinct}, factory_calls={}", generated.get());
+        eprintln!("SELECT_PREPARED count=1000 distinct_rows={distinct} factory_calls={}", generated.get());
+        });
+    }
+    key(cx, "down");
+    {
+        state.read_with(cx, |runtime, _| {
+        let active = ElementId::from(("prepared-row", 721usize));
+        let selected = ElementId::from(("prepared-row", 720usize));
+        assert_eq!(runtime.highlighted.as_ref(), Some(&active));
+        assert_eq!(runtime.selected_ids.as_ref(), &[selected]);
+        assert!(runtime.row_bounds[&active].window_bounds.get().is_some(),
+            "Keyboard reveal target must mount independently of alignment's selected text target");
+        });
     }
 }

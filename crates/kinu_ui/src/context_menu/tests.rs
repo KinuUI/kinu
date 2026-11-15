@@ -3,7 +3,7 @@ use crate::test_support::{draw, key};
 use crate::{Button, PopupDismissReason};
 use gpui::{
     Bounds, Context, Entity, FocusHandle, Modifiers, MouseButton, ParentElement, Point, Render,
-    Styled, TestAppContext, VisualTestContext, canvas, div, point, px,
+    Styled, InteractiveElement as _, StatefulInteractiveElement as _, TestAppContext, VisualTestContext, canvas, div, point, px,
 };
 use std::{cell::RefCell, rc::Rc};
 
@@ -316,4 +316,153 @@ fn collision_controlled_rejection_and_disabled_region_keep_their_contracts(
     key(cx, "shift-f10");
     assert_eq!(view.read_with(cx, |view, _| view.requests.len()), count);
     assert!(!view.read_with(cx, |view, _| view.open));
+}
+
+#[gpui::test]
+fn pointer_open_without_prior_focus_exposes_one_popup_focus_owner(cx: &mut TestAppContext) {
+    struct PointerMenu {
+        open: bool,
+    }
+    impl Render for PointerMenu {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let change = cx.listener(|view, open: &bool, _, cx| {
+                view.open = *open;
+                cx.notify();
+            });
+            ContextMenu::new("pointer-context", self.open)
+                .region(div().w(px(240.)).h(px(160.)).child("Right click here"))
+                .motion(crate::PopupMotion {
+                    enter: gpui::Animation::new(std::time::Duration::from_millis(100)),
+                    exit: gpui::Animation::new(std::time::Duration::from_millis(100)),
+                    initial_opacity: 0.,
+                    initial_scale: 0.95,
+                    enter_offset: px(8.),
+                    exit_offset: px(0.),
+                    origin: crate::PopupTransformOrigin::Aligned,
+                })
+                .content(div().w(px(144.)).p(px(4.)))
+                .group(
+                    crate::MenuGroup::new("navigation")
+                        .item(MenuItem::new("back", 1u8, "Back"))
+                        .item(MenuItem::new("forward", 2u8, "Forward").disabled(true))
+                        .item(MenuItem::new("reload", 3u8, "Reload")),
+                )
+                .on_open_change(move |open, _, window, cx| change(&open, window, cx))
+        }
+    }
+    let (view, cx) = cx.add_window_view(|_, _| PointerMenu { open: false });
+    cx.update(|window, _| {
+        window.activate_window();
+        window.simulate_a11y_activation().unwrap();
+    });
+    cx.run_until_parked();
+    draw(cx);
+    press(cx, point(px(80.), px(80.)), MouseButton::Right);
+    assert!(view.read_with(cx, |view, _| view.open));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    draw(cx);
+    cx.update(|window, _| {
+        window.debug_a11y_tree_json().unwrap();
+    });
+}
+
+#[gpui::test]
+fn lazy_list_context_menu_open_after_a_focused_sibling_keeps_one_ax_focus(cx: &mut TestAppContext) {
+    struct LazyMenu {
+        open: bool,
+        focus: FocusHandle,
+        list: gpui::ListState,
+    }
+    impl Render for LazyMenu {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let open = self.open;
+            let change = Rc::new(cx.listener(|view, open: &bool, _, cx| {
+                view.open = *open;
+                cx.notify();
+            }));
+            div()
+                .flex()
+                .flex_col()
+                .w(px(400.))
+                .h(px(400.))
+                .child(
+                    Button::new("outside")
+                        .track_focus(&self.focus)
+                        .h(px(32.))
+                        .child("Outside"),
+                )
+                .child(
+                    gpui::list(self.list.clone(), move |_, _, _| {
+                        let change = change.clone();
+                        ContextMenu::new("lazy-context", open)
+                            .region(div().w(px(240.)).h(px(160.)).child("Right click here"))
+                            .content(div().w(px(144.)))
+                            .item(MenuItem::new("back", 1u8, "Back"))
+                            .on_open_change(move |open, _, window, cx| change(&open, window, cx))
+                            .into_any_element()
+                    })
+                    .h(px(300.)),
+                )
+        }
+    }
+    let (view, cx) = cx.add_window_view(|_, cx| LazyMenu {
+        open: false,
+        focus: cx.focus_handle(),
+        list: gpui::ListState::new(1, gpui::ListAlignment::Top, px(0.)).measure_all(),
+    });
+    cx.update(|window, _| {
+        window.activate_window();
+        window.simulate_a11y_activation().unwrap();
+    });
+    draw(cx);
+    cx.update(|window, cx| view.read(cx).focus.clone().focus(window, cx));
+    draw(cx);
+    press(cx, point(px(80.), px(80.)), MouseButton::Right);
+    assert!(view.read_with(cx, |view, _| view.open));
+    cx.update(|window, cx| {
+        assert!(window.focused(cx).is_some());
+        assert!(!view.read(cx).focus.is_focused(window));
+    });
+    key(cx, "escape");
+    assert!(!view.read_with(cx, |view, _| view.open));
+    cx.update(|window, cx| assert!(view.read(cx).focus.is_focused(window)));
+}
+
+#[gpui::test]
+fn native_context_region_preserves_owner_geometry_focus_and_key_context(cx: &mut TestAppContext) {
+    struct NativeRegion { open: bool, focus: FocusHandle, observed: Rc<RefCell<Option<Bounds<Pixels>>>> }
+    impl Render for NativeRegion {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let observed = self.observed.clone();
+            let owner = div().id("native-input-owner").debug_selector(|| "native-context-owner".into())
+                .w(px(320.)).h(px(136.)).track_focus(&self.focus)
+                .role(gpui::Role::MultilineTextInput).accessibility_id("native-input")
+                .key_context("NativeContextInput").child("Native input")
+                .on_prepainted(move |bounds, _, _| *observed.borrow_mut() = Some(bounds));
+            let change = cx.listener(|view, open: &bool, _, cx| { view.open = *open; cx.notify(); });
+            let (root, observer) = ContextMenu::new("native-context", self.open)
+                .native_owner_region(owner, &self.focus, gpui::KeyContext::parse("NativeContextInput").unwrap())
+                .content(div().w(px(120.))).item(MenuItem::new("copy", 1u8, "Copy"))
+                .on_open_change(move |open, _, window, cx| change(&open, window, cx))
+                .render_native_root(window, cx);
+            crate::popup::ObserveBounds::new(root, observer)
+        }
+    }
+    let (view, cx) = cx.add_window_view(|_, cx| NativeRegion { open: false, focus: cx.focus_handle(), observed: Rc::new(RefCell::new(None)) });
+    draw(cx);
+    let before = cx.debug_bounds("native-context-owner").unwrap();
+    assert_eq!(before.size, gpui::size(px(320.), px(136.)));
+    assert_eq!(view.read_with(cx, |view, _| *view.observed.borrow()), Some(before), "Context menu measurement must preserve the native owner's existing bounds observer");
+    cx.update(|window, cx| view.read(cx).focus.clone().focus(window, cx));
+    draw(cx);
+    assert!(cx.update(|window, _| format!("{:?}", window.context_stack()).contains("NativeContextInput")));
+    press(cx, before.center(), MouseButton::Right);
+    assert!(view.read_with(cx, |view, _| view.open));
+    assert_eq!(cx.debug_bounds("native-context-owner").unwrap(), before);
+    key(cx, "escape");
+    draw(cx);
+    assert!(!view.read_with(cx, |view, _| view.open));
+    assert_eq!(cx.debug_bounds("native-context-owner").unwrap(), before);
+    cx.update(|window, cx| assert!(view.read(cx).focus.is_focused(window)));
 }

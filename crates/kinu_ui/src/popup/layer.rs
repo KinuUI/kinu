@@ -1,8 +1,77 @@
-use gpui::{App, Bounds, ElementId, Pixels, Point, Window};
+use gpui::{
+    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
+    LayoutId, Pixels, Point, Window,
+};
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
 };
+
+/// Observes a child's native layout bounds without adding a layout box or replacing its callbacks.
+pub(crate) struct ObserveBounds {
+    child: AnyElement,
+    observe: Box<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>,
+}
+impl ObserveBounds {
+    pub(crate) fn new(
+        child: impl IntoElement,
+        observe: impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            child: child.into_any_element(),
+            observe: Box::new(observe),
+        }
+    }
+}
+impl Element for ObserveBounds {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.prepaint(window, cx);
+        (self.observe)(bounds, window, cx);
+    }
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+impl IntoElement for ObserveBounds {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
 
 /// Why an open popup requests to close. The application still owns its open value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +110,7 @@ struct LayerState {
     active: Cell<bool>,
     modality: Cell<PopupModality>,
     trigger_bounds: Cell<Option<Bounds<Pixels>>>,
+    companion_bounds: RefCell<Vec<Bounds<Pixels>>>,
     popup_bounds: Cell<Option<Bounds<Pixels>>>,
     on_dismiss: RefCell<Dismiss>,
 }
@@ -69,6 +139,7 @@ impl PopupLayer {
 
     pub(crate) fn set_active(&self, active: bool) {
         self.0.active.set(active);
+        if !active { self.0.companion_bounds.borrow_mut().clear(); }
     }
 
     pub(crate) fn set_modality(&self, modality: PopupModality) {
@@ -81,6 +152,11 @@ impl PopupLayer {
 
     pub(crate) fn set_trigger_bounds(&self, bounds: Bounds<Pixels>) {
         self.0.trigger_bounds.set(Some(bounds));
+        self.0.companion_bounds.borrow_mut().clear();
+    }
+
+    pub(crate) fn add_companion_bounds(&self, bounds: Bounds<Pixels>) {
+        self.0.companion_bounds.borrow_mut().push(bounds);
     }
 
     pub(crate) fn trigger_bounds(&self) -> Option<Bounds<Pixels>> {
@@ -96,6 +172,7 @@ impl PopupLayer {
             .into_iter()
             .flatten()
             .any(|bounds| bounds.contains(&point))
+            || self.0.companion_bounds.borrow().iter().any(|bounds| bounds.contains(&point))
     }
 
     fn is_active(&self) -> bool {
@@ -165,6 +242,7 @@ impl PopupLayers {
             active: Cell::new(false),
             modality: Cell::new(modality),
             trigger_bounds: Cell::new(None),
+            companion_bounds: RefCell::new(Vec::new()),
             popup_bounds: Cell::new(None),
             on_dismiss: RefCell::new(on_dismiss),
         }));
@@ -357,6 +435,38 @@ mod tests {
     }
 
     #[test]
+    fn companions_are_inside_without_enlarging_the_anchor_and_reset_on_measurement() {
+        let mut stack = PopupLayers::default();
+        let owner = register(&mut stack, None);
+        let anchor = Bounds::new(point(px(10.), px(10.)), size(px(80.), px(30.)));
+        owner.set_trigger_bounds(anchor);
+        owner.add_companion_bounds(Bounds::new(point(px(180.), px(10.)), size(px(20.), px(30.))));
+        assert_eq!(owner.trigger_bounds(), Some(anchor));
+        assert!(stack.outside_target(point(px(190.), px(20.))).is_none());
+        assert!(stack.outside_target(point(px(120.), px(20.))).is_some(), "visual frame gaps remain outside");
+        owner.set_trigger_bounds(anchor);
+        assert!(stack.outside_target(point(px(190.), px(20.))).is_some(), "removed companion geometry must not survive the next measurement");
+    }
+
+    #[test]
+    fn companion_regions_remain_scoped_to_their_owner_and_its_lifetime() {
+        let mut stack = PopupLayers::default();
+        let first = register(&mut stack, None);
+        first.set_trigger_bounds(Bounds::new(point(px(0.), px(0.)), size(px(30.), px(30.))));
+        first.add_companion_bounds(Bounds::new(point(px(80.), px(0.)), size(px(20.), px(30.))));
+        let second = register(&mut stack, None);
+        assert!(stack.outside_target(point(px(90.), px(10.))).is_some_and(|target| target == second));
+        second.set_active(false);
+        assert!(stack.outside_target(point(px(90.), px(10.))).is_none());
+        first.set_active(false);
+        assert!(!first.contains(point(px(90.), px(10.))), "closing owner releases companion geometry");
+        assert!(stack.outside_target(point(px(90.), px(10.))).is_none());
+        drop(first);
+        second.set_active(true);
+        assert!(stack.outside_target(point(px(90.), px(10.))).is_some_and(|target| target == second));
+    }
+
+    #[test]
     #[should_panic(expected = "popup parent must belong to the same window registry")]
     fn a_parent_from_another_window_is_rejected() {
         let mut first = PopupLayers::default();
@@ -410,5 +520,165 @@ mod tests {
         ] {
             assert!(reason.restores_focus());
         }
+    }
+}
+
+type PresentationLayer<F> = Rc<dyn Fn(&F, &mut Window, &mut App) -> AnyElement>;
+
+#[derive(Clone, Copy)]
+pub(crate) enum PresentationLayerClip {
+    Viewport,
+    Inherited,
+}
+
+/// Layout-transparent, inert decoration around a measured native subtree.
+pub(crate) struct PresentationLayers<F> {
+    pub(crate) clip: PresentationLayerClip,
+    pub(crate) child: AnyElement,
+    pub(crate) behind: Option<PresentationLayer<F>>,
+    pub(crate) above: Option<PresentationLayer<F>>,
+    pub(crate) snapshot: Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App) -> F>,
+}
+impl<F: 'static> IntoElement for PresentationLayers<F> {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+impl<F: 'static> Element for PresentationLayers<F> {
+    type RequestLayoutState = ();
+    type PrepaintState = (Option<AnyElement>, Option<AnyElement>);
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.child.prepaint(window, cx);
+        let facts = (self.snapshot)(window.element_to_window(bounds), window, cx);
+        let mut render = |slot: &Option<PresentationLayer<F>>| {
+            slot.as_ref().map(|render| {
+                window.with_inert_content(|window| {
+                    let mut element = render(&facts, window, cx);
+                    element.layout_as_root(
+                        gpui::size(
+                            gpui::AvailableSpace::Definite(bounds.size.width),
+                            gpui::AvailableSpace::Definite(bounds.size.height),
+                        ),
+                        window,
+                        cx,
+                    );
+                    element.prepaint_at(bounds.origin, window, cx);
+                    element
+                })
+            })
+        };
+        (render(&self.behind), render(&self.above))
+    }
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        layers: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let mask = match self.clip {
+            PresentationLayerClip::Viewport => Some(gpui::ContentMask { bounds }),
+            PresentationLayerClip::Inherited => None,
+        };
+        if let Some(behind) = layers.0.as_mut() {
+            window.with_content_mask(mask, |window| {
+                window.with_inert_content(|window| behind.paint(window, cx))
+            });
+        }
+        self.child.paint(window, cx);
+        if let Some(above) = layers.1.as_mut() {
+            window.with_content_mask(mask, |window| {
+                window.with_inert_content(|window| above.paint(window, cx))
+            });
+        }
+    }
+}
+
+/// Decorative content excluded from pointer, focus and accessibility registration.
+/// Keeps visual content mounted while excluding its input and accessibility registrations.
+pub struct InertContent {
+    pub(crate) child: AnyElement,
+}
+impl InertContent {
+    pub fn new(child: impl IntoElement) -> Self {
+        Self { child: child.into_any_element() }
+    }
+}
+impl IntoElement for InertContent {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+impl Element for InertContent {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (
+            window.with_inert_content(|window| self.child.request_layout(window, cx)),
+            (),
+        )
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.with_inert_content(|window| self.child.prepaint(window, cx));
+    }
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.with_inert_content(|window| self.child.paint(window, cx));
     }
 }

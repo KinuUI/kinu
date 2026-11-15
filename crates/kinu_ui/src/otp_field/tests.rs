@@ -269,3 +269,52 @@ fn cell_hit_testing_and_native_bounds_match_the_single_accessible_input(cx: &mut
 fn zero_length_is_an_explicit_configuration_error() {
     OtpField::new("otp", "", 0);
 }
+
+#[gpui::test]
+fn slot_presentation_receives_boundaries_and_pointer_active_cell(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    struct Probe {
+        focus: FocusHandle,
+        observed: Rc<RefCell<Vec<OtpSlotState>>>,
+    }
+    impl Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let observed = self.observed.clone();
+            let mut otp = OtpField::new("presentation-probe", "12", 3)
+                .accessibility_label("Code")
+                .flex()
+                .gap(px(0.))
+                .caret_height(px(16.))
+                .slot_presentation(move |state| {
+                    observed.borrow_mut().push(state);
+                    StyleRefinement::default().size(px(32.))
+                });
+            otp.control = otp.control.track_focus(&self.focus);
+            otp
+        }
+    }
+    let observed = Rc::new(RefCell::new(Vec::new()));
+    let (_, cx) = cx.add_window_view(|_, cx| Probe {
+        focus: cx.focus_handle(),
+        observed: observed.clone(),
+    });
+    draw(cx);
+    let initial = observed.borrow().clone();
+    for index in 0..3 {
+        assert!(
+            initial
+                .iter()
+                .any(|state| state.index == index && state.length == 3 && !state.active)
+        );
+    }
+    observed.borrow_mut().clear();
+    cx.simulate_click(point(px(48.), px(16.)), Modifiers::default());
+    draw(cx);
+    let active = observed.borrow();
+    assert!(
+        active
+            .iter()
+            .any(|state| state.index == 1 && state.active && !state.focus_visible)
+    );
+    assert!(!active.iter().any(|state| state.index != 1 && state.active));
+}

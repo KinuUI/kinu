@@ -48,11 +48,13 @@ impl AutocompleteItem {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutocompleteValueChangeReason {
     Input,
+    Clear,
     ItemPress,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutocompleteOpenChangeReason {
     Input,
+    TriggerPress,
     Keyboard,
     Dismiss(PopupDismissReason),
 }
@@ -119,6 +121,7 @@ impl Autocomplete {
             .on_query_change(move |value, reason, window, cx| {
                 let reason = match reason {
                     ComboboxQueryChangeReason::Input => AutocompleteValueChangeReason::Input,
+                    ComboboxQueryChangeReason::Clear => AutocompleteValueChangeReason::Clear,
                     ComboboxQueryChangeReason::Selection => {
                         AutocompleteValueChangeReason::ItemPress
                     }
@@ -139,6 +142,9 @@ impl Autocomplete {
             .on_open_change(move |open, reason, window, cx| {
                 let reason = match reason {
                     ComboboxOpenChangeReason::Input => AutocompleteOpenChangeReason::Input,
+                    ComboboxOpenChangeReason::TriggerPress => {
+                        AutocompleteOpenChangeReason::TriggerPress
+                    }
                     ComboboxOpenChangeReason::Keyboard => AutocompleteOpenChangeReason::Keyboard,
                     ComboboxOpenChangeReason::Dismiss(reason) => {
                         AutocompleteOpenChangeReason::Dismiss(reason)

@@ -11,7 +11,7 @@ use gpui::{
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Distances from each logical edge required before its overflow indicator is set.
@@ -94,10 +94,111 @@ impl ScrollAreaState {
         )
     }
 }
+/// A scroll-aware alpha fade for either axis of a viewport.
+///
+/// Apply it to the content viewport, keeping the surrounding surface and its
+/// scrollbars outside the mask. The supplied state must belong to that same
+/// viewport. Length is caller-owned presentation, independent of a theme.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollFade {
+    axis: Axis,
+    length: Pixels,
+    ramp: ScrollFadeRamp,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ScrollFadeRamp {
+    Opacity,
+    Extent,
+}
+impl ScrollFade {
+    /// Keeps a fixed band and changes its edge alpha from opaque to transparent
+    /// over `length` pixels of scroll distance, as in the scroll-fade utility.
+    pub fn new(axis: Axis, length: Pixels) -> Self {
+        assert!(
+            f32::from(length).is_finite() && length > px(0.),
+            "ScrollFade length must be finite and positive"
+        );
+        Self {
+            axis,
+            length,
+            ramp: ScrollFadeRamp::Opacity,
+        }
+    }
+
+    /// Keeps the outer edge transparent and grows the fade's extent from zero
+    /// to `length` as content moves past it, as in the Base UI scroll-area demo.
+    pub fn overflow_extent(axis: Axis, length: Pixels) -> Self {
+        Self {
+            ramp: ScrollFadeRamp::Extent,
+            ..Self::new(axis, length)
+        }
+    }
+
+    fn bands(self, extent: Pixels, state: &ScrollAreaState) -> [(Pixels, Pixels, f32, f32); 3] {
+        let overflow = state.overflow_distances();
+        let (start, end) = match self.axis {
+            Axis::Vertical => (overflow.y_start, overflow.y_end),
+            Axis::Horizontal => (overflow.x_start, overflow.x_end),
+        };
+        let band = self.length.min(extent / 2.);
+        if self.ramp == ScrollFadeRamp::Extent {
+            let start = start.min(band);
+            let end = end.min(band);
+            return [
+                (px(0.), start, 0., 1.),
+                (start, extent - start - end, 1., 1.),
+                (extent - end, end, 1., 0.),
+            ];
+        }
+        let opacity =
+            |distance: Pixels| 1. - (f32::from(distance) / f32::from(self.length)).clamp(0., 1.);
+        [
+            (px(0.), band, opacity(start), 1.),
+            (band, extent - band * 2., 1., 1.),
+            (extent - band, band, 1., opacity(end)),
+        ]
+    }
+
+    /// Paints alpha for an existing scroll runtime's viewport mask.
+    ///
+    /// This is mask content, not a foreground overlay. Call it from the
+    /// viewport's `mask` callback so transparent edges reveal the real surface.
+    pub fn paint(self, bounds: Bounds<Pixels>, state: &ScrollAreaState, window: &mut Window) {
+        let (extent, angle) = match self.axis {
+            Axis::Vertical => (bounds.size.height, 180.),
+            Axis::Horizontal => (bounds.size.width, 90.),
+        };
+        for (offset, length, start, end) in self.bands(extent, state) {
+            if length <= px(0.) {
+                continue;
+            }
+            let band = match self.axis {
+                Axis::Vertical => Bounds::new(
+                    bounds.origin + point(px(0.), offset),
+                    size(bounds.size.width, length),
+                ),
+                Axis::Horizontal => Bounds::new(
+                    bounds.origin + point(offset, px(0.)),
+                    size(length, bounds.size.height),
+                ),
+            };
+            window.paint_quad(gpui::fill(
+                band,
+                gpui::linear_gradient(
+                    angle,
+                    gpui::linear_color_stop(gpui::white().opacity(start), 0.),
+                    gpui::linear_color_stop(gpui::white().opacity(end), 1.),
+                ),
+            ));
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScrollAreaScrollbarState {
     pub area: ScrollAreaState,
     pub orientation: Axis,
+    /// Whether the pointer is over this scrollbar track.
+    pub hovered: bool,
 }
 impl ScrollAreaScrollbarState {
     pub fn scrolling(self) -> bool {
@@ -168,6 +269,7 @@ pub struct ScrollAreaViewport {
     label: Option<SharedString>,
     focus: Option<FocusHandle>,
     axes: ScrollAreaAxes,
+    transition: Option<gpui::StyleTransition>,
     state_style: Option<AreaStyle>,
     mask: Option<ViewportMask>,
 }
@@ -178,6 +280,7 @@ impl ScrollAreaViewport {
             label: None,
             focus: None,
             axes: ScrollAreaAxes::Both,
+            transition: None,
             state_style: None,
             mask: None,
         }
@@ -198,6 +301,11 @@ impl ScrollAreaViewport {
         self.mask = Some(Rc::new(paint));
         self
     }
+    /// Fades this viewport's contents according to its own scroll position.
+    /// Keep background, border and shadow on the enclosing scroll-area root.
+    pub fn scroll_fade(self, fade: ScrollFade) -> Self {
+        self.mask(move |bounds, state, window| fade.paint(bounds, state, window))
+    }
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
         self
@@ -208,6 +316,11 @@ impl ScrollAreaViewport {
     }
     pub fn axes(mut self, axes: ScrollAreaAxes) -> Self {
         self.axes = axes;
+        self
+    }
+    /// Animates presentation changes on the keyed viewport element.
+    pub fn transition(mut self, transition: gpui::StyleTransition) -> Self {
+        self.transition = Some(transition);
         self
     }
     pub fn focus_visible(mut self, style: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
@@ -235,13 +348,20 @@ impl ParentElement for ScrollAreaViewport {
 pub struct ScrollAreaThumb {
     element: Div,
     state_style: Option<StateStyle>,
+    transition: Option<gpui::StyleTransition>,
 }
 impl ScrollAreaThumb {
     pub fn new() -> Self {
         Self {
             element: div(),
             state_style: None,
+            transition: None,
         }
+    }
+    /// Animates presentation changes on the keyed thumb element.
+    pub fn transition(mut self, transition: gpui::StyleTransition) -> Self {
+        self.transition = Some(transition);
+        self
     }
     pub fn state_style(
         mut self,
@@ -277,7 +397,9 @@ pub struct ScrollAreaScrollbar {
     minimum_thumb: Pixels,
     state_style: Option<StateStyle>,
     keep_mounted: bool,
+    transition: Option<gpui::StyleTransition>,
     interactive: Option<PartInput>,
+    state_transition: Option<Rc<dyn Fn(&ScrollAreaScrollbarState) -> gpui::StyleTransition>>,
 }
 impl ScrollAreaScrollbar {
     pub fn new(orientation: Axis, thumb: ScrollAreaThumb) -> Self {
@@ -289,8 +411,23 @@ impl ScrollAreaScrollbar {
             minimum_thumb: px(16.),
             state_style: None,
             keep_mounted: false,
+            transition: None,
             interactive: None,
+            state_transition: None,
         }
+    }
+    /// Animates presentation changes on the keyed scrollbar element.
+    pub fn transition(mut self, transition: gpui::StyleTransition) -> Self {
+        self.transition = Some(transition);
+        self
+    }
+    /// Resolves the animation from the current scrollbar facts.
+    pub fn state_transition(
+        mut self,
+        transition: impl Fn(&ScrollAreaScrollbarState) -> gpui::StyleTransition + 'static,
+    ) -> Self {
+        self.state_transition = Some(Rc::new(transition));
+        self
     }
     pub fn inset(mut self, inset: Pixels) -> Self {
         assert!(
@@ -462,7 +599,7 @@ enum ScrollSession {
 }
 impl ScrollSession {
     fn advance(self, event: &gpui::ScrollEvent, moved: bool, scrolling: bool) -> Self {
-        if !event.delta.precise() {
+        if !event.is_continuous() {
             return Self::Idle;
         }
         match event.touch_phase {
@@ -492,8 +629,78 @@ impl ScrollSession {
         )
     }
 }
+/// The existing viewport remains the only owner of its logical scroll position.
+#[derive(Clone)]
+enum ScrollOwner {
+    Native(ScrollHandle),
+    List(gpui::ListState),
+}
+impl ScrollOwner {
+    fn native(&self) -> Option<&ScrollHandle> {
+        match self {
+            Self::Native(handle) => Some(handle),
+            Self::List(_) => None,
+        }
+    }
+    fn offset(&self) -> Point<Pixels> {
+        match self {
+            Self::Native(handle) => handle.offset(),
+            Self::List(state) => state.scroll_px_offset_for_scrollbar(),
+        }
+    }
+    fn set_offset(&self, offset: Point<Pixels>) {
+        match self {
+            Self::Native(handle) => handle.set_offset(offset),
+            Self::List(state) => {
+                if state.scroll_px_offset_for_scrollbar() != offset {
+                    state.set_offset_from_scrollbar(offset);
+                }
+            }
+        }
+    }
+    fn bounds(&self) -> Bounds<Pixels> {
+        match self {
+            Self::Native(handle) => handle.bounds(),
+            Self::List(state) => state.viewport_bounds(),
+        }
+    }
+    fn max_offset(&self) -> Point<Pixels> {
+        match self {
+            Self::Native(handle) => handle.max_offset(),
+            Self::List(state) => state.max_offset_for_scrollbar(),
+        }
+    }
+    fn thumb_elasticity(&self, axis: Axis) -> ThumbElasticity {
+        match self {
+            Self::Native(handle) => {
+                ThumbElasticity::Displaced(handle.overscroll_offset().along(axis))
+            }
+            Self::List(_) => ThumbElasticity::Logical,
+        }
+    }
+    fn begin_drag(&self) {
+        if let Self::List(state) = self {
+            state.scrollbar_drag_started();
+        }
+    }
+    fn end_drag(&self) {
+        if let Self::List(state) = self {
+            state.scrollbar_drag_ended();
+        }
+    }
+    fn claim_gesture(&self, window: &mut Window) {
+        if let Self::Native(handle) = self {
+            window.claim_scroll_gesture(handle);
+        }
+    }
+    fn release_gesture(&self, window: &mut Window) {
+        if let Self::Native(handle) = self {
+            window.release_scroll_gesture(handle);
+        }
+    }
+}
 struct Runtime {
-    scroll: ScrollHandle,
+    scroll: ScrollOwner,
     focus: FocusHandle,
     axes: ScrollAreaAxes,
     direction: Option<ScrollAreaDirection>,
@@ -505,6 +712,7 @@ struct Runtime {
     scroll_revision: u64,
     scroll_session: ScrollSession,
     tracks: [Option<TrackGeometry>; 2],
+    hovered_tracks: [bool; 2],
     drag: Option<Drag>,
     timers: [Option<Task<()>>; 2],
     change: Option<StateHandler>,
@@ -527,7 +735,7 @@ fn bounded(offset: Point<Pixels>, max: Point<Pixels>) -> Point<Pixels> {
         offset.y.clamp(-max.y, px(0.)),
     )
 }
-fn enabled_max(handle: &ScrollHandle, axes: ScrollAreaAxes) -> Point<Pixels> {
+fn enabled_max(handle: &ScrollOwner, axes: ScrollAreaAxes) -> Point<Pixels> {
     let max = handle.max_offset();
     point(
         if axes.contains(Axis::Horizontal) {
@@ -554,6 +762,7 @@ impl Runtime {
     }
     fn release_capture(&mut self, window: &mut Window) {
         if let Some(drag) = self.drag.take() {
+            self.scroll.end_drag();
             if window.captured_hitbox() == Some(drag.capture) {
                 window.release_pointer();
             }
@@ -594,7 +803,7 @@ impl Runtime {
                         && matches!(runtime.scroll_session, ScrollSession::Momentum { .. })
                     {
                         runtime.scroll_session = ScrollSession::Idle;
-                        window.release_scroll_gesture(&runtime.scroll);
+                        runtime.scroll.release_gesture(window);
                     }
                     window.refresh();
                     cx.notify();
@@ -639,7 +848,7 @@ impl Runtime {
             .advance(event, changed, self.state.scrolling());
         let claimed = self.scroll_session.claimed();
         if claimed {
-            window.claim_scroll_gesture(&self.scroll);
+            self.scroll.claim_gesture(window);
             // Contact owns the viewport through release and momentum. Its existing
             // scrolling timer closes an idle stream; a new contact resets ownership.
             let delta = event.delta.pixel_delta(window.line_height());
@@ -650,7 +859,7 @@ impl Runtime {
             }
         }
         if !claimed {
-            window.release_scroll_gesture(&self.scroll);
+            self.scroll.release_gesture(window);
         }
         changed || claimed
     }
@@ -685,6 +894,10 @@ impl Runtime {
                 });
             }
             self.direction = Some(direction);
+        }
+        if matches!(self.scroll, ScrollOwner::List(_)) && offset.y != self.last_offset.y {
+            self.mark_scroll_request();
+            self.start_scrolling(Axis::Vertical, window, cx);
         }
         self.last_offset = offset;
         self.scroll.set_offset(offset);
@@ -738,15 +951,27 @@ fn reveal_delta(
         px(0.)
     }
 }
+/// ListState exposes logical scrollbar geometry but not its elastic paint displacement.
+#[derive(Clone, Copy)]
+enum ThumbElasticity {
+    Logical,
+    Displaced(Pixels),
+}
+impl From<Pixels> for ThumbElasticity {
+    fn from(displacement: Pixels) -> Self {
+        Self::Displaced(displacement)
+    }
+}
 fn thumb_geometry(
     track: Bounds<Pixels>,
     axis: Axis,
     viewport: Pixels,
     max: Pixels,
     position: Pixels,
-    elastic: Pixels,
+    elastic: impl Into<ThumbElasticity>,
     minimum: Pixels,
 ) -> TrackGeometry {
+    let elastic = elastic.into();
     let length = track.size.along(axis).max(px(0.));
     let content = viewport + max;
     let base = if content > px(0.) {
@@ -756,10 +981,11 @@ fn thumb_geometry(
     };
     let base = base.max(minimum).min(length);
     let travel = (length - base).max(px(0.));
-    let extent = if content > px(0.) {
-        base * (f32::from(content) / f32::from(content + elastic.abs()))
-    } else {
-        base
+    let extent = match elastic {
+        ThumbElasticity::Displaced(displacement) if content > px(0.) => {
+            base * (f32::from(content) / f32::from(content + displacement.abs()))
+        }
+        ThumbElasticity::Logical | ThumbElasticity::Displaced(_) => base,
     };
     let extent = extent.max(minimum).min(length);
     let fraction = if max > px(0.) {
@@ -768,10 +994,9 @@ fn thumb_geometry(
         0.
     };
     let offset = travel * fraction
-        + if elastic < px(0.) {
-            base - extent
-        } else {
-            px(0.)
+        + match elastic {
+            ThumbElasticity::Displaced(displacement) if displacement < px(0.) => base - extent,
+            ThumbElasticity::Logical | ThumbElasticity::Displaced(_) => px(0.),
         };
     let origin = track.origin.apply_along(axis, |v| v + offset);
     TrackGeometry {
@@ -884,6 +1109,28 @@ fn request_scroll_command(
             return false;
         }
         let max = runtime.physical_max();
+        if max.y > px(0.) && matches!(request, ScrollCommand::Home | ScrollCommand::End)
+            && let ScrollOwner::List(list) = &runtime.scroll
+        {
+            let list = list.clone();
+            let current = list.logical_scroll_top();
+            let changed = match request {
+                ScrollCommand::Home => current.item_ix != 0 || current.offset_in_item != px(0.),
+                ScrollCommand::End => list.is_scrolled_to_end() != Some(true),
+                _ => unreachable!("Only list endpoint commands enter this branch"),
+            };
+            if !changed { return false; }
+            match request {
+                ScrollCommand::Home => list.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: px(0.) }),
+                ScrollCommand::End => list.scroll_to_end(),
+                _ => unreachable!("Only list endpoint commands enter this branch"),
+            }
+            runtime.start_scrolling(Axis::Vertical, window, cx);
+            runtime.mark_scroll_request();
+            window.refresh();
+            cx.notify();
+            return true;
+        }
         let mut offset = bounded(runtime.scroll.offset(), max);
         let page = runtime.scroll.bounds().size.height * 0.9;
         let command = modifiers.control || modifiers.platform;
@@ -943,7 +1190,7 @@ fn track_size(
 fn prepare_track(
     mut bar: ScrollAreaScrollbar,
     runtime: Entity<Runtime>,
-    state: ScrollAreaScrollbarState,
+    mut state: ScrollAreaScrollbarState,
     bounds: Bounds<Pixels>,
     dimensions: Size<Pixels>,
     corner: Size<Pixels>,
@@ -980,6 +1227,23 @@ fn prepare_track(
             bounds.bottom() - dimensions.height - bar.inset,
         ),
     };
+    let track_bounds = Bounds::new(
+        origin,
+        match axis {
+            Axis::Vertical => size(dimensions.width, main),
+            Axis::Horizontal => size(main, dimensions.height),
+        },
+    );
+    let pointer_left = !window
+        .element_to_window(track_bounds)
+        .contains(&window.mouse_position());
+    if state.hovered && pointer_left {
+        state.hovered = false;
+        runtime.update(cx, |runtime, cx| {
+            runtime.hovered_tracks[axis_index(axis)] = false;
+            cx.notify();
+        });
+    }
     let style = style_for(bar.element.style(), &bar.state_style, &state);
     set_style(&mut bar.element, &style);
     let thumb_style = style_for(bar.thumb.element.style(), &bar.thumb.state_style, &state);
@@ -991,163 +1255,203 @@ fn prepare_track(
         .as_ref()
         .is_none_or(|interactive| interactive(&state));
     let minimum = bar.minimum_thumb;
+    if hidden || !input_enabled {
+        runtime.update(cx, |runtime, cx| {
+            if runtime.hovered_tracks[axis_index(axis)] {
+                runtime.hovered_tracks[axis_index(axis)] = false;
+                cx.notify();
+            }
+        });
+    }
     let prepaint_runtime = runtime.clone();
-    let track = bar.element.child(
-        canvas(
-            move |track, window, cx| {
-                let (mut geometry, capture) = prepaint_runtime.update(cx, |runtime, _| {
-                    let max = runtime.physical_max().along(axis);
-                    let position = -runtime.scroll.offset().along(axis);
-                    let geometry = thumb_geometry(
-                        track,
-                        axis,
-                        runtime.scroll.bounds().size.along(axis),
-                        max,
-                        position,
-                        runtime.scroll.overscroll_offset().along(axis),
-                        minimum,
-                    );
-                    runtime.tracks[axis_index(axis)] = Some(geometry);
-                    let capture = runtime.drag.filter(|drag| drag.axis == axis);
-                    (geometry, capture)
-                });
-                let mut thumb = match axis {
-                    Axis::Vertical => bar.thumb.element.h(geometry.thumb.size.height),
-                    Axis::Horizontal => bar.thumb.element.w(geometry.thumb.size.width),
+    let hover_runtime = runtime.clone();
+    let track = bar
+        .element
+        .id(id)
+        .on_hover(move |hovered, _, cx| {
+            hover_runtime.update(cx, |runtime, cx| {
+                let hovered = *hovered && !hidden && input_enabled;
+                let previous = &mut runtime.hovered_tracks[axis_index(axis)];
+                if *previous != hovered {
+                    *previous = hovered;
+                    cx.notify();
                 }
-                .into_any_element();
-                let dimensions = window.with_inert_content(|window| {
-                    thumb.layout_as_root(
-                        size(
-                            AvailableSpace::Definite(geometry.thumb.size.width),
-                            AvailableSpace::Definite(geometry.thumb.size.height),
-                        ),
-                        window,
-                        cx,
-                    )
-                });
-                geometry.thumb.size = dimensions;
-                geometry.thumb.origin = geometry.thumb.origin.apply_along(axis.invert(), |_| {
-                    track.center().along(axis.invert()) - dimensions.along(axis.invert()) / 2.
-                });
-                prepaint_runtime.update(cx, |runtime, _| {
-                    runtime.tracks[axis_index(axis)] = Some(geometry)
-                });
-                window.with_inert_content(|window| {
-                    thumb.prepaint_at(geometry.thumb.origin, window, cx);
-                });
-                let hitbox = if hidden
-                    || !input_enabled
-                    || track.size.width <= px(0.)
-                    || track.size.height <= px(0.)
-                {
-                    None
-                } else {
-                    Some(window.insert_hitbox(track, HitboxBehavior::Normal))
-                };
-                if capture.is_some() && hitbox.is_none() {
-                    prepaint_runtime.update(cx, |runtime, cx| runtime.finish_drag(window, cx));
-                }
-                if let (Some(drag), Some(hitbox)) = (capture, hitbox.as_ref()) {
-                    if window.captured_hitbox() == Some(drag.capture) {
-                        window.capture_pointer(hitbox.id);
-                        prepaint_runtime.update(cx, |runtime, _| {
-                            if let Some(drag) = runtime.drag.as_mut() {
-                                drag.capture = hitbox.id;
-                            }
-                        });
-                    }
-                }
-                (thumb, hitbox, geometry)
-            },
-            move |_, (mut thumb, hitbox, geometry), window, cx| {
-                window.with_inert_content(|window| thumb.paint(window, cx));
-                let Some(hitbox) = hitbox else {
-                    return;
-                };
-                let input = runtime.clone();
-                let down_hitbox = hitbox.clone();
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                    if !phase.bubble() || !down_hitbox.is_hovered(window) {
-                        return;
-                    }
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    if event.button != MouseButton::Left || geometry.travel <= px(0.) {
-                        return;
-                    }
-                    input.update(cx, |runtime, cx| {
-                        if runtime
-                            .drag
-                            .is_some_and(|drag| window.captured_hitbox() == Some(drag.capture))
-                        {
-                            return;
-                        }
-                        runtime.release_capture(window);
-                        let pointer = event.position.along(axis);
-                        let in_thumb = geometry.thumb.contains(&event.position);
-                        let grab = if in_thumb {
-                            pointer - geometry.thumb.origin.along(axis)
-                        } else {
-                            geometry.thumb.size.along(axis) / 2.
-                        };
-                        runtime.drag = Some(Drag {
+            });
+        })
+        .child(
+            canvas(
+                move |track, window, cx| {
+                    let (mut geometry, capture) = prepaint_runtime.update(cx, |runtime, _| {
+                        let max = runtime.physical_max().along(axis);
+                        let position = -runtime.scroll.offset().along(axis);
+                        let geometry = thumb_geometry(
+                            track,
                             axis,
-                            grab,
-                            capture: down_hitbox.id,
-                        });
-                        window.capture_pointer(down_hitbox.id);
-                        if !in_thumb {
-                            let ratio =
-                                f32::from(pointer - geometry.track.origin.along(axis) - grab)
-                                    / f32::from(geometry.travel);
-                            let offset = runtime
-                                .scroll
-                                .offset()
-                                .apply_along(axis, |_| -geometry.max * ratio.clamp(0., 1.));
-                            runtime.user_offset(offset, window, cx);
-                        }
-                        window.refresh();
-                        cx.notify();
+                            runtime.scroll.bounds().size.along(axis),
+                            max,
+                            position,
+                            runtime.scroll.thumb_elasticity(axis),
+                            minimum,
+                        );
+                        runtime.tracks[axis_index(axis)] = Some(geometry);
+                        let capture = runtime.drag.filter(|drag| drag.axis == axis);
+                        (geometry, capture)
                     });
-                });
-                window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
-                    if !phase.bubble()
-                        || !hitbox.should_handle_scroll(window)
-                        || event.modifiers.control
-                        || event.modifiers.platform
-                    {
-                        return;
+                    let thumb = match axis {
+                        Axis::Vertical => bar.thumb.element.h(geometry.thumb.size.height),
+                        Axis::Horizontal => bar.thumb.element.w(geometry.thumb.size.width),
+                    };
+                    let thumb = thumb.id("thumb");
+                    let mut thumb = match bar.thumb.transition {
+                        Some(transition) => thumb.transition(transition),
+                        None => thumb,
                     }
-                    let delta = runtime
-                        .read(cx)
-                        .scroll
-                        .filter_scroll_delta(event, window.line_height())
-                        .along(axis);
-                    if delta == px(0.) {
-                        return;
-                    }
-                    let consumed = runtime.update(cx, |runtime, cx| {
-                        runtime.scroll_event(
-                            event,
-                            runtime.scroll.offset().apply_along(axis, |v| v + delta),
+                    .into_any_element();
+                    let dimensions = window.with_inert_content(|window| {
+                        thumb.layout_as_root(
+                            size(
+                                AvailableSpace::Definite(geometry.thumb.size.width),
+                                AvailableSpace::Definite(geometry.thumb.size.height),
+                            ),
                             window,
                             cx,
                         )
                     });
-                    if consumed {
-                        cx.stop_propagation();
+                    geometry.thumb.size = dimensions;
+                    geometry.thumb.origin =
+                        geometry.thumb.origin.apply_along(axis.invert(), |_| {
+                            track.center().along(axis.invert())
+                                - dimensions.along(axis.invert()) / 2.
+                        });
+                    prepaint_runtime.update(cx, |runtime, _| {
+                        runtime.tracks[axis_index(axis)] = Some(geometry)
+                    });
+                    window.with_inert_content(|window| {
+                        thumb.prepaint_at(geometry.thumb.origin, window, cx);
+                    });
+                    let hitbox = if hidden
+                        || !input_enabled
+                        || track.size.width <= px(0.)
+                        || track.size.height <= px(0.)
+                    {
+                        None
+                    } else {
+                        Some(window.insert_hitbox(track, HitboxBehavior::Normal))
+                    };
+                    if capture.is_some() && hitbox.is_none() {
+                        prepaint_runtime.update(cx, |runtime, cx| runtime.finish_drag(window, cx));
                     }
-                });
-            },
-        )
-        .size_full(),
-    );
+                    if let (Some(drag), Some(hitbox)) = (capture, hitbox.as_ref()) {
+                        if window.captured_hitbox() == Some(drag.capture) {
+                            window.capture_pointer(hitbox.id);
+                            prepaint_runtime.update(cx, |runtime, _| {
+                                if let Some(drag) = runtime.drag.as_mut() {
+                                    drag.capture = hitbox.id;
+                                }
+                            });
+                        }
+                    }
+                    (thumb, hitbox, geometry)
+                },
+                move |_, (mut thumb, hitbox, geometry), window, cx| {
+                    window.with_inert_content(|window| thumb.paint(window, cx));
+                    let Some(hitbox) = hitbox else {
+                        return;
+                    };
+                    let input = runtime.clone();
+                    let down_hitbox = hitbox.clone();
+                    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                        if !phase.bubble() || !down_hitbox.is_hovered(window) {
+                            return;
+                        }
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        if event.button != MouseButton::Left || geometry.travel <= px(0.) {
+                            return;
+                        }
+                        input.update(cx, |runtime, cx| {
+                            if runtime
+                                .drag
+                                .is_some_and(|drag| window.captured_hitbox() == Some(drag.capture))
+                            {
+                                return;
+                            }
+                            runtime.release_capture(window);
+                            let pointer = event.position.along(axis);
+                            let in_thumb = geometry.thumb.contains(&event.position);
+                            let grab = if in_thumb {
+                                pointer - geometry.thumb.origin.along(axis)
+                            } else {
+                                geometry.thumb.size.along(axis) / 2.
+                            };
+                            runtime.drag = Some(Drag {
+                                axis,
+                                grab,
+                                capture: down_hitbox.id,
+                            });
+                            runtime.scroll.begin_drag();
+                            window.capture_pointer(down_hitbox.id);
+                            if !in_thumb {
+                                let ratio =
+                                    f32::from(pointer - geometry.track.origin.along(axis) - grab)
+                                        / f32::from(geometry.travel);
+                                let offset = runtime
+                                    .scroll
+                                    .offset()
+                                    .apply_along(axis, |_| -geometry.max * ratio.clamp(0., 1.));
+                                runtime.user_offset(offset, window, cx);
+                            }
+                            window.refresh();
+                            cx.notify();
+                        });
+                    });
+                    window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
+                        if !phase.bubble()
+                            || !hitbox.should_handle_scroll(window)
+                            || event.modifiers.control
+                            || event.modifiers.platform
+                        {
+                            return;
+                        }
+                        let Some(native) = runtime.read(cx).scroll.native().cloned() else {
+                            return;
+                        };
+                        let delta = native
+                            .filter_scroll_delta(event, window.line_height())
+                            .along(axis);
+                        if delta == px(0.) {
+                            return;
+                        }
+                        let consumed = runtime.update(cx, |runtime, cx| {
+                            runtime.scroll_event(
+                                event,
+                                runtime.scroll.offset().apply_along(axis, |v| v + delta),
+                                window,
+                                cx,
+                            )
+                        });
+                        if consumed {
+                            cx.stop_propagation();
+                        }
+                    });
+                },
+            )
+            .size_full(),
+        );
     let track = match axis {
         Axis::Vertical => track.w(dimensions.width).h(main),
         Axis::Horizontal => track.w(main).h(dimensions.height),
     };
-    let mut track = track.id(id).into_any_element();
+    let transition = bar
+        .state_transition
+        .as_ref()
+        .map(|resolve| resolve(&state))
+        .or(bar.transition);
+    let track = match transition {
+        Some(transition) => track.transition(transition),
+        None => track,
+    };
+    let mut track = track.into_any_element();
     track.layout_as_root(
         size(
             AvailableSpace::Definite(dimensions.width.max(if axis == Axis::Horizontal {
@@ -1173,14 +1477,29 @@ fn scroll_runtime(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<Runtime> {
+    scroll_runtime_with_owner(
+        id,
+        axes,
+        || ScrollOwner::Native(ScrollHandle::new()),
+        window,
+        cx,
+    )
+}
+fn scroll_runtime_with_owner(
+    id: ElementId,
+    axes: ScrollAreaAxes,
+    owner: impl FnOnce() -> ScrollOwner,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<Runtime> {
     window.use_keyed_state((id, "scroll-area-runtime"), cx, |window, cx| {
         cx.on_release_in(window, |runtime: &mut Runtime, window, _| {
             runtime.release_capture(window);
-            window.release_scroll_gesture(&runtime.scroll);
+            runtime.scroll.release_gesture(window);
         })
         .detach();
         Runtime {
-            scroll: ScrollHandle::new(),
+            scroll: owner(),
             focus: cx.focus_handle(),
             axes,
             direction: None,
@@ -1192,6 +1511,7 @@ fn scroll_runtime(
             scroll_revision: 0,
             scroll_session: ScrollSession::Idle,
             tracks: [None, None],
+            hovered_tracks: [false; 2],
             drag: None,
             timers: [None, None],
             change: None,
@@ -1205,6 +1525,10 @@ fn scroll_runtime(
                 |runtime: &mut Runtime, window, cx| {
                     if !window.is_window_active() {
                         runtime.finish_drag(window, cx);
+                        if runtime.hovered_tracks != [false; 2] {
+                            runtime.hovered_tracks = [false; 2];
+                            cx.notify();
+                        }
                         runtime.arrow_timer = None;
                         runtime.arrow_direction = None;
                     }
@@ -1216,7 +1540,12 @@ fn scroll_runtime(
 
 fn wire_viewport(element: Stateful<Div>, runtime: &Entity<Runtime>, cx: &App) -> Stateful<Div> {
     let wheel = runtime.clone();
-    let handle = runtime.read(cx).scroll.clone();
+    let handle = runtime
+        .read(cx)
+        .scroll
+        .native()
+        .expect("Div scroll viewport requires a native scroll owner")
+        .clone();
     let mut element = element
         .track_scroll(&handle)
         .on_scroll(move |event, window, cx| {
@@ -1244,6 +1573,33 @@ fn wire_viewport(element: Stateful<Div>, runtime: &Entity<Runtime>, cx: &App) ->
     element
 }
 
+fn wire_keyboard_viewport(mut element: Stateful<Div>, runtime: &Entity<Runtime>, focus: &FocusHandle, window: &Window, cx: &mut App) -> Stateful<Div> {
+    ensure_scroll_keyboard_bindings(cx);
+    let runtime = runtime.clone();
+    let focus = focus.clone();
+    if focus.is_focused(window) {
+            element = element.key_context("KinuScrollViewport").on_action(
+                move |action: &ScrollKeyAction, window, cx| {
+                    if focus.is_focused(window)
+                        && request_scroll_command(
+                            &runtime,
+                            action.command,
+                            action.modifiers,
+                            window,
+                            cx,
+                        )
+                    {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    } else {
+                        cx.propagate();
+                    }
+                },
+            );
+        }
+    element
+}
+
 /// A normal-layout viewport using the same input, range, and state controller
 /// as ScrollArea. Its caller owns semantics and explicit descendant reveal.
 /// Matches the clipping inset applied by GPUI's overflow mask.
@@ -1260,11 +1616,109 @@ fn scroll_clip_inset(refinement: &StyleRefinement) -> gpui::Edges<gpui::Absolute
     }
 }
 
+#[derive(Clone, Copy)]
+enum ScrollRevealTransition {
+    Instant,
+    Spring,
+}
+struct ScrollRevealSpring {
+    state: gpui::SpringState,
+    target: Pixels,
+    last_offset: Pixels,
+    tick: Instant,
+}
+#[derive(Default)]
+struct ScrollRevealMotion {
+    phase: Option<ScrollRevealSpring>,
+}
+impl ScrollRevealMotion {
+    fn advance(
+        &mut self,
+        current: Pixels,
+        request: Option<(Pixels, ScrollRevealTransition)>,
+        maximum: Pixels,
+        config: gpui::SpringConfig,
+        now: Instant,
+        reduced: bool,
+    ) -> (Pixels, bool) {
+        if let Some((target, ScrollRevealTransition::Instant)) = request {
+            self.phase = None;
+            return (target.clamp(-maximum, px(0.)), false);
+        }
+        if self
+            .phase
+            .as_ref()
+            .is_some_and(|phase| phase.last_offset != current)
+        {
+            self.phase = None;
+        }
+        if let Some(phase) = self.phase.as_mut() {
+            phase.state = config.step(
+                phase.state,
+                f32::from(phase.target),
+                now.saturating_duration_since(phase.tick).as_secs_f32(),
+            );
+            phase.tick = now;
+        }
+        if let Some((target, ScrollRevealTransition::Spring)) = request {
+            let target = target.clamp(-maximum, px(0.));
+            match self.phase.as_mut() {
+                Some(phase) => phase.target = target,
+                None => {
+                    self.phase = Some(ScrollRevealSpring {
+                        state: gpui::SpringState {
+                            position: f32::from(current),
+                            velocity: 0.,
+                        },
+                        target,
+                        last_offset: current,
+                        tick: now,
+                    })
+                }
+            }
+        }
+        let Some(phase) = self.phase.as_mut() else {
+            return (current.clamp(-maximum, px(0.)), false);
+        };
+        phase.target = phase.target.clamp(-maximum, px(0.));
+        if reduced || config.is_settled(phase.state, f32::from(phase.target), 0.001) {
+            let target = phase.target;
+            self.phase = None;
+            return (target, false);
+        }
+        let offset = px(phase.state.position).clamp(-maximum, px(0.));
+        phase.last_offset = offset;
+        (offset, true)
+    }
+}
+#[derive(Clone)]
+struct ScrollRevealAnimation {
+    config: gpui::SpringConfig,
+    owner: Entity<RefCell<ScrollRevealMotion>>,
+}
+#[derive(Clone, Default)]
+struct ListViewportPreparation {
+    handle: gpui::ListLayoutHandle,
+    target: Rc<RefCell<Option<gpui::ListLayoutTarget>>>,
+    reveal_target: Rc<RefCell<Option<gpui::ListLayoutTarget>>>,
+    metrics: Rc<Cell<Option<gpui::PreparedListLayout>>>,
+    bound: Rc<Cell<bool>>,
+}
 #[derive(Clone)]
 pub(crate) struct ScrollViewport {
     runtime: Entity<Runtime>,
     layout: Rc<Cell<Option<LayoutId>>>,
-    reveal: Rc<RefCell<Option<(Rc<Cell<Option<LayoutId>>>, gpui::ScrollStrategy)>>>,
+    reveal: Rc<
+        RefCell<
+            Option<(
+                Rc<Cell<Option<LayoutId>>>,
+                gpui::ScrollStrategy,
+                ScrollRevealTransition,
+            )>,
+        >,
+    >,
+    reveal_animation: Option<ScrollRevealAnimation>,
+    list_preparation: Option<ListViewportPreparation>,
     padding: gpui::Edges<Pixels>,
     clip_inset: Rc<Cell<gpui::Edges<gpui::AbsoluteLength>>>,
 }
@@ -1294,19 +1748,166 @@ impl ScrollViewport {
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
-        let runtime = scroll_runtime(id, ScrollAreaAxes::Vertical, window, cx);
-        runtime.update(cx, |runtime, _| runtime.scroll = handle);
+        Self::for_native(id, handle, ScrollAreaAxes::Vertical, window, cx)
+    }
+    pub(crate) fn for_native(
+        id: ElementId, handle: ScrollHandle, axes: ScrollAreaAxes,
+        window: &mut Window, cx: &mut App,
+    ) -> Self {
+        let runtime = scroll_runtime(id, axes, window, cx);
+        runtime.update(cx, |runtime, _| {
+            runtime.axes = axes;
+            runtime.scroll = ScrollOwner::Native(handle)
+        });
         Self {
             runtime,
             layout: Rc::new(Cell::new(None)),
             reveal: Rc::default(),
+            reveal_animation: None,
+            list_preparation: None,
             padding: gpui::Edges::all(px(0.)),
             clip_inset: Rc::new(Cell::new(gpui::Edges::all(px(0.).into()))),
         }
     }
+    /// The id must keep the same caller-owned ListState for its mounted lifetime.
+    pub(crate) fn for_list(
+        id: ElementId,
+        list: gpui::ListState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        let runtime = scroll_runtime_with_owner(
+            id,
+            ScrollAreaAxes::Vertical,
+            || ScrollOwner::List(list.clone()),
+            window,
+            cx,
+        );
+        runtime.update(cx, |runtime, _| runtime.scroll = ScrollOwner::List(list));
+        Self {
+            runtime,
+            layout: Rc::new(Cell::new(None)),
+            reveal: Rc::default(),
+            reveal_animation: None,
+            list_preparation: Some(ListViewportPreparation::default()),
+            padding: gpui::Edges::all(px(0.)),
+            clip_inset: Rc::new(Cell::new(gpui::Edges::all(px(0.).into()))),
+        }
+    }
+    /// Registers the same List element whose state owns this viewport.
+    pub(crate) fn bind_list(&self, list: gpui::List) -> gpui::List {
+        let preparation = self.list_preparation.as_ref().expect("list binding requires a List scroll owner");
+        preparation.bound.set(true);
+        list.track_layout(&preparation.handle)
+    }
+    /// Selects the actual descendant used for preparation; this does not request scrolling.
+    pub(crate) fn list_target(self, index: usize, layout: Rc<Cell<Option<LayoutId>>>) -> Self {
+        let preparation = self.list_preparation.as_ref().expect("list target requires a List scroll owner");
+        *preparation.target.borrow_mut() = Some(gpui::ListLayoutTarget { index, layout });
+        self
+    }
+    /// Supplies a reveal target distinct from popup alignment's retained target.
+    pub(crate) fn reveal_list_target(self, index: usize, layout: Rc<Cell<Option<LayoutId>>>) -> Self {
+        let preparation = self.list_preparation.as_ref().expect("list reveal target requires a List scroll owner");
+        *preparation.reveal_target.borrow_mut() = Some(gpui::ListLayoutTarget { index, layout });
+        self
+    }
+    /// Returns the unscrolled actual descendant rectangle prepared in this frame.
+    pub(crate) fn prepared_list_target(&self) -> Option<Bounds<Pixels>> {
+        self.list_preparation.as_ref().and_then(|preparation| preparation.metrics.get()).and_then(|metrics| metrics.target)
+    }
+    fn prepare_list_layout(&self, preparation: &ListViewportPreparation, window: &mut Window, cx: &mut App) -> ScrollViewportMetrics {
+        assert!(preparation.bound.get(), "List layout reveal requires bind_list on the native List element");
+        let alignment_target = preparation.target.borrow();
+        let reveal_target = preparation.reveal_target.borrow();
+        let target = reveal_target.as_ref().or(alignment_target.as_ref());
+        if let (Some(alignment), Some(reveal)) = (alignment_target.as_ref(), reveal_target.as_ref()) {
+            if !Rc::ptr_eq(&alignment.layout, &reveal.layout) {
+                preparation.handle.prepare(Some(alignment), window, cx);
+            }
+        }
+        let measured = preparation.handle.prepare(target, window, cx);
+        let before = measured.offset;
+        let reveal = self.reveal.borrow_mut().take();
+        let clip = self.clip_inset.get().map(|edge| edge.to_pixels(window.rem_size()));
+        let padding = gpui::Edges { top: self.padding.top + clip.top, right: self.padding.right + clip.right, bottom: self.padding.bottom + clip.bottom, left: self.padding.left + clip.left };
+        let request = reveal.as_ref().map(|(layout, strategy, transition)| {
+            let target = target.expect("List reveal requires list_target in this frame");
+            assert!(Rc::ptr_eq(layout, &target.layout), "List reveal must target its prepared descendant");
+            (measured.reveal_offset(*strategy, padding).y, *transition)
+        });
+        let (offset, running) = if let Some(animation) = &self.reveal_animation {
+            let now = cx.background_executor().now();
+            let reduced = cx.reduce_motion();
+            animation.owner.update(cx, |motion, _| motion.borrow_mut().advance(before.y, request, measured.maximum.y, animation.config, now, reduced))
+        } else {
+            (request.map_or(before.y, |(goal, _)| goal), false)
+        };
+        self.runtime.read(cx).scroll.set_offset(point(before.x, offset));
+        let prepared = preparation.handle.prepare(target, window, cx);
+        let aligned = if alignment_target.is_some() {
+            preparation.handle.prepare(alignment_target.as_ref(), window, cx)
+        } else { prepared };
+        preparation.metrics.set(Some(aligned));
+        if let Some(animation) = &self.reveal_animation {
+            animation.owner.update(cx, |motion, _| {
+                if let Some(phase) = motion.borrow_mut().phase.as_mut() { phase.last_offset = aligned.offset.y; }
+            });
+        }
+        if running { window.request_animation_frame(); }
+        self.runtime.update(cx, |runtime, cx| {
+            let direction = runtime.direction.unwrap_or(ScrollAreaDirection::Ltr);
+            runtime.measure(direction, window, cx);
+            ScrollViewportMetrics { offset: aligned.offset, maximum: aligned.maximum, revision: runtime.scroll_revision }
+        })
+    }
     pub(crate) fn scroll_padding(mut self, padding: gpui::Edges<Pixels>) -> Self {
         self.padding = padding;
         self
+    }
+    /// Reveals the logical item first, then protects this viewport's additional scroll padding.
+    /// The target bounds are window coordinates; existing child callbacks remain intact.
+    pub(crate) fn reveal_list_item(
+        &self,
+        index: usize,
+        target_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+        child: Stateful<Div>,
+        cx: &App,
+    ) -> AnyElement {
+        let list = match &self.runtime.read(cx).scroll {
+            ScrollOwner::List(list) => list.clone(),
+            ScrollOwner::Native(_) => panic!("List item reveal requires a List scroll owner"),
+        };
+        list.scroll_to_reveal_item(index);
+        let padding = self.padding;
+        let applied = Cell::new(false);
+        crate::popup::ObserveBounds::new(child, move |_, window, _| {
+            if applied.get() {
+                return;
+            }
+            let Some(target) = target_bounds
+                .get()
+                .and_then(|bounds| window.window_to_element(bounds))
+            else {
+                return;
+            };
+            applied.set(true);
+            let viewport = list.viewport_bounds();
+            let delta = -reveal_delta(
+                target.top(),
+                target.bottom(),
+                viewport.top() + padding.top,
+                viewport.bottom() - padding.bottom,
+            );
+            if delta != px(0.) {
+                let before = list.scroll_px_offset_for_scrollbar();
+                list.scroll_by(delta);
+                if list.scroll_px_offset_for_scrollbar() != before {
+                    window.refresh();
+                }
+            }
+        })
+        .into_any_element()
     }
     pub(crate) fn set_layout_offset(&self, offset: Point<Pixels>, cx: &App) {
         self.runtime.read(cx).scroll.set_offset(offset);
@@ -1316,14 +1917,23 @@ impl ScrollViewport {
         window: &mut Window,
         cx: &mut App,
     ) -> ScrollViewportMetrics {
+        if let Some(preparation) = &self.list_preparation {
+            return self.prepare_list_layout(preparation, window, cx);
+        }
         let layout = self
             .layout_id()
             .get()
             .expect("scroll viewport must be laid out in this frame");
-        let handle = self.runtime.read(cx).scroll.clone();
+        let handle = self
+            .runtime
+            .read(cx)
+            .scroll
+            .native()
+            .expect("Layout-based reveal requires a native scroll owner")
+            .clone();
         let before = handle.offset();
         let reveal = self.reveal.borrow_mut().take();
-        if let Some((target, strategy)) = &reveal {
+        if let Some((target, strategy, _)) = &reveal {
             handle.scroll_to_layout(
                 target
                     .get()
@@ -1342,6 +1952,34 @@ impl ScrollViewport {
             left: self.padding.left + clip.left,
         };
         window.prepare_scroll(layout, &handle, padding);
+        if let Some(animation) = &self.reveal_animation {
+            let now = cx.background_executor().now();
+            let request = reveal
+                .as_ref()
+                .map(|(_, _, transition)| (handle.offset().y, *transition));
+            let maximum = handle.max_offset().y;
+            let reduced = cx.reduce_motion();
+            let (offset, running) = animation.owner.update(cx, |motion, _| {
+                motion.borrow_mut().advance(
+                    before.y,
+                    request,
+                    maximum,
+                    animation.config,
+                    now,
+                    reduced,
+                )
+            });
+            handle.set_offset(point(handle.offset().x, offset));
+            window.prepare_scroll(layout, &handle, padding);
+            animation.owner.update(cx, |motion, _| {
+                if let Some(phase) = motion.borrow_mut().phase.as_mut() {
+                    phase.last_offset = handle.offset().y;
+                }
+            });
+            if running {
+                window.request_animation_frame();
+            }
+        }
         self.runtime.update(cx, |runtime, cx| {
             if reveal.is_some() && handle.offset() != before {
                 runtime.mark_scroll_request();
@@ -1354,6 +1992,15 @@ impl ScrollViewport {
             }
         })
     }
+    /// The opaque border inset matches the viewport's actual paint clip.
+    pub(crate) fn visible_height(&self, window: &Window, cx: &App) -> Pixels {
+        let inset = self.clip_inset.get();
+        let bounds = self.runtime.read(cx).scroll.bounds();
+        (bounds.size.height
+            - inset.top.to_pixels(window.rem_size())
+            - inset.bottom.to_pixels(window.rem_size()))
+        .max(px(0.))
+    }
     pub(crate) fn layout_id(&self) -> Rc<Cell<Option<LayoutId>>> {
         self.layout.clone()
     }
@@ -1362,23 +2009,78 @@ impl ScrollViewport {
         target: Rc<Cell<Option<LayoutId>>>,
         strategy: gpui::ScrollStrategy,
     ) -> Self {
-        *self.reveal.borrow_mut() = Some((target, strategy));
+        *self.reveal.borrow_mut() = Some((target, strategy, ScrollRevealTransition::Instant));
+        self
+    }
+    pub(crate) fn reveal_motion(
+        mut self,
+        config: gpui::SpringConfig,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        let owner = window.use_keyed_state(
+            ("scroll-reveal-motion", self.runtime.entity_id()),
+            cx,
+            |_, _| RefCell::new(ScrollRevealMotion::default()),
+        );
+        self.reveal_animation = Some(ScrollRevealAnimation { config, owner });
+        self
+    }
+    pub(crate) fn reveal_animated(
+        self,
+        target: Rc<Cell<Option<LayoutId>>>,
+        strategy: gpui::ScrollStrategy,
+    ) -> Self {
+        assert!(
+            self.reveal_animation.is_some(),
+            "animated reveal requires an explicit spring configuration"
+        );
+        *self.reveal.borrow_mut() = Some((target, strategy, ScrollRevealTransition::Spring));
+        self
+    }
+    pub(crate) fn cancel_reveal(self, cx: &mut App) -> Self {
+        if let Some(animation) = &self.reveal_animation {
+            animation
+                .owner
+                .update(cx, |motion, _| motion.borrow_mut().phase = None);
+        }
         self
     }
     pub(crate) fn element(self, mut element: Stateful<Div>, cx: &App) -> ScrollViewportElement {
         self.clip_inset.set(scroll_clip_inset(element.style()));
-        let child = wire_viewport(
-            element
-                .overflow_y_scroll()
-                .overflow_x_hidden()
-                .scroll_elasticity(ScrollAreaAxes::None),
-            &self.runtime,
-            cx,
-        )
-        .into_any_element();
+        let element = match self.runtime.read(cx).axes {
+            ScrollAreaAxes::Both => element.overflow_scroll(),
+            ScrollAreaAxes::Vertical => element.overflow_y_scroll().overflow_x_hidden(),
+            ScrollAreaAxes::Horizontal => element.overflow_x_scroll().overflow_y_hidden(),
+            ScrollAreaAxes::None => element.overflow_hidden(),
+        };
+        let child = wire_viewport(element, &self.runtime, cx).into_any_element();
         ScrollViewportElement {
             child,
             controller: self,
+        }
+    }
+    /// Adds the existing scroll keyboard contract to an explicitly focusable content viewport.
+    pub(crate) fn focusable_element(
+        self, element: Stateful<Div>, focus: &FocusHandle, window: &Window, cx: &mut App,
+    ) -> ScrollViewportElement {
+        let element = self.keyboard_element(element.role(Role::ScrollView),focus,window,cx);
+        self.element(element, cx)
+    }
+    /// Shares keyboard scrolling with a caller whose native List owns the viewport.
+    pub(crate) fn keyboard_element(&self,element:Stateful<Div>,focus:&FocusHandle,window:&Window,cx:&mut App)->Stateful<Div>{
+        self.runtime.update(cx,|runtime,_|runtime.focus=focus.clone());
+        wire_keyboard_viewport(element.track_focus(&focus.clone().tab_stop(true)),&self.runtime,focus,window,cx)
+    }
+    /// Decorates an already wired native child without creating a second scroll owner.
+    pub(crate) fn presentation(self, child: impl IntoElement) -> ScrollViewportPresentation {
+        let prepare_list = self.list_preparation.as_ref().is_some_and(|preparation| preparation.bound.get()).then(|| self.clone());
+        ScrollViewportPresentation {
+            prepare_list,
+            runtime: self.runtime,
+            child: child.into_any_element(),
+            bars: Vec::new(),
+            mask: None,
         }
     }
     pub(crate) fn arrow(
@@ -1486,6 +2188,137 @@ impl Element for ScrollViewportElement {
         self.child.paint(window, cx);
     }
 }
+/// Presentation around an existing native viewport. Layout, input, reveal and the scroll handle remain owned by that viewport.
+pub struct ScrollViewportPresentation {
+    prepare_list: Option<ScrollViewport>,
+    runtime: Entity<Runtime>,
+    child: AnyElement,
+    bars: Vec<ScrollAreaScrollbar>,
+    mask: Option<ViewportMask>,
+}
+impl ScrollViewportPresentation {
+    /// Adds one native pointer-only scrollbar on this axis.
+    pub fn scrollbar(mut self, scrollbar: ScrollAreaScrollbar) -> Self {
+        assert!(
+            !self
+                .bars
+                .iter()
+                .any(|bar| bar.orientation == scrollbar.orientation),
+            "Scroll viewport presentation supports one scrollbar per axis"
+        );
+        self.bars.push(scrollbar);
+        self
+    }
+    /// Paints an alpha mask over the viewport content, leaving scrollbars unmasked.
+    pub fn mask(
+        mut self,
+        paint: impl Fn(Bounds<Pixels>, &ScrollAreaState, &mut Window) + 'static,
+    ) -> Self {
+        self.mask = Some(Rc::new(paint));
+        self
+    }
+    /// Fades the existing viewport without masking its overlaid scrollbars.
+    pub fn scroll_fade(self, fade: ScrollFade) -> Self {
+        self.mask(move |bounds, state, window| fade.paint(bounds, state, window))
+    }
+}
+impl IntoElement for ScrollViewportPresentation {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+#[doc(hidden)]
+pub struct ScrollViewportPresentationFrame {
+    decorations: ScrollDecorationFrame,
+    hover: gpui::Hitbox,
+}
+impl Element for ScrollViewportPresentation {
+    type RequestLayoutState = ();
+    type PrepaintState = ScrollViewportPresentationFrame;
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> ScrollViewportPresentationFrame {
+        let hover = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        if let Some(controller) = &self.prepare_list {
+            controller.prepare_layout(window, cx);
+        }
+        self.child.prepaint(window, cx);
+        self.runtime.update(cx, |runtime, cx| {
+            let direction = runtime.direction.unwrap_or(ScrollAreaDirection::Ltr);
+            runtime.measure(direction, window, cx);
+        });
+        let decorations = prepare_scroll_decorations(
+            std::mem::take(&mut self.bars),
+            None,
+            &self.runtime,
+            bounds,
+            window,
+            cx,
+        );
+        ScrollViewportPresentationFrame { decorations, hover }
+    }
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        frame: &mut ScrollViewportPresentationFrame,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        register_scrollbar_drag(&self.runtime, window);
+        let hover = frame.hover.clone();
+        let runtime = self.runtime.clone();
+        window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+            if !phase.capture() {
+                return;
+            }
+            let hovered = hover.should_handle_scroll(window);
+            runtime.update(cx, |runtime, cx| {
+                if runtime.state.hovering != hovered {
+                    runtime.state.hovering = hovered;
+                    if !hovered {
+                        runtime.hovered_tracks = [false; 2];
+                    }
+                    cx.notify();
+                }
+            });
+        });
+        paint_scroll_viewport(
+            &mut self.child,
+            self.mask.as_ref(),
+            bounds,
+            &self.runtime,
+            window,
+            cx,
+        );
+        paint_scroll_decorations(&mut frame.decorations, window, cx);
+    }
+}
+
 type ScrollInteraction = Rc<dyn Fn(&mut Window, &mut App)>;
 pub(crate) struct ScrollArrowElement {
     child: AnyElement,
@@ -1537,16 +2370,21 @@ impl Element for ScrollArrowElement {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        let rows = self
-            .items
-            .iter()
-            .map(|item| {
-                window.layout_bounds(
-                    item.get()
-                        .expect("scroll arrow item must be laid out in this frame"),
-                )
-            })
-            .collect();
+        if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
+            self.runtime.update(cx, |runtime, _| {
+                runtime.arrow_heights[self.direction.index()] = px(0.);
+                if runtime.arrow_direction == Some(self.direction) {
+                    runtime.arrow_timer = None;
+                    runtime.arrow_direction = None;
+                }
+            });
+            return false;
+        }
+        let rows = if matches!(self.runtime.read(cx).scroll, ScrollOwner::List(_)) {
+            Vec::new()
+        } else {
+            self.items.iter().map(|item| window.layout_bounds(item.get().expect("scroll arrow item must be laid out in this frame"))).collect()
+        };
         let visible = self.runtime.update(cx, |runtime, _| {
             runtime.arrow_items = rows;
             runtime.arrow_heights[self.direction.index()] = bounds.size.height;
@@ -1589,6 +2427,27 @@ fn scroll_arrow_visible(direction: ScrollDirection, offset: Pixels, maximum: Pix
         ScrollDirection::Down => position < f32::from(maximum),
     }
 }
+fn arrow_target_offset(
+    direction: ScrollDirection,
+    rows: impl Iterator<Item = Bounds<Pixels>>,
+    top: Pixels,
+    bottom: Pixels,
+    old: Pixels,
+) -> Option<Pixels> {
+    let mut previous = None;
+    for row in rows {
+        match direction {
+            ScrollDirection::Up => {
+                if row.top() >= top { break; }
+                previous = Some(old + top - row.top());
+            }
+            ScrollDirection::Down => {
+                if row.bottom() > bottom { return Some(old + bottom - row.bottom()); }
+            }
+        }
+    }
+    previous
+}
 impl Runtime {
     fn arrow_visible(&self, direction: ScrollDirection) -> bool {
         scroll_arrow_visible(direction, self.scroll.offset().y, self.physical_max().y)
@@ -1616,18 +2475,19 @@ impl Runtime {
             } else {
                 px(0.)
             };
-        let target = match direction {
-            ScrollDirection::Up => self
-                .arrow_items
-                .iter()
-                .rev()
-                .find(|row| row.top() + old.y < top)
-                .map(|row| top - row.top()),
-            ScrollDirection::Down => self
-                .arrow_items
-                .iter()
-                .find(|row| row.bottom() + old.y > bottom)
-                .map(|row| bottom - row.bottom()),
+        let target = match &self.scroll {
+            ScrollOwner::Native(_) => arrow_target_offset(
+                direction, self.arrow_items.iter().map(|row| Bounds::new(row.origin + old, row.size)), top, bottom, old.y,
+            ),
+            ScrollOwner::List(list) => {
+                let current = list.logical_scroll_top().item_ix;
+                let previous = current.checked_sub(1).filter(|&index| list.bounds_for_item(index).is_some());
+                let start = previous.unwrap_or(current);
+                arrow_target_offset(direction,
+                    (start..list.item_count()).map_while(|index| list.bounds_for_item(index)),
+                    top, bottom, old.y,
+                )
+            }
         };
         target.is_some_and(|y| self.user_offset(point(old.x, y), window, cx))
     }
@@ -1682,12 +2542,220 @@ impl Runtime {
     }
 }
 
+struct ScrollDecorationFrame {
+    tracks: Vec<AnyElement>,
+    corner: Option<AnyElement>,
+}
+fn prepare_scroll_decorations(
+    mut bars: Vec<ScrollAreaScrollbar>,
+    mut corner: Option<ScrollAreaCorner>,
+    runtime: &Entity<Runtime>,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) -> ScrollDecorationFrame {
+    let state = runtime.read(cx).state;
+    let dimensions = bars
+        .iter_mut()
+        .map(|bar| {
+            let axis = bar.orientation;
+            let enabled = state.max_position.along(axis) > px(0.);
+            if enabled || bar.keep_mounted {
+                track_size(
+                    bar,
+                    &ScrollAreaScrollbarState {
+                        area: state,
+                        orientation: axis,
+                        hovered: runtime.read(cx).hovered_tracks[axis_index(axis)],
+                    },
+                    bounds,
+                    window,
+                    cx,
+                )
+            } else {
+                Size::default()
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut corner_size = Size::default();
+    if state.has_overflow_x && state.has_overflow_y {
+        for (bar, dimensions) in bars.iter().zip(&dimensions) {
+            match bar.orientation {
+                Axis::Vertical => corner_size.width = dimensions.width,
+                Axis::Horizontal => corner_size.height = dimensions.height,
+            }
+        }
+    }
+    let present = bars
+        .iter()
+        .filter(|bar| state.max_position.along(bar.orientation) > px(0.))
+        .map(|bar| bar.orientation)
+        .collect::<Vec<_>>();
+    runtime.update(cx, |runtime, cx| {
+        runtime.tracks = [None, None];
+        for axis in [Axis::Horizontal, Axis::Vertical] {
+            if !present.contains(&axis) && runtime.hovered_tracks[axis_index(axis)] {
+                runtime.hovered_tracks[axis_index(axis)] = false;
+                cx.notify();
+            }
+        }
+        if runtime
+            .drag
+            .is_some_and(|drag| !present.contains(&drag.axis))
+        {
+            runtime.finish_drag(window, cx);
+        }
+    });
+    let mut tracks = Vec::new();
+    for (bar, dimensions) in bars.into_iter().zip(dimensions) {
+        if state.max_position.along(bar.orientation) == px(0.) && !bar.keep_mounted {
+            continue;
+        }
+        let state = ScrollAreaScrollbarState {
+            area: state,
+            orientation: bar.orientation,
+            hovered: runtime.read(cx).hovered_tracks[axis_index(bar.orientation)],
+        };
+        tracks.push(prepare_track(
+            bar,
+            runtime.clone(),
+            state,
+            bounds,
+            dimensions,
+            corner_size,
+            window,
+            cx,
+        ));
+    }
+    let mut corner_element = None;
+    if corner_size.width > px(0.) && corner_size.height > px(0.) {
+        if let Some(corner) = corner.take() {
+            let mut element = corner
+                .element
+                .w(corner_size.width)
+                .h(corner_size.height)
+                .into_any_element();
+            window.with_inert_content(|window| {
+                element.layout_as_root(
+                    size(
+                        AvailableSpace::Definite(corner_size.width),
+                        AvailableSpace::Definite(corner_size.height),
+                    ),
+                    window,
+                    cx,
+                )
+            });
+            window.with_inert_content(|window| {
+                element.prepaint_at(
+                    point(
+                        if runtime.read(cx).direction == Some(ScrollAreaDirection::Rtl) {
+                            bounds.left()
+                        } else {
+                            bounds.right() - corner_size.width
+                        },
+                        bounds.bottom() - corner_size.height,
+                    ),
+                    window,
+                    cx,
+                );
+            });
+            corner_element = Some(element);
+        }
+    }
+    runtime.update(cx, |runtime, cx| runtime.publish(window, cx));
+    ScrollDecorationFrame {
+        tracks,
+        corner: corner_element,
+    }
+}
+
+fn register_scrollbar_drag(runtime: &Entity<Runtime>, window: &mut Window) {
+    let moving = runtime.clone();
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+        if !phase.capture() {
+            return;
+        }
+        moving.update(cx, |runtime, cx| {
+            let Some(drag) = runtime.drag else {
+                return;
+            };
+            if event.pressed_button != Some(MouseButton::Left)
+                || window.captured_hitbox() != Some(drag.capture)
+            {
+                runtime.finish_drag(window, cx);
+                return;
+            }
+            let Some(geometry) = runtime.tracks[axis_index(drag.axis)] else {
+                runtime.finish_drag(window, cx);
+                return;
+            };
+            if geometry.travel <= px(0.) {
+                return;
+            }
+            let ratio = f32::from(
+                event.position.along(drag.axis)
+                    - geometry.track.origin.along(drag.axis)
+                    - drag.grab,
+            ) / f32::from(geometry.travel);
+            runtime.user_offset(
+                runtime
+                    .scroll
+                    .offset()
+                    .apply_along(drag.axis, |_| -geometry.max * ratio.clamp(0., 1.)),
+                window,
+                cx,
+            );
+            cx.stop_propagation();
+        });
+    });
+    let release = runtime.clone();
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+        if phase.capture() && event.button == MouseButton::Left && release.read(cx).drag.is_some() {
+            release.update(cx, |runtime, cx| runtime.finish_drag(window, cx));
+            cx.stop_propagation();
+        }
+    });
+}
+
+fn paint_scroll_viewport(
+    child: &mut AnyElement,
+    mask: Option<&ViewportMask>,
+    bounds: Bounds<Pixels>,
+    runtime: &Entity<Runtime>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(mask) = mask {
+        let state = runtime.read(cx).state;
+        window
+            .paint_alpha_mask(
+                |window| child.paint(window, cx),
+                |window| mask(bounds, &state, window),
+            )
+            .expect("Scroll viewport mask requires alpha-mask rendering");
+    } else {
+        child.paint(window, cx);
+    }
+}
+fn paint_scroll_decorations(
+    decorations: &mut ScrollDecorationFrame,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    for track in &mut decorations.tracks {
+        track.paint(window, cx);
+    }
+    if let Some(corner) = decorations.corner.as_mut() {
+        window.with_inert_content(|window| corner.paint(window, cx));
+    }
+}
+
 impl RenderOnce for ScrollArea {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let runtime = scroll_runtime(self.id.clone(), self.viewport.axes, window, cx);
         runtime.update(cx, |runtime, _| {
             if let Some(handle) = self.handle {
-                runtime.scroll = handle;
+                runtime.scroll = ScrollOwner::Native(handle);
             }
             if let Some(focus) = self.viewport.focus {
                 runtime.focus = focus;
@@ -1734,6 +2802,10 @@ impl RenderOnce for ScrollArea {
             .min_w_0()
             .min_h_0()
             .id((self.id.clone(), "viewport"));
+        let viewport = match self.viewport.transition {
+            Some(transition) => viewport.transition(transition),
+            None => viewport,
+        };
         let viewport = match self.viewport.axes {
             ScrollAreaAxes::Both => viewport.overflow_scroll(),
             ScrollAreaAxes::Vertical => viewport.overflow_y_scroll().overflow_x_hidden(),
@@ -1745,27 +2817,7 @@ impl RenderOnce for ScrollArea {
             &runtime,
             cx,
         );
-        ensure_scroll_keyboard_bindings(cx);
-        if key_focus.is_focused(window) {
-            viewport = viewport.key_context("KinuScrollViewport").on_action(
-                move |action: &ScrollKeyAction, window, cx| {
-                    if key_focus.is_focused(window)
-                        && request_scroll_command(
-                            &key,
-                            action.command,
-                            action.modifiers,
-                            window,
-                            cx,
-                        )
-                    {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    } else {
-                        cx.propagate();
-                    }
-                },
-            );
-        }
+        viewport = wire_keyboard_viewport(viewport, &key, &key_focus, window, cx);
         if let Some(label) = self.viewport.label {
             viewport = viewport.aria_label(label);
         }
@@ -1773,13 +2825,16 @@ impl RenderOnce for ScrollArea {
         let mut viewport = viewport.scroll_elasticity(elastic_axes).into_any_element();
         let hover = runtime.clone();
         let prepaint_runtime = runtime.clone();
-        let mut bars = self.bars;
-        let mut corner = self.corner;
+        let bars = self.bars;
+        let corner = self.corner;
         self.element
             .relative()
             .on_hover(move |hovered, window, cx| {
                 hover.update(cx, |runtime, cx| {
                     runtime.state.hovering = *hovered;
+                    if !hovered {
+                        runtime.hovered_tracks = [false; 2];
+                    }
                     window.refresh();
                     cx.notify();
                 });
@@ -1874,176 +2929,27 @@ impl RenderOnce for ScrollArea {
                         prepaint_runtime.update(cx, |runtime, cx| {
                             runtime.measure(self.direction, window, cx)
                         });
-                        let state = prepaint_runtime.read(cx).state;
-                        let dimensions = bars
-                            .iter_mut()
-                            .map(|bar| {
-                                let axis = bar.orientation;
-                                let enabled = state.max_position.along(axis) > px(0.);
-                                if enabled || bar.keep_mounted {
-                                    track_size(
-                                        bar,
-                                        &ScrollAreaScrollbarState {
-                                            area: state,
-                                            orientation: axis,
-                                        },
-                                        bounds,
-                                        window,
-                                        cx,
-                                    )
-                                } else {
-                                    Size::default()
-                                }
-                            })
-                            .collect::<Vec<_>>();
-                        let mut corner_size = Size::default();
-                        if state.has_overflow_x && state.has_overflow_y {
-                            for (bar, dimensions) in bars.iter().zip(&dimensions) {
-                                match bar.orientation {
-                                    Axis::Vertical => corner_size.width = dimensions.width,
-                                    Axis::Horizontal => corner_size.height = dimensions.height,
-                                }
-                            }
-                        }
-                        let present = bars
-                            .iter()
-                            .filter(|bar| state.max_position.along(bar.orientation) > px(0.))
-                            .map(|bar| bar.orientation)
-                            .collect::<Vec<_>>();
-                        prepaint_runtime.update(cx, |runtime, cx| {
-                            runtime.tracks = [None, None];
-                            if runtime
-                                .drag
-                                .is_some_and(|drag| !present.contains(&drag.axis))
-                            {
-                                runtime.finish_drag(window, cx);
-                            }
-                        });
-                        let mut tracks = Vec::new();
-                        for (bar, dimensions) in bars.into_iter().zip(dimensions) {
-                            if state.max_position.along(bar.orientation) == px(0.)
-                                && !bar.keep_mounted
-                            {
-                                continue;
-                            }
-                            let state = ScrollAreaScrollbarState {
-                                area: state,
-                                orientation: bar.orientation,
-                            };
-                            tracks.push(prepare_track(
-                                bar,
-                                prepaint_runtime.clone(),
-                                state,
-                                bounds,
-                                dimensions,
-                                corner_size,
-                                window,
-                                cx,
-                            ));
-                        }
-                        let mut corner_element = None;
-                        if corner_size.width > px(0.) && corner_size.height > px(0.) {
-                            if let Some(corner) = corner.take() {
-                                let mut element = corner
-                                    .element
-                                    .w(corner_size.width)
-                                    .h(corner_size.height)
-                                    .into_any_element();
-                                window.with_inert_content(|window| {
-                                    element.layout_as_root(
-                                        size(
-                                            AvailableSpace::Definite(corner_size.width),
-                                            AvailableSpace::Definite(corner_size.height),
-                                        ),
-                                        window,
-                                        cx,
-                                    )
-                                });
-                                window.with_inert_content(|window| {
-                                    element.prepaint_at(
-                                        point(
-                                            if self.direction == ScrollAreaDirection::Rtl {
-                                                bounds.left()
-                                            } else {
-                                                bounds.right() - corner_size.width
-                                            },
-                                            bounds.bottom() - corner_size.height,
-                                        ),
-                                        window,
-                                        cx,
-                                    );
-                                });
-                                corner_element = Some(element);
-                            }
-                        }
-                        prepaint_runtime.update(cx, |runtime, cx| runtime.publish(window, cx));
-                        (viewport, tracks, corner_element)
+                        let decorations = prepare_scroll_decorations(
+                            bars,
+                            corner,
+                            &prepaint_runtime,
+                            bounds,
+                            window,
+                            cx,
+                        );
+                        (viewport, decorations)
                     },
-                    move |bounds, (mut viewport, mut tracks, mut corner), window, cx| {
-                        let moving = runtime.clone();
-                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                            if !phase.capture() {
-                                return;
-                            }
-                            moving.update(cx, |runtime, cx| {
-                                let Some(drag) = runtime.drag else {
-                                    return;
-                                };
-                                if event.pressed_button != Some(MouseButton::Left)
-                                    || window.captured_hitbox() != Some(drag.capture)
-                                {
-                                    runtime.finish_drag(window, cx);
-                                    return;
-                                }
-                                let Some(geometry) = runtime.tracks[axis_index(drag.axis)] else {
-                                    runtime.finish_drag(window, cx);
-                                    return;
-                                };
-                                if geometry.travel <= px(0.) {
-                                    return;
-                                }
-                                let ratio = f32::from(
-                                    event.position.along(drag.axis)
-                                        - geometry.track.origin.along(drag.axis)
-                                        - drag.grab,
-                                ) / f32::from(geometry.travel);
-                                runtime.user_offset(
-                                    runtime.scroll.offset().apply_along(drag.axis, |_| {
-                                        -geometry.max * ratio.clamp(0., 1.)
-                                    }),
-                                    window,
-                                    cx,
-                                );
-                                cx.stop_propagation();
-                            });
-                        });
-                        let release = runtime.clone();
-                        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                            if phase.capture()
-                                && event.button == MouseButton::Left
-                                && release.read(cx).drag.is_some()
-                            {
-                                release.update(cx, |runtime, cx| runtime.finish_drag(window, cx));
-                                cx.stop_propagation();
-                            }
-                        });
-                        if let Some(mask) = viewport_mask {
-                            let state = runtime.read(cx).state;
-                            window
-                                .paint_alpha_mask(
-                                    |window| viewport.paint(window, cx),
-                                    |window| mask(bounds, &state, window),
-                                )
-                                .expect("ScrollAreaViewport::mask requires alpha-mask rendering");
-                        } else {
-                            viewport.paint(window, cx);
-                        }
-                        for track in &mut tracks {
-                            track.paint(window, cx);
-                        }
-                        if let Some(corner) = corner.as_mut() {
-                            window.with_inert_content(|window| corner.paint(window, cx));
-                        }
+                    move |bounds, (mut viewport, mut decorations), window, cx| {
+                        register_scrollbar_drag(&runtime, window);
+                        paint_scroll_viewport(
+                            &mut viewport,
+                            viewport_mask.as_ref(),
+                            bounds,
+                            &runtime,
+                            window,
+                            cx,
+                        );
+                        paint_scroll_decorations(&mut decorations, window, cx);
                     },
                 )
                 .size_full(),
@@ -2061,6 +2967,209 @@ mod tests {
         AppContext, Context, Modifiers, Render, ScrollDelta, ScrollEvent, ScrollSource,
         TestAppContext, TouchPhase, VisualTestContext,
     };
+    struct ZeroSizeArrowFixture {
+        controller: Option<ScrollViewport>,
+        prepainted: Rc<Cell<usize>>,
+    }
+    impl Render for ZeroSizeArrowFixture {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let controller = ScrollViewport::new(
+                "zero-size-arrow".into(),
+                ScrollHandle::new(),
+                window,
+                cx,
+            );
+            self.controller = Some(controller.clone());
+            let mut root = gpui::div().flex().flex_col().w(px(100.)).h(px(100.));
+            for (direction, width, height) in [
+                (ScrollDirection::Up, px(100.), px(0.)),
+                (ScrollDirection::Down, px(0.), px(20.)),
+            ] {
+                let prepainted = self.prepainted.clone();
+                let child = gpui::div()
+                    .id(match direction { ScrollDirection::Up => "zero-height", ScrollDirection::Down => "zero-width" })
+                    .w(width).h(height).flex_none()
+                    .on_prepainted(move |_, _, _| prepainted.set(prepainted.get() + 1));
+                root = root.child(controller.arrow(
+                    child, direction, true, vec![Rc::new(Cell::new(None))], cx,
+                ));
+            }
+            root
+        }
+    }
+    #[gpui::test]
+    fn zero_size_arrows_do_not_require_row_layout_or_prepaint_interactive_children(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| ZeroSizeArrowFixture {
+            controller: None,
+            prepainted: Rc::default(),
+        });
+        draw(cx);
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.prepainted.get(), 0);
+            let runtime = view.controller.as_ref().unwrap().runtime.read(cx);
+            assert_eq!(runtime.arrow_heights, [px(0.), px(0.)]);
+            assert!(runtime.arrow_direction.is_none());
+            assert!(runtime.arrow_items.is_empty());
+        });
+    }
+
+    struct ListArrowFixture {
+        list: gpui::ListState,
+        controller: Option<ScrollViewport>,
+    }
+    impl Render for ListArrowFixture {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let controller = ScrollViewport::for_list("list-arrows".into(), self.list.clone(), window, cx);
+            let list = controller.bind_list(gpui::list(self.list.clone(), |index, _, _| {
+                div().id(index).h(px(20.)).w_full().into_any_element()
+            }).w(px(200.)).h(px(100.)).py(px(4.)));
+            self.controller = Some(controller.clone());
+            let up = controller.arrow(div().id("list-up").w_full().h(px(10.)), ScrollDirection::Up, true, vec![Rc::new(Cell::new(None))], cx);
+            let down = controller.arrow(div().id("list-down").w_full().h(px(10.)), ScrollDirection::Down, true, Vec::new(), cx);
+            div().flex().flex_col().w(px(200.)).h(px(120.)).child(up).child(controller.presentation(list)).child(down)
+        }
+    }
+    #[gpui::test]
+    fn list_arrows_use_measured_rows_without_eager_layout_ids_and_reveal_the_first_clipped_row(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| ListArrowFixture {
+            list: gpui::ListState::new(1000, gpui::ListAlignment::Top, px(100.)).with_uniform_item_height(px(20.)),
+            controller: None,
+        });
+        draw(cx);
+        let (list, runtime) = view.read_with(cx, |view, _| (view.list.clone(), view.controller.as_ref().unwrap().runtime.clone()));
+        cx.update(|window, cx| {
+            assert!(runtime.update(cx, |runtime, cx| runtime.arrow_step(ScrollDirection::Down, window, cx)));
+        });
+        draw(cx);
+        assert_eq!(list.scroll_px_offset_for_scrollbar().y, px(-14.));
+        assert_eq!(list.bounds_for_item(4).unwrap().bottom(), list.viewport_bounds().bottom() - px(10.));
+        cx.update(|window, cx| {
+            assert!(runtime.update(cx, |runtime, cx| runtime.arrow_step(ScrollDirection::Up, window, cx)));
+        });
+        draw(cx);
+        assert_eq!(list.scroll_px_offset_for_scrollbar().y, px(0.));
+        assert!(runtime.read_with(cx, |runtime, _| runtime.arrow_items.is_empty()));
+    }
+
+    #[test]
+    fn scroll_fade_preserves_real_edges_and_short_content() {
+        let fade = ScrollFade::new(Axis::Vertical, px(48.));
+        let mut state = ScrollAreaState::default();
+        assert_eq!(
+            fade.bands(px(192.), &state),
+            [
+                (px(0.), px(48.), 1., 1.),
+                (px(48.), px(96.), 1., 1.),
+                (px(144.), px(48.), 1., 1.),
+            ]
+        );
+        state.max_position.y = px(200.);
+        assert_eq!(fade.bands(px(192.), &state)[0].2, 1.);
+        assert_eq!(fade.bands(px(192.), &state)[2].3, 0.);
+        state.position.y = px(24.);
+        assert_eq!(fade.bands(px(192.), &state)[0].2, 0.5);
+        state.position.y = px(100.);
+        assert_eq!(fade.bands(px(192.), &state)[0].2, 0.);
+        assert_eq!(fade.bands(px(192.), &state)[2].3, 0.);
+        state.position.y = px(176.);
+        assert_eq!(fade.bands(px(192.), &state)[2].3, 0.5);
+        state.position.y = px(200.);
+        assert_eq!(fade.bands(px(192.), &state)[2].3, 1.);
+    }
+
+    #[test]
+    fn scroll_fade_uses_only_its_axis_and_keeps_short_viewport_bands_disjoint() {
+        let state = ScrollAreaState {
+            position: point(px(24.), px(0.)),
+            max_position: point(px(200.), px(0.)),
+            ..Default::default()
+        };
+        let bands = ScrollFade::new(Axis::Horizontal, px(48.)).bands(px(40.), &state);
+        assert_eq!(
+            bands,
+            [
+                (px(0.), px(20.), 0.5, 1.),
+                (px(20.), px(0.), 1., 1.),
+                (px(20.), px(20.), 1., 0.),
+            ]
+        );
+        let vertical = ScrollFade::new(Axis::Vertical, px(48.)).bands(px(40.), &state);
+        assert_eq!(vertical[0].2, 1.);
+        assert_eq!(vertical[2].3, 1.);
+        let empty = ScrollFade::new(Axis::Vertical, px(48.)).bands(px(0.), &state);
+        assert!(empty.iter().all(|(_, length, _, _)| *length == px(0.)));
+    }
+
+    #[test]
+    fn scroll_fade_overflow_extent_tracks_both_edges_without_changing_edge_alpha() {
+        let fade = ScrollFade::overflow_extent(Axis::Vertical, px(40.));
+        let mut state = ScrollAreaState::default();
+        assert_eq!(
+            fade.bands(px(192.), &state),
+            [
+                (px(0.), px(0.), 0., 1.),
+                (px(0.), px(192.), 1., 1.),
+                (px(192.), px(0.), 1., 0.),
+            ]
+        );
+        state.max_position.y = px(200.);
+        for (position, expected_start, expected_end) in [
+            (0., 0., 40.),
+            (20., 20., 40.),
+            (100., 40., 40.),
+            (170., 40., 30.),
+            (200., 40., 0.),
+        ] {
+            state.position.y = px(position);
+            let bands = fade.bands(px(192.), &state);
+            assert_eq!(bands[0], (px(0.), px(expected_start), 0., 1.));
+            assert_eq!(
+                bands[2],
+                (px(192. - expected_end), px(expected_end), 1., 0.)
+            );
+        }
+        state.position.y = px(100.);
+        assert_eq!(
+            fade.bands(px(20.), &state),
+            [
+                (px(0.), px(10.), 0., 1.),
+                (px(10.), px(0.), 1., 1.),
+                (px(10.), px(10.), 1., 0.),
+            ]
+        );
+        let horizontal = ScrollFade::overflow_extent(Axis::Horizontal, px(40.));
+        state.position.x = px(15.);
+        state.max_position.x = px(100.);
+        assert_eq!(horizontal.bands(px(192.), &state)[0].1, px(15.));
+        assert_eq!(horizontal.bands(px(192.), &state)[2].1, px(40.));
+    }
+
+    #[test]
+    fn popup_fade_uses_the_callers_thirty_two_pixel_band() {
+        let fade = ScrollFade::new(Axis::Vertical, px(32.));
+        let state = ScrollAreaState {
+            position: point(px(0.), px(16.)),
+            max_position: point(px(0.), px(48.)),
+            ..Default::default()
+        };
+        assert_eq!(
+            fade.bands(px(100.), &state),
+            [
+                (px(0.), px(32.), 0.5, 1.),
+                (px(32.), px(36.), 1., 1.),
+                (px(68.), px(32.), 1., 0.),
+            ]
+        );
+    }
+
+    #[test]
+    fn scroll_fade_rejects_invalid_band_lengths() {
+        for length in [0., -1., f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(
+                std::panic::catch_unwind(|| ScrollFade::new(Axis::Vertical, px(length))).is_err()
+            );
+        }
+    }
     #[test]
     fn scroll_arrows_are_hidden_for_all_signed_zero_ranges() {
         for offset in [px(0.), px(-0.)] {
@@ -2187,6 +3296,9 @@ mod tests {
         clicks: usize,
         text: SharedString,
         threshold: ScrollAreaEdges,
+        bar_states: Rc<Cell<[Option<ScrollAreaScrollbarState>; 2]>>,
+        bar_interactive: bool,
+        animate_thumb: bool,
     }
     impl Render for Harness {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2245,7 +3357,29 @@ mod tests {
                         }
                         .into()
                     });
+                    if self.animate_thumb {
+                        thumb = thumb
+                            .state_style(|state| {
+                                StyleRefinement::default().bg(if state.hovered {
+                                    gpui::white()
+                                } else {
+                                    gpui::black()
+                                })
+                            })
+                            .transition(gpui::StyleTransition::colors(gpui::Animation::new(
+                                Duration::from_millis(160),
+                            )));
+                    }
+                    let states = self.bar_states.clone();
+                    let interactive = self.bar_interactive;
                     let mut bar = ScrollAreaScrollbar::new(axis, thumb)
+                        .state_style(move |state| {
+                            let mut current = states.get();
+                            current[axis_index(axis)] = Some(*state);
+                            states.set(current);
+                            StyleRefinement::default()
+                        })
+                        .interactive_when(move |_| interactive)
                         .inset(px(1.))
                         .p(px(2.));
                     bar.element = bar.element.debug_selector(move || {
@@ -2306,10 +3440,131 @@ mod tests {
             clicks: 0,
             text: "".into(),
             threshold: ScrollAreaEdges::default(),
+            bar_states: Rc::new(Cell::new([None, None])),
+            bar_interactive: true,
+            animate_thumb: false,
         });
         frame(cx);
         (v, cx)
     }
+    #[gpui::test]
+    fn scrollbar_hover_is_axis_local_and_clears_when_input_is_disabled(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        view.update(cx, |view, cx| {
+            view.wide = true;
+            cx.notify();
+        });
+        frame(cx);
+        let vertical = cx.debug_bounds("v-track").unwrap();
+        let horizontal = cx.debug_bounds("h-track").unwrap();
+        cx.simulate_mouse_move(vertical.center(), None, Modifiers::default());
+        frame(cx);
+        let states = view.read_with(cx, |view, _| view.bar_states.get());
+        assert!(states[1].unwrap().hovered);
+        assert!(!states[0].unwrap().hovered);
+        assert!(states[1].unwrap().area.hovering);
+        cx.simulate_mouse_move(horizontal.center(), None, Modifiers::default());
+        frame(cx);
+        let states = view.read_with(cx, |view, _| view.bar_states.get());
+        assert!(states[0].unwrap().hovered);
+        assert!(!states[1].unwrap().hovered);
+        view.update(cx, |view, cx| {
+            view.bar_interactive = false;
+            cx.notify();
+        });
+        frame(cx);
+        let states = view.read_with(cx, |view, _| view.bar_states.get());
+        assert!(!states[0].unwrap().hovered);
+        assert!(!states[1].unwrap().hovered);
+        cx.simulate_mouse_move(point(px(700.), px(700.)), None, Modifiers::default());
+        frame(cx);
+        assert!(
+            view.read_with(cx, |view, _| view.bar_states.get())
+                .iter()
+                .flatten()
+                .all(|state| !state.hovered)
+        );
+    }
+
+    #[gpui::test]
+    fn removed_scrollbars_do_not_restore_stale_hover_on_reopen(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        let track = cx.debug_bounds("v-track").unwrap();
+        cx.simulate_mouse_move(track.center(), None, Modifiers::default());
+        frame(cx);
+        assert!(view.read_with(cx, |view, _| view.bar_states.get()[1].unwrap().hovered));
+        view.update(cx, |view, cx| {
+            view.show = false;
+            cx.notify();
+        });
+        frame(cx);
+        cx.simulate_mouse_move(point(px(700.), px(700.)), None, Modifiers::default());
+        frame(cx);
+        view.update(cx, |view, cx| {
+            view.show = true;
+            cx.notify();
+        });
+        frame(cx);
+        assert!(!view.read_with(cx, |view, _| view.bar_states.get()[1].unwrap().hovered));
+        view.update(cx, |view, cx| {
+            view.rows = 0;
+            cx.notify();
+        });
+        frame(cx);
+        assert!(cx.debug_bounds("v-track").is_none());
+        view.update(cx, |view, cx| {
+            view.rows = 10;
+            cx.notify();
+        });
+        frame(cx);
+        assert!(!view.read_with(cx, |view, _| view.bar_states.get()[1].unwrap().hovered));
+    }
+
+    #[gpui::test]
+    fn thumb_transition_reserves_frames_only_while_hover_color_changes(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        view.update(cx, |view, cx| {
+            view.animate_thumb = true;
+            cx.notify();
+        });
+        frame(cx);
+        let track = cx.debug_bounds("v-track").unwrap();
+        cx.simulate_mouse_move(track.center(), None, Modifiers::default());
+        frame(cx);
+        assert!(cx.update(|window, cx| window.simulate_next_frame(cx)) > 0);
+        cx.executor().advance_clock(Duration::from_millis(200));
+        frame(cx);
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
+        frame(cx);
+        assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+    }
+
+    #[test]
+    fn scrollbar_and_thumb_accept_independent_transition_contracts() {
+        let animation = gpui::Animation::new(Duration::from_millis(160));
+        let thumb =
+            ScrollAreaThumb::new().transition(gpui::StyleTransition::colors(animation.clone()));
+        assert!(thumb.transition.is_some());
+        let bar = ScrollAreaScrollbar::new(Axis::Vertical, thumb).state_transition(move |state| {
+            gpui::StyleTransition::opacity(gpui::Animation::new(Duration::from_millis(
+                if state.hovered { 160 } else { 280 },
+            )))
+        });
+        let resolve = bar.state_transition.as_ref().unwrap();
+        let _ = resolve(&ScrollAreaScrollbarState {
+            area: ScrollAreaState::default(),
+            orientation: Axis::Vertical,
+            hovered: true,
+        });
+        let _ = resolve(&ScrollAreaScrollbarState {
+            area: ScrollAreaState::default(),
+            orientation: Axis::Vertical,
+            hovered: false,
+        });
+    }
+
     fn frame(cx: &mut VisualTestContext) {
         for _ in 0..3 {
             draw(cx);
@@ -2712,6 +3967,99 @@ mod tests {
                 "A new gesture at the boundary may choose the parent"
             )
         });
+    }
+    #[gpui::test]
+    fn shared_list_viewport_bounces_at_both_edges_without_moving_its_parent(
+        cx: &mut TestAppContext,
+    ) {
+        struct NestedList {
+            outer: ScrollHandle,
+            inner: ScrollHandle,
+        }
+        impl Render for NestedList {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let viewport =
+                    ScrollViewport::new("shared-list".into(), self.inner.clone(), window, cx);
+                let list = div()
+                    .id("shared-list-viewport")
+                    .debug_selector(|| "shared-list-viewport".into())
+                    .w(px(200.))
+                    .h(px(100.))
+                    .flex_none()
+                    .child(
+                        div()
+                            .h(px(600.))
+                            .w_full()
+                            .debug_selector(|| "shared-list-content".into()),
+                    );
+                div()
+                    .id("shared-list-parent")
+                    .w(px(240.))
+                    .h(px(180.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.outer)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(viewport.element(list, cx))
+                            .child(div().h(px(500.)).flex_none()),
+                    )
+            }
+        }
+        for (start, delta) in [(-50_f32, 80_f32), (-450., -80.)] {
+            let (view, cx) = cx.add_window_view(|_, _| NestedList {
+                outer: ScrollHandle::new(),
+                inner: ScrollHandle::new(),
+            });
+            frame(cx);
+            cx.update(|window, cx| {
+                view.read(cx).inner.set_offset(point(px(0.), px(start)));
+                window.refresh();
+            });
+            frame(cx);
+            let bounds = cx.debug_bounds("shared-list-viewport").unwrap();
+            for (phase, movement) in [
+                (TouchPhase::Started, 0.),
+                (TouchPhase::Moved, delta.signum() * 30.),
+                (TouchPhase::Moved, delta),
+            ] {
+                scroll_step(
+                    cx,
+                    bounds.center(),
+                    point(px(0.), px(movement)),
+                    phase,
+                    ScrollSource::Pointer,
+                );
+            }
+            let elastic = view.read_with(cx, |view, _| {
+                assert_eq!(view.outer.offset(), Point::default());
+                assert_eq!(view.outer.overscroll_offset(), Point::default());
+                let elastic = view.inner.overscroll_offset().y;
+                assert!(
+                    f32::from(elastic) * delta > 0.,
+                    "The shared list must retain its own boundary bounce: {elastic:?}"
+                );
+                elastic
+            });
+            assert_eq!(cx.debug_bounds("shared-list-viewport").unwrap(), bounds);
+            let logical = view.read_with(cx, |view, _| view.inner.offset().y);
+            assert!(
+                (cx.debug_bounds("shared-list-content").unwrap().top()
+                    - bounds.top()
+                    - logical
+                    - elastic)
+                    .abs()
+                    < px(0.5)
+            );
+            scroll_step(
+                cx,
+                bounds.center(),
+                Point::default(),
+                TouchPhase::Ended,
+                ScrollSource::Pointer,
+            );
+        }
     }
     #[gpui::test]
     fn inner_fling_does_not_scroll_or_bounce_the_native_parent(cx: &mut TestAppContext) {
@@ -3287,13 +4635,19 @@ mod tests {
 pub(crate) struct MeasuredLayout {
     child: AnyElement,
     layout: Rc<Cell<Option<LayoutId>>>,
+    bounds: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
 }
 impl MeasuredLayout {
     pub(crate) fn new(child: impl IntoElement, layout: Rc<Cell<Option<LayoutId>>>) -> Self {
         Self {
             child: child.into_any_element(),
             layout,
+            bounds: None,
         }
+    }
+    pub(crate) fn bounds(mut self, bounds: Rc<Cell<Option<Bounds<Pixels>>>>) -> Self {
+        self.bounds = Some(bounds);
+        self
     }
 }
 impl IntoElement for MeasuredLayout {
@@ -3326,12 +4680,15 @@ impl Element for MeasuredLayout {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
     ) {
         self.child.prepaint(window, cx);
+        if let Some(measured) = &self.bounds {
+            measured.set(Some(window.element_to_window(bounds)));
+        }
     }
     fn paint(
         &mut self,
@@ -3344,5 +4701,852 @@ impl Element for MeasuredLayout {
         cx: &mut App,
     ) {
         self.child.paint(window, cx);
+    }
+}
+
+#[cfg(test)]
+mod viewport_presentation_tests {
+    use super::*;
+    use gpui::{
+        Modifiers, Render, ScrollDelta, ScrollEvent, ScrollSource, TestAppContext, TouchPhase,
+        VisualTestContext,
+    };
+
+    struct LayoutProbe {
+        child: AnyElement,
+        measured: Rc<Cell<Option<LayoutId>>>,
+    }
+    impl IntoElement for LayoutProbe {
+        type Element = Self;
+        fn into_element(self) -> Self {
+            self
+        }
+    }
+    impl Element for LayoutProbe {
+        type RequestLayoutState = ();
+        type PrepaintState = ();
+        fn id(&self) -> Option<ElementId> {
+            None
+        }
+        fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+            None
+        }
+        fn request_layout(
+            &mut self,
+            _: Option<&GlobalElementId>,
+            _: Option<&InspectorElementId>,
+            window: &mut Window,
+            cx: &mut App,
+        ) -> (LayoutId, ()) {
+            let layout = self.child.request_layout(window, cx);
+            self.measured.set(Some(layout));
+            (layout, ())
+        }
+        fn prepaint(
+            &mut self,
+            _: Option<&GlobalElementId>,
+            _: Option<&InspectorElementId>,
+            _: Bounds<Pixels>,
+            _: &mut (),
+            window: &mut Window,
+            cx: &mut App,
+        ) {
+            self.child.prepaint(window, cx);
+        }
+        fn paint(
+            &mut self,
+            _: Option<&GlobalElementId>,
+            _: Option<&InspectorElementId>,
+            _: Bounds<Pixels>,
+            _: &mut (),
+            _: &mut (),
+            window: &mut Window,
+            cx: &mut App,
+        ) {
+            self.child.paint(window, cx);
+        }
+    }
+    struct Harness {
+        handle: ScrollHandle,
+        controller: Option<ScrollViewport>,
+        wrapper_layout: Rc<Cell<Option<LayoutId>>>,
+        last_row: Rc<Cell<Option<LayoutId>>>,
+        mask_bounds: Rc<Cell<Bounds<Pixels>>>,
+        reveal: bool,
+        arrow: bool,
+        focus: FocusHandle,
+        last_clicks: Rc<Cell<usize>>,
+    }
+    impl Render for Harness {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let controller = ScrollViewport::new(
+                "existing-controller".into(),
+                self.handle.clone(),
+                window,
+                cx,
+            );
+            self.controller = Some(controller.clone());
+            let controller = if self.reveal {
+                controller.reveal(self.last_row.clone(), gpui::ScrollStrategy::Top)
+            } else {
+                controller
+            };
+            let mut list = div()
+                .id("existing-viewport")
+                .role(Role::ScrollView)
+                .aria_label("Existing viewport")
+                .track_focus(&self.focus)
+                .debug_selector(|| "decorated-viewport".into())
+                .w(px(200.))
+                .h(px(100.))
+                .flex()
+                .flex_col();
+            let mut rows = Vec::new();
+            for index in 0..20 {
+                let row = div().h(px(30.)).flex_none().child(format!("Row {index}"));
+                if index == 19 {
+                    let clicked = self.last_clicks.clone();
+                    let row = row
+                        .id("last-row")
+                        .on_click(move |_, _, _| clicked.set(clicked.get() + 1));
+                    list = list.child(LayoutProbe {
+                        child: row.into_any_element(),
+                        measured: self.last_row.clone(),
+                    });
+                } else {
+                    list = list.child(row);
+                }
+            }
+            rows.push(self.last_row.clone());
+            let child = controller.clone().element(list, cx);
+            let mut bar = ScrollAreaScrollbar::new(
+                Axis::Vertical,
+                ScrollAreaThumb::new().bg(gpui::black()).rounded_full(),
+            )
+            .w(px(10.))
+            .h_full();
+            bar.element = bar.element.debug_selector(|| "decorated-track".into());
+            bar.thumb.element = bar
+                .thumb
+                .element
+                .debug_selector(|| "decorated-thumb".into());
+            let mask = self.mask_bounds.clone();
+            let decorated = controller.clone().presentation(child).scrollbar(bar).mask(
+                move |bounds, _, window| {
+                    mask.set(bounds);
+                    window.paint_quad(gpui::fill(bounds, gpui::white()));
+                },
+            );
+            let mut root = div()
+                .relative()
+                .w(px(240.))
+                .h(px(140.))
+                .p(px(20.))
+                .child(LayoutProbe {
+                    child: decorated.into_any_element(),
+                    measured: self.wrapper_layout.clone(),
+                });
+            if self.arrow {
+                root = root.child(
+                    controller.arrow(
+                        div()
+                            .id("down-arrow")
+                            .absolute()
+                            .right(px(20.))
+                            .bottom(px(20.))
+                            .w(px(200.))
+                            .h(px(16.))
+                            .debug_selector(|| "decorated-arrow".into()),
+                        ScrollDirection::Down,
+                        false,
+                        rows,
+                        cx,
+                    ),
+                );
+            }
+            root
+        }
+    }
+    fn fixture(cx: &mut Context<Harness>) -> Harness {
+        Harness {
+            handle: ScrollHandle::new(),
+            controller: None,
+            wrapper_layout: Rc::default(),
+            last_row: Rc::default(),
+            mask_bounds: Rc::new(Cell::new(Bounds::default())),
+            reveal: false,
+            arrow: false,
+            focus: cx.focus_handle(),
+            last_clicks: Rc::new(Cell::new(0)),
+        }
+    }
+    fn draw(cx: &mut VisualTestContext) {
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        }
+    }
+    #[gpui::test]
+    fn decoration_preserves_layout_id_handle_owner_and_explicit_reveal(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| fixture(cx));
+        draw(cx);
+        let runtime = view.read_with(cx, |view, _| {
+            view.controller.as_ref().unwrap().runtime.clone()
+        });
+        let owner = runtime.entity_id();
+        view.read_with(cx, |view, cx| {
+            let controller = view.controller.as_ref().unwrap();
+            assert_eq!(view.wrapper_layout.get(), controller.layout_id().get());
+            assert_eq!(view.mask_bounds.get().size, size(px(200.), px(100.)));
+            assert_eq!(runtime.read(cx).scroll.bounds(), view.handle.bounds());
+            assert_eq!(view.handle.max_offset().y, px(500.));
+        });
+        let bounds = cx.debug_bounds("decorated-viewport").unwrap();
+        cx.simulate_click(
+            point(bounds.left() + px(30.), bounds.top() + px(585.)),
+            Modifiers::default(),
+        );
+        draw(cx);
+        assert_eq!(
+            view.read_with(cx, |view, _| view.last_clicks.get()),
+            0,
+            "native overflow must clip content outside the viewport"
+        );
+        cx.simulate_event(ScrollEvent {
+            position: bounds.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
+        });
+        draw(cx);
+        assert_eq!(
+            view.read_with(cx, |view, _| view.handle.offset().y),
+            px(-40.)
+        );
+        assert_eq!(
+            runtime.read_with(cx, |runtime, _| runtime.scroll.offset().y),
+            px(-40.)
+        );
+        view.update(cx, |view, cx| {
+            view.reveal = true;
+            cx.notify();
+        });
+        draw(cx);
+        assert_eq!(
+            view.read_with(cx, |view, _| view.handle.offset().y),
+            px(-500.)
+        );
+        assert_eq!(
+            view.read_with(cx, |view, _| view
+                .controller
+                .as_ref()
+                .unwrap()
+                .runtime
+                .entity_id()),
+            owner
+        );
+    }
+    #[gpui::test]
+    fn thumb_drag_and_hover_share_native_geometry_without_taking_focus(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| fixture(cx));
+        draw(cx);
+        cx.update(|window, cx| view.read(cx).focus.clone().focus(window, cx));
+        draw(cx);
+        let track = cx.debug_bounds("decorated-track").unwrap();
+        cx.simulate_mouse_move(track.center(), None, Modifiers::default());
+        draw(cx);
+        let runtime = view.read_with(cx, |view, _| {
+            view.controller.as_ref().unwrap().runtime.clone()
+        });
+        assert!(runtime.read_with(cx, |runtime, _| runtime.state.hovering));
+        assert!(runtime.read_with(cx, |runtime, _| runtime.hovered_tracks[1]));
+        let thumb = cx.debug_bounds("decorated-thumb").unwrap();
+        cx.simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::default());
+        draw(cx);
+        cx.simulate_mouse_move(
+            point(thumb.center().x, track.bottom() - px(15.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        draw(cx);
+        assert!(view.read_with(cx, |view, _| view.handle.offset().y) < px(-100.));
+        assert!(cx.update(|window, cx| view.read(cx).focus.is_focused(window)));
+        cx.simulate_mouse_up(track.center(), MouseButton::Left, Modifiers::default());
+        draw(cx);
+        assert!(cx.update(|window, _| window.captured_hitbox().is_none()));
+        cx.simulate_mouse_move(point(px(300.), px(200.)), None, Modifiers::default());
+        draw(cx);
+        assert!(!runtime.read_with(cx, |runtime, _| runtime.state.hovering));
+    }
+    #[derive(gpui::private::serde::Deserialize)]
+    #[serde(crate = "gpui::private::serde")]
+    struct AxTree {
+        nodes: std::collections::BTreeMap<String, AxNode>,
+    }
+    #[derive(gpui::private::serde::Deserialize)]
+    #[serde(crate = "gpui::private::serde")]
+    struct AxNode {
+        accesskit_id: String,
+        aria: AxSemantics,
+    }
+    #[derive(gpui::private::serde::Deserialize)]
+    #[serde(crate = "gpui::private::serde")]
+    struct AxSemantics {
+        role: String,
+        label: Option<String>,
+    }
+    #[gpui::test]
+    fn accessibility_scroll_and_native_arrow_keep_the_original_input_owner(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, cx| fixture(cx));
+        cx.update(|window, _| window.simulate_a11y_activation().unwrap());
+        draw(cx);
+        let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        let tree: AxTree = gpui::private::serde_json::from_str(&json).unwrap();
+        let scroll = tree
+            .nodes
+            .values()
+            .filter(|node| node.aria.role == "ScrollView")
+            .collect::<Vec<_>>();
+        assert_eq!(scroll.len(), 1);
+        assert_eq!(scroll[0].aria.label.as_deref(), Some("Existing viewport"));
+        cx.update(|window, cx| {
+            window.simulate_a11y_action(
+                gpui::accesskit::ActionRequest {
+                    action: gpui::accesskit::Action::ScrollDown,
+                    target_tree: gpui::accesskit::TreeId::ROOT,
+                    target_node: gpui::accesskit::NodeId(scroll[0].accesskit_id.parse().unwrap()),
+                    data: None,
+                },
+                cx,
+            )
+        });
+        draw(cx);
+        let offset = view.read_with(cx, |view, _| view.handle.offset().y);
+        assert!(offset < px(0.));
+        view.update(cx, |view, cx| {
+            view.arrow = true;
+            cx.notify();
+        });
+        draw(cx);
+        let arrow = cx.debug_bounds("decorated-arrow").unwrap();
+        cx.simulate_mouse_move(arrow.center(), None, Modifiers::default());
+        draw(cx);
+        assert_eq!(view.read_with(cx, |view, _| view.handle.offset().y), offset);
+        cx.executor().advance_clock(Duration::from_millis(40));
+        draw(cx);
+        assert!(view.read_with(cx, |view, _| view.handle.offset().y) < offset);
+    }
+}
+
+#[cfg(test)]
+mod reveal_spring_tests {
+    use super::*;
+    use crate::test_support::draw;
+    use gpui::{Render, TestAppContext, VisualTestContext};
+    fn spring() -> gpui::SpringConfig {
+        gpui::SpringConfig::new(1000., 60., 1.)
+    }
+    #[test]
+    fn reveal_spring_retains_velocity_and_external_offsets_cancel_it() {
+        let now = Instant::now();
+        let mut motion = ScrollRevealMotion::default();
+        let (initial, running) = motion.advance(
+            px(0.),
+            Some((px(-300.), ScrollRevealTransition::Spring)),
+            px(500.),
+            spring(),
+            now,
+            false,
+        );
+        assert_eq!(initial, px(0.));
+        assert!(running);
+        let (moved, running) = motion.advance(
+            initial,
+            None,
+            px(500.),
+            spring(),
+            now + Duration::from_millis(30),
+            false,
+        );
+        assert!(moved < px(0.) && moved > px(-300.));
+        assert!(running);
+        let velocity = motion.phase.as_ref().unwrap().state.velocity;
+        motion.advance(
+            moved,
+            Some((px(-100.), ScrollRevealTransition::Spring)),
+            px(500.),
+            spring(),
+            now + Duration::from_millis(30),
+            false,
+        );
+        assert_eq!(motion.phase.as_ref().unwrap().state.velocity, velocity);
+        let (external, running) = motion.advance(
+            px(-20.),
+            None,
+            px(500.),
+            spring(),
+            now + Duration::from_millis(40),
+            false,
+        );
+        assert_eq!(external, px(-20.));
+        assert!(!running);
+        assert!(motion.phase.is_none());
+    }
+    #[test]
+    fn instant_reveal_and_reduced_motion_snap_with_current_range_clamping() {
+        let now = Instant::now();
+        let mut motion = ScrollRevealMotion::default();
+        assert_eq!(
+            motion.advance(
+                px(0.),
+                Some((px(-300.), ScrollRevealTransition::Spring)),
+                px(100.),
+                spring(),
+                now,
+                true
+            ),
+            (px(-100.), false)
+        );
+        assert_eq!(
+            motion.advance(
+                px(-100.),
+                Some((px(0.), ScrollRevealTransition::Instant)),
+                px(100.),
+                spring(),
+                now,
+                false
+            ),
+            (px(0.), false)
+        );
+    }
+    struct Fixture {
+        scroll: ScrollHandle,
+        target: Rc<Cell<Option<LayoutId>>>,
+        request: bool,
+    }
+    impl Render for Fixture {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mut viewport =
+                ScrollViewport::new("spring-viewport".into(), self.scroll.clone(), window, cx)
+                    .reveal_motion(spring(), window, cx);
+            if self.request {
+                viewport =
+                    viewport.reveal_animated(self.target.clone(), gpui::ScrollStrategy::Center);
+            }
+            viewport.element(
+                div()
+                    .id("spring-viewport-content")
+                    .w(px(100.))
+                    .h(px(100.))
+                    .flex()
+                    .flex_col()
+                    .children((0..20).map(|i| {
+                        let row = div().flex_none().h(px(20.)).child(i.to_string());
+                        if i == 10 {
+                            MeasuredLayout::new(row, self.target.clone()).into_any_element()
+                        } else {
+                            row.into_any_element()
+                        }
+                    })),
+                cx,
+            )
+        }
+    }
+    fn offset(view: &Entity<Fixture>, cx: &mut VisualTestContext) -> Pixels {
+        view.read_with(cx, |view, _| view.scroll.offset().y)
+    }
+    #[gpui::test]
+    fn shared_viewport_center_reveal_animates_and_user_offset_wins(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| Fixture {
+            scroll: ScrollHandle::new(),
+            target: Rc::new(Cell::new(None)),
+            request: false,
+        });
+        draw(cx);
+        assert_eq!(offset(&view, cx), px(0.));
+        view.update(cx, |view, cx| {
+            view.request = true;
+            cx.notify();
+        });
+        draw(cx);
+        assert_eq!(offset(&view, cx), px(0.));
+        view.update(cx, |view, cx| {
+            view.request = false;
+            cx.notify();
+        });
+        cx.executor().advance_clock(Duration::from_millis(30));
+        draw(cx);
+        assert!(offset(&view, cx) < px(0.) && offset(&view, cx) > px(-160.));
+        let handle = view.read_with(cx, |view, _| view.scroll.clone());
+        handle.set_offset(point(px(0.), px(-20.)));
+        draw(cx);
+        assert_eq!(offset(&view, cx), px(-20.));
+        cx.executor().advance_clock(Duration::from_millis(100));
+        draw(cx);
+        assert_eq!(offset(&view, cx), px(-20.));
+    }
+}
+#[cfg(test)]
+mod external_uniform_presentation_tests {
+    use super::*;
+    use crate::test_support::draw;
+    use gpui::{ListSizingBehavior, Render, TestAppContext, UniformListScrollHandle, uniform_list};
+
+    struct ExternalUniform {
+        handle: UniformListScrollHandle,
+        rows: usize,
+        observed: Rc<Cell<Option<ScrollAreaScrollbarState>>>,
+        controller: Option<ScrollViewport>,
+        direction: Option<ScrollAreaDirection>,
+    }
+    impl Render for ExternalUniform {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let controller = ScrollViewport::new(
+                "external-uniform-controller".into(),
+                self.handle.0.borrow().base_handle.clone(),
+                window,
+                cx,
+            );
+            if self.controller.is_none() {
+                controller
+                    .runtime
+                    .update(cx, |runtime, _| runtime.direction = self.direction);
+            }
+            self.controller = Some(controller.clone());
+            let list = uniform_list("external-uniform-viewport", self.rows, |range, _, _| {
+                range
+                    .map(|index| div().h(px(20.)).w_full().child(format!("Row {index}")))
+                    .collect::<Vec<_>>()
+            })
+            .w(px(200.))
+            .h(px(100.))
+            .with_sizing_behavior(ListSizingBehavior::Auto)
+            .track_scroll(&self.handle);
+            let observed = self.observed.clone();
+            let mut scrollbar =
+                ScrollAreaScrollbar::new(Axis::Vertical, ScrollAreaThumb::new().bg(gpui::black()))
+                    .w(px(10.))
+                    .h_full()
+                    .keep_mounted(true)
+                    .state_style(move |state| {
+                        observed.set(Some(*state));
+                        StyleRefinement::default()
+                    });
+            scrollbar.element = scrollbar
+                .element
+                .debug_selector(|| "external-uniform-track".into());
+            scrollbar.thumb.element = scrollbar
+                .thumb
+                .element
+                .debug_selector(|| "external-uniform-thumb".into());
+            controller.presentation(list).scrollbar(scrollbar)
+        }
+    }
+    #[gpui::test]
+    fn external_uniform_viewport_presentation_synchronizes_native_range_and_offset(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, _| ExternalUniform {
+            handle: UniformListScrollHandle::new(),
+            rows: 1_000,
+            observed: Rc::new(Cell::new(None)),
+            controller: None,
+            direction: None,
+        });
+        draw(cx);
+        let initial = view.read_with(cx, |view, _| {
+            view.observed
+                .get()
+                .expect("Scrollbar must receive measured state")
+        });
+        assert!(initial.area.has_overflow_y);
+        assert_eq!(initial.area.max_position.y, px(19_900.));
+        assert_eq!(initial.area.viewport, gpui::size(px(200.), px(100.)));
+        assert!(cx.debug_bounds("external-uniform-thumb").is_some());
+        cx.update(|window, cx| {
+            view.read(cx)
+                .handle
+                .scroll_to_item(500, gpui::ScrollStrategy::Top);
+            window.refresh();
+        });
+        draw(cx);
+        let scrolled = view.read_with(cx, |view, _| view.observed.get().unwrap());
+        assert_eq!(scrolled.area.position.y, px(10_000.));
+        view.update(cx, |view, cx| {
+            view.rows = 3;
+            cx.notify();
+        });
+        draw(cx);
+        let fitting = view.read_with(cx, |view, _| view.observed.get().unwrap());
+        assert!(!fitting.area.has_overflow_y);
+        assert_eq!(fitting.area.max_position.y, px(0.));
+        assert_eq!(fitting.area.position.y, px(0.));
+    }
+    #[gpui::test]
+    fn external_viewport_metric_sync_preserves_the_existing_direction(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| ExternalUniform {
+            handle: UniformListScrollHandle::new(),
+            rows: 10,
+            observed: Rc::new(Cell::new(None)),
+            controller: None,
+            direction: Some(ScrollAreaDirection::Rtl),
+        });
+        draw(cx);
+        let direction = view.read_with(cx, |view, cx| {
+            view.controller.as_ref().unwrap().runtime.read(cx).direction
+        });
+        assert_eq!(direction, Some(ScrollAreaDirection::Rtl));
+        assert!(view.read_with(cx, |view, _| {
+            view.observed.get().unwrap().area.has_overflow_y
+        }));
+    }
+}
+
+#[cfg(test)]
+mod list_scroll_adapter_tests {
+    use super::*;
+    use crate::test_support::draw;
+    use gpui::{
+        ListAlignment, ListSizingBehavior, ListState, Modifiers, Render, ScrollDelta, ScrollEvent,
+        ScrollSource, TestAppContext, TouchPhase,
+    };
+
+    struct Fixture {
+        list: ListState,
+        controller: Option<ScrollViewport>,
+        observed: Rc<Cell<Option<ScrollAreaScrollbarState>>>,
+        show: bool,
+    }
+    impl Render for Fixture {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            if !self.show {
+                return gpui::Empty.into_any_element();
+            }
+            let viewport =
+                ScrollViewport::for_list("list-adapter".into(), self.list.clone(), window, cx);
+            self.controller = Some(viewport.clone());
+            let list = gpui::list(self.list.clone(), |index, _, _| {
+                let row = div().w_full().h(px(20.)).child(format!("Row {index}"));
+                if index == 0 {
+                    row.id("list-adapter-first-row")
+                        .debug_selector(|| "list-adapter-first-row".into())
+                        .into_any_element()
+                } else {
+                    row.into_any_element()
+                }
+            })
+            .with_sizing_behavior(ListSizingBehavior::Auto)
+            .w(px(200.))
+            .h(px(100.));
+            let observed = self.observed.clone();
+            let mut bar =
+                ScrollAreaScrollbar::new(Axis::Vertical, ScrollAreaThumb::new().bg(gpui::black()))
+                    .w(px(10.))
+                    .h_full()
+                    .state_style(move |state| {
+                        observed.set(Some(*state));
+                        StyleRefinement::default()
+                    });
+            bar.element = bar.element.debug_selector(|| "list-adapter-track".into());
+            bar.thumb.element = bar
+                .thumb
+                .element
+                .debug_selector(|| "list-adapter-thumb".into());
+            viewport
+                .presentation(list)
+                .scrollbar(bar)
+                .into_any_element()
+        }
+    }
+    fn mount(cx: &mut TestAppContext) -> (Entity<Fixture>, &mut gpui::VisualTestContext) {
+        let (view, cx) = cx.add_window_view(|_, _| Fixture {
+            list: ListState::new(1000, ListAlignment::Top, px(0.))
+                .with_uniform_item_height(px(20.)),
+            controller: None,
+            observed: Rc::new(Cell::new(None)),
+            show: true,
+        });
+        draw(cx);
+        (view, cx)
+    }
+    #[gpui::test]
+    fn list_adapter_reads_and_sets_the_original_list_owner(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx);
+        view.read_with(cx, |view, cx| {
+            let owner = &view.controller.as_ref().unwrap().runtime.read(cx).scroll;
+            assert!(matches!(owner, ScrollOwner::List(_)));
+            assert_eq!(owner.max_offset(), view.list.max_offset_for_scrollbar());
+            assert_eq!(owner.bounds(), view.list.viewport_bounds());
+            owner.set_offset(point(px(0.), px(-1000.)));
+            assert_eq!(view.list.scroll_px_offset_for_scrollbar().y, px(-1000.));
+        });
+        cx.update(|window, _| window.refresh());
+        draw(cx);
+        let facts = view.read_with(cx, |view, _| view.observed.get().unwrap());
+        assert!(facts.area.has_overflow_y);
+        assert_eq!(facts.area.max_position.y, px(19900.));
+        assert_eq!(facts.area.position.y, px(1000.));
+    }
+    #[gpui::test]
+    fn list_metric_measure_does_not_turn_a_noop_into_scrollbar_input(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx);
+        cx.update(|window, cx| {
+            let list = view.read(cx).list.clone();
+            list.set_follow_mode(gpui::FollowMode::Tail);
+            window.refresh();
+        });
+        draw(cx);
+        cx.update(|window,cx|{
+            let list=view.read(cx).list.clone();
+            list.pause_following_tail();
+            assert!(!list.is_following_tail());
+            let runtime=view.read(cx).controller.as_ref().unwrap().runtime.clone();
+            runtime.update(cx,|runtime,cx|{runtime.measure(ScrollAreaDirection::Ltr,window,cx);runtime.measure(ScrollAreaDirection::Ltr,window,cx);});
+            assert!(!list.is_following_tail(),"Ordinary measurement must not resume a paused tail through set_offset_from_scrollbar");
+        });
+    }
+    #[gpui::test]
+    fn list_scrollbar_drag_brackets_the_list_drag_contract_and_release(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx);
+        let thumb = cx.debug_bounds("list-adapter-thumb").unwrap();
+        let track = cx.debug_bounds("list-adapter-track").unwrap();
+        cx.simulate_mouse_move(thumb.center(), None, Modifiers::default());
+        cx.simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::default());
+        draw(cx);
+        assert!(view.read_with(cx, |view, _| view.list.is_scrollbar_dragging()));
+        let target = point(thumb.center().x, track.bottom() - px(8.));
+        cx.simulate_mouse_move(target, Some(MouseButton::Left), Modifiers::default());
+        draw(cx);
+        assert!(
+            view.read_with(cx, |view, _| view.list.scroll_px_offset_for_scrollbar().y
+                < px(-100.))
+        );
+        cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+        draw(cx);
+        assert!(!view.read_with(cx, |view, _| view.list.is_scrollbar_dragging()));
+        cx.update(|window, _| assert!(window.captured_hitbox().is_none()));
+        let thumb = cx.debug_bounds("list-adapter-thumb").unwrap();
+        cx.simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::default());
+        draw(cx);
+        assert!(view.read_with(cx, |view, _| view.list.is_scrollbar_dragging()));
+        view.update(cx, |view, cx| {
+            view.show = false;
+            view.controller = None;
+            cx.notify();
+        });
+        for _ in 0..3 {
+            draw(cx);
+            cx.run_until_parked();
+        }
+        assert!(!view.read_with(cx, |view, _| view.list.is_scrollbar_dragging()));
+        cx.update(|window, _| assert!(window.captured_hitbox().is_none()));
+    }
+    #[gpui::test]
+    fn wheel_over_list_scrollbar_is_handled_once_by_the_original_list(cx: &mut TestAppContext) {
+        let (view, cx) = mount(cx);
+        let track = cx.debug_bounds("list-adapter-track").unwrap();
+        let position = track.center();
+        cx.simulate_mouse_move(position, None, Modifiers::default());
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::DiscretePointer,
+        });
+        draw(cx);
+        assert_eq!(
+            view.read_with(cx, |view, _| view.list.scroll_px_offset_for_scrollbar().y),
+            px(-40.),
+            "Scrollbar must not copy or double-handle the List viewport's wheel input"
+        );
+    }
+    #[gpui::test]
+    fn list_presentation_keeps_native_content_bounce_while_thumb_uses_logical_geometry(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = mount(cx);
+        let viewport = view.read_with(cx, |view, _| view.list.viewport_bounds());
+        let first = cx
+            .debug_bounds("list-adapter-first-row")
+            .expect("Visible first row");
+        for (phase, delta) in [(TouchPhase::Started, px(1.)), (TouchPhase::Moved, px(40.))] {
+            cx.simulate_event(ScrollEvent {
+                position: viewport.center(),
+                delta: ScrollDelta::Pixels(point(px(0.), delta)),
+                modifiers: Modifiers::default(),
+                touch_phase: phase,
+                source: ScrollSource::Pointer,
+            });
+            draw(cx);
+        }
+        let moved = cx
+            .debug_bounds("list-adapter-first-row")
+            .expect("Bouncing first row remains rendered");
+        assert!(
+            moved.top() > first.top(),
+            "Native List content must move beyond its top boundary: initial={first:?}, moved={moved:?}"
+        );
+        assert_eq!(
+            view.read_with(cx, |view, _| view.list.viewport_bounds()),
+            viewport,
+            "The viewport itself must remain fixed"
+        );
+        assert_eq!(
+            view.read_with(cx, |view, _| view.list.scroll_px_offset_for_scrollbar()),
+            Point::default(),
+            "Elastic paint displacement must remain separate from the logical scroll position"
+        );
+        assert_eq!(
+            view.read_with(cx, |view, _| view.observed.get().unwrap().area.position),
+            Point::default()
+        );
+        cx.simulate_event(ScrollEvent {
+            position: viewport.center(),
+            delta: ScrollDelta::Pixels(Point::default()),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Ended,
+            source: ScrollSource::Pointer,
+        });
+    }
+    #[gpui::test]
+    fn list_scroll_activity_observes_position_changes_without_double_scrolling(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = mount(cx);
+        let position = view.read_with(cx, |view, _| view.list.viewport_bounds().center());
+        for (delta, expected) in [
+            (point(px(40.), px(0.)), false),
+            (point(px(0.), px(-40.)), true),
+        ] {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(delta),
+                modifiers: Modifiers::default(),
+                touch_phase: TouchPhase::Moved,
+                source: ScrollSource::DiscretePointer,
+            });
+            cx.run_until_parked();
+            draw(cx);
+            assert_eq!(
+                view.read_with(cx, |view, _| view.observed.get().unwrap().area.scrolling_y),
+                expected
+            );
+        }
+        assert_eq!(
+            view.read_with(cx, |view, _| view.list.scroll_px_offset_for_scrollbar().y),
+            px(-40.)
+        );
+        cx.executor().advance_clock(Duration::from_millis(499));
+        draw(cx);
+        assert!(view.read_with(cx, |view, _| view.observed.get().unwrap().area.scrolling_y));
+        cx.executor().advance_clock(Duration::from_millis(2));
+        draw(cx);
+        assert!(!view.read_with(cx, |view, _| view.observed.get().unwrap().area.scrolling_y));
     }
 }

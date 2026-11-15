@@ -47,6 +47,8 @@ impl PopupAlign {
 pub enum PopupAxisCollision {
     Keep,
     Shift,
+    /// Chooses the less obstructed side without detaching the popup from its anchor.
+    Flip,
     FlipThenShift,
 }
 
@@ -358,7 +360,10 @@ pub(crate) fn resolve_position(
     );
     let mut side = options.side;
     let mut align = options.align;
-    if options.side_collision == PopupAxisCollision::FlipThenShift {
+    if matches!(
+        options.side_collision,
+        PopupAxisCollision::Flip | PopupAxisCollision::FlipThenShift
+    ) {
         let candidate = side.opposite();
         let preferred = origin(anchor, popup_size, side, align, options);
         let alternative = origin(anchor, popup_size, candidate, align, options);
@@ -368,7 +373,10 @@ pub(crate) fn resolve_position(
             side = candidate;
         }
     }
-    if options.align_collision == PopupAxisCollision::FlipThenShift {
+    if matches!(
+        options.align_collision,
+        PopupAxisCollision::Flip | PopupAxisCollision::FlipThenShift
+    ) {
         let candidate = align.opposite();
         let preferred = origin(anchor, popup_size, side, align, options);
         let alternative = origin(anchor, popup_size, side, candidate, options);
@@ -381,7 +389,10 @@ pub(crate) fn resolve_position(
 
     let mut popup_origin = origin(anchor, popup_size, side, align, options);
     if side.is_vertical() {
-        if options.side_collision != PopupAxisCollision::Keep {
+        if matches!(
+            options.side_collision,
+            PopupAxisCollision::Shift | PopupAxisCollision::FlipThenShift
+        ) {
             popup_origin.y = shift(
                 popup_origin.y,
                 popup_size.height,
@@ -389,7 +400,10 @@ pub(crate) fn resolve_position(
                 limits.bottom(),
             );
         }
-        if options.align_collision != PopupAxisCollision::Keep {
+        if matches!(
+            options.align_collision,
+            PopupAxisCollision::Shift | PopupAxisCollision::FlipThenShift
+        ) {
             popup_origin.x = shift(
                 popup_origin.x,
                 popup_size.width,
@@ -398,7 +412,10 @@ pub(crate) fn resolve_position(
             );
         }
     } else {
-        if options.side_collision != PopupAxisCollision::Keep {
+        if matches!(
+            options.side_collision,
+            PopupAxisCollision::Shift | PopupAxisCollision::FlipThenShift
+        ) {
             popup_origin.x = shift(
                 popup_origin.x,
                 popup_size.width,
@@ -406,7 +423,10 @@ pub(crate) fn resolve_position(
                 limits.right(),
             );
         }
-        if options.align_collision != PopupAxisCollision::Keep {
+        if matches!(
+            options.align_collision,
+            PopupAxisCollision::Shift | PopupAxisCollision::FlipThenShift
+        ) {
             popup_origin.y = shift(
                 popup_origin.y,
                 popup_size.height,
@@ -1191,5 +1211,61 @@ mod tests {
             bounds(0., 0., 300., 300.),
             config,
         );
+    }
+    #[test]
+    fn non_sticky_popups_follow_anchor_scroll_in_all_four_side_directions() {
+        let boundary = bounds(0., 0., 800., 600.);
+        let popup = size(px(120.), px(80.));
+        let initial = bounds(200., 200., 40., 24.);
+        for (side, delta) in [
+            (PopupSide::Bottom, point(px(0.), px(-500.))),
+            (PopupSide::Top, point(px(0.), px(700.))),
+            (PopupSide::Right, point(px(-500.), px(0.))),
+            (PopupSide::Left, point(px(900.), px(0.))),
+        ] {
+            let mut config = options(side, PopupAlign::Start);
+            config.side_collision = PopupAxisCollision::Flip;
+            config.align_collision = PopupAxisCollision::Shift;
+            let before = resolve_position(initial, popup, boundary, config);
+            let scrolled = Bounds::new(initial.origin + delta, initial.size);
+            let after = resolve_position(scrolled, popup, boundary, config);
+            assert_eq!(before.side, side);
+            assert_eq!(after.side, side);
+            assert_eq!(
+                after.bounds.origin,
+                before.bounds.origin + delta,
+                "side={side:?}"
+            );
+            match side {
+                PopupSide::Bottom => {
+                    assert_eq!(after.bounds.top(), scrolled.bottom() + config.side_offset)
+                }
+                PopupSide::Top => {
+                    assert_eq!(after.bounds.bottom(), scrolled.top() - config.side_offset)
+                }
+                PopupSide::Right => {
+                    assert_eq!(after.bounds.left(), scrolled.right() + config.side_offset)
+                }
+                PopupSide::Left => {
+                    assert_eq!(after.bounds.right(), scrolled.left() - config.side_offset)
+                }
+            }
+        }
+    }
+    #[test]
+    fn non_sticky_main_axis_does_not_disable_alignment_axis_collision_shift() {
+        let mut config = options(PopupSide::Bottom, PopupAlign::Start);
+        config.side_collision = PopupAxisCollision::Flip;
+        config.align_collision = PopupAxisCollision::Shift;
+        let anchor = bounds(-40., -300., 40., 24.);
+        let result = resolve_position(
+            anchor,
+            size(px(120.), px(80.)),
+            bounds(0., 0., 800., 600.),
+            config,
+        );
+        assert_eq!(result.side, PopupSide::Bottom);
+        assert_eq!(result.bounds.top(), anchor.bottom() + config.side_offset);
+        assert_eq!(result.bounds.left(), config.collision_padding.left);
     }
 }

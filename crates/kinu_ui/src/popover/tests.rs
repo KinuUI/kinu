@@ -535,6 +535,85 @@ struct ArrowHarness {
     first: std::rc::Rc<std::cell::Cell<Option<ArrowFrame>>>,
     painted: std::rc::Rc<std::cell::Cell<Option<ArrowFrame>>>,
 }
+
+struct ScrollingPopoverHarness {
+    scroll: gpui::ScrollHandle,
+    geometry: std::rc::Rc<
+        std::cell::Cell<Option<(gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>)>>,
+    >,
+}
+
+impl Render for ScrollingPopoverHarness {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use gpui::StatefulInteractiveElement;
+        let geometry = self.geometry.clone();
+        div().size_full().child(
+            div()
+                .id("scrolling-popover-viewport")
+                .w(px(600.))
+                .h(px(400.))
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .child(
+                    div().h(px(1600.)).pt(px(200.)).child(
+                        Popover::new("scrolling-popover", true)
+                            .trigger(
+                                PopoverTrigger::new("trigger")
+                                    .w(px(120.))
+                                    .h(px(32.))
+                                    .child("Open"),
+                            )
+                            .positioner(PopoverPositioner::new().side_offset(px(8.)))
+                            .popup(
+                                PopoverPopup::new("popup").w(px(200.)).h(px(80.)).child(
+                                    gpui::canvas(
+                                        move |_, window, _| {
+                                            let current = window
+                                                .element_context::<crate::popup::PopupGeometry>()
+                                                .expect("An open popup registers its geometry");
+                                            geometry.set(Some((
+                                                current.anchor,
+                                                current.position.bounds,
+                                            )));
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .size_full(),
+                                ),
+                            ),
+                    ),
+                ),
+        )
+    }
+}
+
+#[gpui::test]
+fn default_popover_follows_scroll_past_viewport_without_pinning(cx: &mut TestAppContext) {
+    let scroll = gpui::ScrollHandle::new();
+    let geometry = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (view, cx) = cx.add_window_view({
+        let scroll = scroll.clone();
+        let geometry = geometry.clone();
+        move |_, _| ScrollingPopoverHarness { scroll, geometry }
+    });
+    draw(cx);
+    let (initial_anchor, initial_popup) = geometry.get().expect("Initial popup geometry");
+    for offset in [-80., -280.] {
+        view.update(cx, |_, cx| {
+            scroll.set_offset(gpui::point(px(0.), px(offset)));
+            cx.notify();
+        });
+        draw(cx);
+        let (anchor, popup) = geometry.get().expect("Scrolled popup geometry");
+        assert_eq!(anchor.top(), initial_anchor.top() + px(offset));
+        assert_eq!(
+            popup.top(),
+            initial_popup.top() + px(offset),
+            "The default popup follows its anchor instead of clamping to the viewport edge"
+        );
+        assert_eq!(popup.top(), anchor.bottom() + px(8.));
+    }
+}
 impl Render for ArrowHarness {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
@@ -2227,5 +2306,74 @@ fn dropped_nested_relation_owners_do_not_reappear_in_the_parent_on_reopen(cx: &m
             ("Inner title".to_owned(), "Inner description".to_owned()),
             ("Outer title".to_owned(), "Outer description".to_owned())
         ]
+    );
+}
+
+#[gpui::test]
+fn converted_button_activation_runs_once_and_can_prevent_open_change(cx: &mut TestAppContext) {
+    use std::{cell::Cell, rc::Rc};
+    struct CallerButton {
+        cancel: bool,
+        calls: Rc<Cell<usize>>,
+        changes: Rc<Cell<usize>>,
+    }
+    impl Render for CallerButton {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let calls = self.calls.clone();
+            let cancel = self.cancel;
+            let mut trigger = PopoverTrigger::from(
+                Button::new("caller-button")
+                    .size(px(40.))
+                    .child("Open")
+                    .on_click(move |_, window, _| {
+                        calls.set(calls.get() + 1);
+                        if cancel {
+                            window.prevent_default();
+                        }
+                    }),
+            );
+            trigger.control.element = trigger
+                .control
+                .element
+                .debug_selector(|| "caller-button".into());
+            let changes = self.changes.clone();
+            Popover::new("caller-popover", false)
+                .trigger(trigger)
+                .popup(PopoverPopup::new("caller-popup").child("Details"))
+                .on_open_change(move |_, _, _, _| changes.set(changes.get() + 1))
+        }
+    }
+    let calls = Rc::new(Cell::new(0));
+    let changes = Rc::new(Cell::new(0));
+    let (view, cx) = cx.add_window_view({
+        let calls = calls.clone();
+        let changes = changes.clone();
+        move |_, _| CallerButton {
+            cancel: true,
+            calls,
+            changes,
+        }
+    });
+    draw(cx);
+    click(cx, "caller-button");
+    assert_eq!(calls.get(), 1, "caller activation runs once");
+    assert_eq!(
+        changes.get(),
+        0,
+        "prevent_default cancels the opening request"
+    );
+    cx.update(|_, cx| {
+        view.update(cx, |this, cx| {
+            this.cancel = false;
+            cx.notify();
+        })
+    });
+    draw(cx);
+    click(cx, "caller-button");
+    assert_eq!(calls.get(), 2, "one activation per click after rerender");
+    assert_eq!(
+        changes.get(),
+        1,
+        "uncancelled activation requests opening once"
     );
 }

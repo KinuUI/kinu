@@ -1,6 +1,6 @@
 use super::*;
 use crate::test_support::{click, draw, key};
-use gpui::{Entity, Modifiers, Render, TestAppContext, VisualTestContext, point};
+use gpui::{AppContext, Entity, Modifiers, Render, TestAppContext, VisualTestContext, point};
 
 gpui::actions!(menu_fixture, [AncestorHome, AncestorLetter]);
 struct Fixture {
@@ -14,6 +14,10 @@ struct Fixture {
     child: FocusHandle,
     include_child: bool,
     ancestor_calls: usize,
+    decorate_trigger: bool,
+    hover_open: bool,
+    hover_offset: Pixels,
+    geometry: Rc<Cell<Option<crate::popup::PopupGeometry>>>,
     highlighted: Rc<std::cell::Cell<Option<u8>>>,
 }
 impl Render for Fixture {
@@ -39,11 +43,15 @@ impl Render for Fixture {
             .control
             .element
             .debug_selector(|| "menu-trigger".into());
+        let geometry = self.geometry.clone();
         let mut first = div()
             .w(px(160.))
             .h(px(28.))
             .debug_selector(|| "copy".into())
-            .child("Copy");
+            .child("Copy")
+            .on_prepainted(move |_, window, _| {
+                geometry.set(window.element_context::<crate::popup::PopupGeometry>().map(|value| *value));
+            });
         if self.include_child {
             first = first.child(Button::new("child").track_focus(&self.child).child("Child"));
         }
@@ -58,6 +66,8 @@ impl Render for Fixture {
         };
         let menu = Menu::new("menu", self.open)
             .disabled(self.root_disabled)
+            .open_on_hover(self.hover_open)
+            .side_offset(self.hover_offset)
             .modality(self.modality)
             .trigger(trigger)
             .content(div().border_1().w(px(160.)))
@@ -90,6 +100,16 @@ impl Render for Fixture {
             )
             .on_open_change(move |open, reason, window, cx| change(&(open, reason), window, cx))
             .on_invoke(move |value, window, cx| invoke(value, window, cx));
+        let menu = if self.decorate_trigger {
+            menu.trigger_presentation(|button, _, _| {
+                crate::Tooltip::new("trigger-tooltip", false)
+                    .trigger(button)
+                    .content(div().child("Full actions label"))
+                    .into_any_element()
+            })
+        } else {
+            menu
+        };
         div()
             .key_context("MenuFixture")
             .p(px(40.))
@@ -122,6 +142,10 @@ fn setup(cx: &mut TestAppContext) -> (Entity<Fixture>, &mut VisualTestContext) {
         child: cx.focus_handle(),
         include_child: false,
         ancestor_calls: 0,
+        decorate_trigger: false,
+        hover_open: false,
+        hover_offset: px(0.),
+        geometry: Rc::new(Cell::new(None)),
         highlighted: Rc::new(std::cell::Cell::new(None)),
     });
     cx.update(|window, _| window.activate_window());
@@ -304,6 +328,8 @@ mod submenu {
         branch_state: Rc<Cell<Option<MenuSubmenuState>>>,
         command_first: bool,
         alternate_branch: bool,
+        sibling_deeper: bool,
+        replace_disabled_with_spacer: bool,
     }
     fn visual(label: &'static str) -> Div {
         div()
@@ -392,6 +418,20 @@ mod submenu {
                     .content(visual("Last"))
                     .state_style(command_style("Last")),
             );
+            let branch = if self.sibling_deeper {
+                branch.submenu(
+                    MenuSubmenu::new("other-deep", "Other deeper", div().w(px(160.)))
+                        .trigger_content(visual("Other deeper"))
+                        .state_style(branch_style("Other deeper"))
+                        .item(MenuItem::new("other-child", 5, "Fifth").content(visual("Fifth"))),
+                )
+            } else {
+                branch
+            };
+            let mut branch = branch;
+            if self.replace_disabled_with_spacer {
+                branch.entries[0] = Entry::Separator(div().h(px(28.)));
+            }
             let mut trigger = Button::new("branch-trigger")
                 .track_focus(&self.trigger)
                 .accessibility_label("Commands")
@@ -442,6 +482,8 @@ mod submenu {
             branch_state: Rc::new(Cell::new(None)),
             command_first: false,
             alternate_branch: false,
+            sibling_deeper: false,
+            replace_disabled_with_spacer: false,
         });
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
@@ -580,6 +622,120 @@ mod submenu {
                     "a rejected path clear cannot keep a child interactive after root closure"
                 );
             }
+        }
+    }
+
+    #[gpui::test]
+    fn sibling_submenus_switch_grandchildren_without_pointer_reentry(cx: &mut TestAppContext) {
+        let (view, cx) = setup_branch(cx);
+        view.update(cx, |view, cx| {
+            view.sibling_deeper = true;
+            cx.notify();
+        });
+        draw(cx);
+        click(cx, "branch-trigger");
+        let row = cx.debug_bounds("More").unwrap();
+        cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+        draw(cx);
+        advance(cx, Duration::from_millis(100));
+        for (label, branch, leaf) in [
+            ("Deeper", "deep", "Fourth"),
+            ("Other deeper", "other-deep", "Fifth"),
+            ("Deeper", "deep", "Fourth"),
+        ] {
+            let row = cx.debug_bounds(label).unwrap();
+            cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+            draw(cx);
+            advance(cx, Duration::from_millis(100));
+            assert_eq!(
+                view.read_with(cx, |view, _| view.path.clone()),
+                [ElementId::from("branch"), ElementId::from(branch)],
+                "direct hover must expand {label} without leaving the menu"
+            );
+            assert!(cx.debug_bounds(leaf).is_some());
+        }
+    }
+
+    #[gpui::test]
+    fn removing_pending_last_submenu_cancels_hover_intent(cx: &mut TestAppContext) {
+        let (view, cx) = setup_branch(cx);
+        view.update(cx, |view, cx| {
+            view.sibling_deeper = true;
+            cx.notify();
+        });
+        draw(cx);
+        open_branch(&view, cx);
+        let row = cx.debug_bounds("Other deeper").unwrap();
+        cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+        draw(cx);
+        advance(cx, Duration::from_millis(50));
+        view.update(cx, |view, cx| {
+            view.sibling_deeper = false;
+            cx.notify();
+        });
+        draw(cx);
+        advance(cx, Duration::from_millis(100));
+        assert_eq!(view.read_with(cx, |view, _| view.path.clone()), [ElementId::from("branch")]);
+        assert!(cx.debug_bounds("Fifth").is_none());
+    }
+
+    #[gpui::test]
+    fn reindexing_rows_preserves_hover_intent_for_the_same_submenu_id(cx: &mut TestAppContext) {
+        let (view, cx) = setup_branch(cx);
+        view.update(cx, |view, cx| {
+            view.sibling_deeper = true;
+            cx.notify();
+        });
+        draw(cx);
+        open_branch(&view, cx);
+        let row = cx.debug_bounds("Other deeper").unwrap();
+        cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+        draw(cx);
+        advance(cx, Duration::from_millis(50));
+        view.update(cx, |view, cx| {
+            view.replace_disabled_with_spacer = true;
+            cx.notify();
+        });
+        draw(cx);
+        assert_eq!(cx.debug_bounds("Other deeper").unwrap(), row,
+            "the hovered submenu stays under the stationary pointer while its row index changes");
+        advance(cx, Duration::from_millis(50));
+        assert_eq!(
+            view.read_with(cx, |view, _| view.path.clone()),
+            [ElementId::from("branch"), ElementId::from("other-deep")]
+        );
+        assert!(cx.debug_bounds("Fifth").is_some());
+        assert!(cx.debug_bounds("Fourth").is_none());
+    }
+
+    #[gpui::test]
+    fn keyboard_closure_cancels_pending_sibling_submenu_hover(cx: &mut TestAppContext) {
+        for close_key in ["escape", "left"] {
+            let (view, cx) = setup_branch(cx);
+            view.update(cx, |view, cx| {
+                view.sibling_deeper = true;
+                cx.notify();
+            });
+            draw(cx);
+            open_branch(&view, cx);
+            let first = cx.debug_bounds("Deeper").unwrap();
+            cx.simulate_mouse_move(first.center(), None, Modifiers::default());
+            draw(cx);
+            advance(cx, Duration::from_millis(100));
+            assert_eq!(view.read_with(cx, |view, _| view.path.len()), 2);
+            let sibling = cx.debug_bounds("Other deeper").unwrap();
+            cx.simulate_mouse_move(sibling.center(), None, Modifiers::default());
+            draw(cx);
+            advance(cx, Duration::from_millis(99));
+            key(cx, close_key);
+            let closed_path = view.read_with(cx, |view, _| view.path.clone());
+            assert!(closed_path.len() < 2);
+            advance(cx, Duration::from_millis(101));
+            assert_eq!(
+                view.read_with(cx, |view, _| view.path.clone()),
+                closed_path,
+                "{close_key} must not let a pending pointer intent reopen a submenu"
+            );
         }
     }
 
@@ -1779,4 +1935,832 @@ mod long_list {
             )
         });
     }
+}
+
+#[test]
+fn static_groups_do_not_add_submenu_path_segments() {
+    let entries = vec![Entry::Group(
+        MenuGroup::new("group").label("Tools").submenu(
+            MenuSubmenu::new("branch", "More", div()).item(MenuItem::new("inside", 1u8, "Inside")),
+        ),
+    )];
+    validate_entry_ids(&entries, &[]);
+    let branch = entries_at_path(&entries, &[ElementId::from("branch")]);
+    assert!(matches!(&branch[0], Entry::Command(item) if item.label == "Inside"));
+}
+#[test]
+#[should_panic(expected = "duplicate item ID")]
+fn static_groups_share_the_same_level_item_identity_namespace() {
+    let entries = vec![
+        Entry::Group(MenuGroup::new("first").item(MenuItem::new("duplicate", 1u8, "First"))),
+        Entry::Group(MenuGroup::new("second").item(MenuItem::new("duplicate", 2u8, "Second"))),
+    ];
+    validate_entry_ids(&entries, &[]);
+}
+
+struct GroupFixture {
+    open: bool,
+    path: Vec<ElementId>,
+    invoked: Vec<u8>,
+    label: SharedString,
+    glyph_calls: Rc<Cell<usize>>,
+}
+impl Render for GroupFixture {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let glyph_calls = self.glyph_calls.clone();
+        let appearance = MenuAppearance::new(
+            |_| StyleRefinement::default().w(px(200.)).p(px(4.)),
+            |_| MenuRowAppearance {
+                row: StyleRefinement::default().flex().h(px(32.)).gap(px(8.)),
+                label: StyleRefinement::default(),
+                icon: StyleRefinement::default().size(px(12.)),
+                shortcut: StyleRefinement::default().ml_auto(),
+                indicator: StyleRefinement::default().size(px(12.)),
+                indicator_placement: MenuIndicatorPlacement::Trailing,
+            },
+        )
+        .indicator(move |_| {
+            glyph_calls.set(glyph_calls.get() + 1);
+            div().size(px(12.)).into_any_element()
+        });
+        let view = cx.entity().downgrade();
+        let invoked = cx.listener(|view, value: &u8, _, cx| {
+            view.invoked.push(*value);
+            cx.notify();
+        });
+        let path = cx.listener(|view, path: &Vec<ElementId>, _, cx| {
+            view.path = path.clone();
+            cx.notify();
+        });
+        Menu::new("grouped", self.open)
+            .appearance(appearance)
+            .content(div())
+            .trigger(Button::new("trigger").child("Open"))
+            .open_path(self.path.clone())
+            .group(
+                MenuGroup::new("tools")
+                    .label(self.label.clone())
+                    .item(
+                        MenuItem::new("first", 1, "First")
+                            .shortcut("Ctrl+1")
+                            .icon(div),
+                    )
+                    .group(
+                        MenuGroup::new("nested-static").submenu(
+                            MenuSubmenu::new("branch", "More", div())
+                                .item(MenuItem::new("inside", 2, "Inside")),
+                        ),
+                    ),
+            )
+            .item(MenuItem::new("last", 3, "Last"))
+            .choices(
+                MenuChoices::new("settings", crate::Selection::Single(Some("on")))
+                    .item(MenuChoice::new("choice", "on", "Enabled")),
+            )
+            .on_open_path_change(move |values, _, window, cx| path(&values.to_vec(), window, cx))
+            .on_invoke(move |value, window, cx| invoked(value, window, cx))
+            .on_open_change(move |open, _, _, cx| {
+                if let Some(view) = view.upgrade() {
+                    view.update(cx, |view, cx| {
+                        view.open = open;
+                        cx.notify();
+                    });
+                }
+            })
+    }
+}
+#[gpui::test]
+fn static_group_navigation_reuses_the_flat_collection_and_native_submenus(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, _| GroupFixture {
+        open: true,
+        path: Vec::new(),
+        invoked: Vec::new(),
+        label: "Tools".into(),
+        glyph_calls: Rc::new(Cell::new(0)),
+    });
+    draw(cx);
+    key(cx, "home");
+    key(cx, "down");
+    key(cx, "right");
+    draw(cx);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.path.clone()),
+        vec![ElementId::from("branch")]
+    );
+    let parent_focus = cx.update(|window, cx| window.focused(cx));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    draw(cx);
+    let child_focus = cx.update(|window, cx| window.focused(cx));
+    assert!(child_focus.is_some());
+    assert_ne!(
+        parent_focus, child_focus,
+        "the submenu takes focus on its next frame"
+    );
+    key(cx, "enter");
+    draw(cx);
+    assert_eq!(view.read_with(cx, |view, _| view.invoked.clone()), vec![2]);
+    assert!(!view.read_with(cx, |view, _| view.open));
+}
+#[gpui::test]
+fn group_names_have_stable_native_owners_and_no_heading_or_focus_entry(cx: &mut TestAppContext) {
+    let calls = Rc::new(Cell::new(0));
+    let (view, cx) = cx.add_window_view(|_, _| GroupFixture {
+        open: true,
+        path: Vec::new(),
+        invoked: Vec::new(),
+        label: "Tools".into(),
+        glyph_calls: calls.clone(),
+    });
+    cx.update(|window, _| window.simulate_a11y_activation().unwrap());
+    cx.run_until_parked();
+    draw(cx);
+    let before = cx.update(|window, _| {
+        let tree: gpui::private::serde_json::Value =
+            gpui::private::serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        assert!(!nodes.values().any(|node| node["aria"]["role"] == "Heading"));
+        assert_eq!(
+            nodes
+                .values()
+                .filter(|node| matches!(
+                    node["aria"]["role"].as_str(),
+                    Some("MenuItem" | "MenuItemRadio")
+                ))
+                .count(),
+            4
+        );
+        nodes
+            .values()
+            .find(|node| node["aria"]["role"] == "Group" && node["aria"]["label"] == "Tools")
+            .unwrap()["accesskit_id"]
+            .clone()
+    });
+    view.update(cx, |view, cx| {
+        view.label = "Utilities".into();
+        cx.notify();
+    });
+    draw(cx);
+    cx.update(|window, _| {
+        let tree: gpui::private::serde_json::Value =
+            gpui::private::serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+        let owner = tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|node| node["aria"]["role"] == "Group" && node["aria"]["label"] == "Utilities")
+            .unwrap();
+        assert_eq!(owner["accesskit_id"], before);
+    });
+    assert!(
+        calls.get() > 0,
+        "native row assembly requests fresh indicator glyphs"
+    );
+}
+
+#[gpui::test]
+fn native_row_icon_defaults_do_not_override_explicit_icon_dimensions(cx: &mut TestAppContext) {
+    struct Icons;
+    impl Render for Icons {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Menu::new("icon-menu", true)
+                .trigger(Button::new("trigger").child("Open"))
+                .content(div().w(px(200.)))
+                .appearance(MenuAppearance::new(
+                    |_| StyleRefinement::default(),
+                    |_| MenuRowAppearance {
+                        row: StyleRefinement::default().flex().items_center().h(px(32.)),
+                        icon: StyleRefinement::default().size(px(16.)),
+                        ..MenuRowAppearance::default()
+                    },
+                ))
+                .item(MenuItem::new("default", 1u8, "Default").icon(|| {
+                    div()
+                        .id("default-glyph")
+                        .debug_selector(|| "default-glyph".into())
+                }))
+                .item(MenuItem::new("custom", 2u8, "Custom").icon(|| {
+                    div()
+                        .id("custom-glyph")
+                        .size(px(18.))
+                        .debug_selector(|| "custom-glyph".into())
+                }))
+        }
+    }
+    let (_, cx) = cx.add_window_view(|_, _| Icons);
+    draw(cx);
+    assert_eq!(
+        cx.debug_bounds("default-glyph").unwrap().size,
+        size(px(16.), px(16.))
+    );
+    assert_eq!(
+        cx.debug_bounds("custom-glyph").unwrap().size,
+        size(px(18.), px(18.))
+    );
+}
+
+#[gpui::test]
+fn caller_activation_can_prevent_the_menu_trigger_default(cx: &mut TestAppContext) {
+    struct Prevented {
+        open: bool,
+        activations: usize,
+        requests: usize,
+    }
+    impl Render for Prevented {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let activation = cx.listener(|view, _: &gpui::ClickEvent, window, _| {
+                view.activations += 1;
+                window.prevent_default();
+            });
+            let requested = cx.listener(|view, open: &bool, _, cx| {
+                view.requests += 1;
+                view.open = *open;
+                cx.notify();
+            });
+            Menu::new("prevented-menu", self.open)
+                .trigger(
+                    Button::new("prevented-trigger")
+                        .w(px(100.))
+                        .h(px(32.))
+                        .child("Open")
+                        .on_click(activation),
+                )
+                .content(div().w(px(160.)))
+                .item(MenuItem::new("item", 1u8, "First"))
+                .on_open_change(move |open, _, window, cx| requested(&open, window, cx))
+        }
+    }
+    let (view, cx) = cx.add_window_view(|_, _| Prevented {
+        open: false,
+        activations: 0,
+        requests: 0,
+    });
+    draw(cx);
+    cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+    draw(cx);
+    key(cx, "space");
+    draw(cx);
+    assert_eq!(
+        view.read_with(cx, |view, _| (view.open, view.activations, view.requests)),
+        (false, 2, 0)
+    );
+    key(cx, "enter");
+    draw(cx);
+    assert_eq!(
+        view.read_with(cx, |view, _| (view.open, view.activations, view.requests)),
+        (false, 3, 0)
+    );
+}
+
+#[test]
+fn per_item_parts_refine_global_presentation_without_visual_variant_tags() {
+    let facts = MenuRowState {
+        kind: MenuRowKind::Command,
+        highlighted: true,
+        disabled: false,
+        inset: true,
+    };
+    let global = MenuAppearance::new(
+        |_| StyleRefinement::default(),
+        |_| MenuRowAppearance {
+            row: StyleRefinement::default().text_color(gpui::rgb(0x123456)),
+            icon: StyleRefinement::default().text_color(gpui::rgb(0x654321)),
+            indicator_placement: MenuIndicatorPlacement::Leading,
+            ..MenuRowAppearance::default()
+        },
+    );
+    let customize = move |state: MenuRowState, mut parts: MenuRowAppearance| {
+        assert_eq!(state, facts);
+        assert_eq!(parts.row.text.color, Some(gpui::rgb(0x123456).into()));
+        assert_eq!(parts.indicator_placement, MenuIndicatorPlacement::Leading);
+        parts.row = parts.row.text_color(gpui::rgb(0xff0000));
+        parts
+    };
+    let rows = [
+        MenuItem::new("command", 1u8, "Command")
+            .row_appearance(customize)
+            .data,
+        MenuChoice::new("choice", 1u8, "Choice")
+            .row_appearance(customize)
+            .data,
+        MenuSubmenu::<u8>::new("branch", "Branch", div())
+            .row_appearance(customize)
+            .data,
+    ];
+    for row in rows {
+        let parts = row.presentation(facts, Some(&global)).unwrap();
+        assert_eq!(parts.row.text.color, Some(gpui::rgb(0xff0000).into()));
+        assert_eq!(parts.icon.text.color, Some(gpui::rgb(0x654321).into()));
+    }
+    assert!(RowData::default().presentation(facts, None).is_none());
+    let standalone = MenuItem::new("standalone", 1u8, "Standalone").row_appearance(|_, parts| {
+        MenuRowAppearance {
+            row: parts.row.text_color(gpui::rgb(0xabcdef)),
+            ..parts
+        }
+    });
+    assert_eq!(
+        standalone
+            .data
+            .presentation(facts, None)
+            .unwrap()
+            .row
+            .text
+            .color,
+        Some(gpui::rgb(0xabcdef).into())
+    );
+}
+
+struct PresentationFixture {
+    open: bool,
+    path: Vec<ElementId>,
+    samples: Rc<std::cell::RefCell<Vec<MenuListPresentation>>>,
+    rows: Rc<std::cell::RefCell<HashMap<(ElementId, ElementId), MenuIconPresentation>>>,
+}
+impl Render for PresentationFixture {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = cx.listener(|this, value: &bool, _, cx| { this.open = *value; cx.notify(); });
+        let path = cx.listener(|this, value: &Vec<ElementId>, _, cx| { this.path = value.clone(); cx.notify(); });
+        let samples = self.samples.clone();
+        let rows = self.rows.clone();
+        let parts = MenuPartsPresentation::new()
+            .decorative_active_row(|facts| {
+                if facts.keyboard_origin {
+                    return facts.keyboard_focused.as_ref()
+                        .filter(|id| facts.rows.iter().any(|row| &row.id == *id && row.enabled)).cloned();
+                }
+                let Some(position) = facts.pointer_position else {
+                    return facts.focused.as_ref().filter(|id| facts.rows.iter()
+                        .any(|row| &row.id == *id && row.enabled)).cloned();
+                };
+                facts.rows.iter().filter(|row| row.enabled).filter_map(|row| {
+                    Some((&row.id, row.bounds?))
+                }).min_by(|(_, a), (_, b)| {
+                    f32::from(a.center().y - position.y).abs()
+                        .total_cmp(&f32::from(b.center().y - position.y).abs())
+                }).map(|(id, _)| id.clone())
+            })
+            .row(move |facts, parts| { rows.borrow_mut().insert((facts.owner_id.clone(), facts.id.clone()), facts.clone()); parts });
+        Menu::new("presentation-menu", self.open)
+            .focus_first_item()
+            .trigger(Button::new("presentation-trigger").w(px(100.)).h(px(28.)).child("Actions"))
+            .content(div().w(px(288.)))
+            .appearance(MenuAppearance::new(|_| StyleRefinement::default().w(px(288.)).p(px(4.)), |_| {
+                MenuRowAppearance { row: StyleRefinement::default().h(px(36.)), ..Default::default() }
+            }))
+            .parts_presentation(parts)
+            .list_layers(MenuListLayers::new().behind(move |facts, _, _| {
+                samples.borrow_mut().push(facts.clone()); div().into_any_element()
+            }))
+            .item(MenuItem::new("first", 0, "First"))
+            .item(MenuItem::new("disabled", 1, "Disabled").disabled(true))
+            .submenu(MenuSubmenu::new("branch", "Branch", div())
+                .item(MenuItem::new("first", 2, "Child")))
+            .open_path(self.path.clone())
+            .on_open_change(move |value, _, window, cx| open(&value, window, cx))
+            .on_open_path_change(move |value, _, window, cx| path(&value.to_vec(), window, cx))
+    }
+}
+#[gpui::test]
+fn presentation_layers_share_registered_row_facts_without_replacing_navigation(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, _| PresentationFixture {
+        open: false, path: Vec::new(), samples: Default::default(), rows: Default::default(),
+    });
+    cx.update(|window, _| window.activate_window());
+    draw(cx);
+    cx.simulate_click(gpui::point(px(20.), px(12.)), Modifiers::default());
+    draw(cx);
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+    draw(cx);
+    let facts = view.read_with(cx, |view, _| view.samples.borrow().last().unwrap().clone());
+    assert!(facts.open);
+    assert_eq!(facts.rows.len(), 3);
+    assert!(facts.rows.iter().all(|row| row.bounds.is_some()));
+    assert_eq!(facts.decorative_active_id, Some("first".into()));
+    let row = view.read_with(cx, |view, _| view.rows.borrow()[&(facts.owner_id.clone(), ElementId::from("first"))].clone());
+    assert!(row.decorative_active);
+    assert_eq!(facts.focused, Some("first".into()));
+    assert!(!facts.keyboard_origin, "pointer opening must not be relabeled as keyboard input");
+    let registered = facts.rows.clone();
+    let before_redraw = view.read_with(cx, |view, _| view.samples.borrow().len());
+    view.update(cx, |_, cx| cx.notify());
+    draw(cx);
+    assert!(view.read_with(cx, |view, _| view.samples.borrow().len()) > before_redraw);
+    assert!(view.read_with(cx, |view, _| Rc::ptr_eq(
+        &registered, &view.samples.borrow().last().unwrap().rows,
+    )));
+    key(cx, "down");
+    draw(cx);
+    let facts = view.read_with(cx, |view, _| view.samples.borrow().last().unwrap().clone());
+    assert_eq!(facts.keyboard_focused, Some("disabled".into()));
+    assert!(facts.decorative_active_id.is_none());
+    key(cx, "down");
+    draw(cx);
+    let facts = view.read_with(cx, |view, _| view.samples.borrow().last().unwrap().clone());
+    assert_eq!(facts.decorative_active_id, Some("branch".into()));
+    key(cx, "right");
+    draw(cx);
+    draw(cx);
+    assert_eq!(view.read_with(cx, |view, _| view.path.clone()), vec![ElementId::from("branch")]);
+    let samples = view.read_with(cx, |view, _| view.samples.borrow().clone());
+    let child = samples.iter().rev().find(|facts| facts.owner_id != samples[0].owner_id)
+        .expect("actual deferred child must publish its own owner facts");
+    assert_eq!(child.rows.len(), 1);
+    assert_eq!(child.rows[0].id, ElementId::from("first"));
+    let child_icon = view.read_with(cx, |view, _| {
+        view.rows.borrow()[&(child.owner_id.clone(), ElementId::from("first"))].clone()
+    });
+    assert_ne!(row.owner_id, child_icon.owner_id);
+    assert_eq!(row.id, child_icon.id);
+
+    assert!(samples.iter().rev().any(|facts| facts.rows.iter().any(|row| {
+        row.id == "branch".into() && matches!(row.kind, MenuRowKind::Submenu { open: true })
+    }) && facts.decorative_active_id == Some("branch".into())));
+}
+
+#[derive(Clone, Copy, Debug)]
+enum WidthConstraint {
+    Minimum,
+    Match,
+}
+#[derive(Clone, Copy, Debug)]
+enum SurfaceWidth {
+    Intrinsic,
+    Definite(f32),
+}
+struct WidthFixture {
+    open: bool,
+    trigger_width: f32,
+    surface_width: SurfaceWidth,
+    constraint: WidthConstraint,
+    surface: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+impl Render for WidthFixture {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let surface = self.surface.clone();
+        let change = cx.listener(|this, value: &bool, _, cx| { this.open = *value; cx.notify(); });
+        let content = div().relative().child(
+            gpui::canvas(move |bounds, window, _| {
+                surface.set(Some(window.element_to_window(bounds)));
+            }, |_, _, _, _| {}).absolute().inset_0(),
+        );
+        let content = match self.surface_width {
+            SurfaceWidth::Intrinsic => content,
+            SurfaceWidth::Definite(width) => content.w(px(width)),
+        };
+        let menu = Menu::new("width-menu", self.open)
+            .trigger(Button::new("width-trigger").w(px(self.trigger_width)).h(px(28.)).child("Actions"))
+            .content(content)
+            .item(MenuItem::new("item", (), "Item").content(div().w(px(288.)).h(px(36.))))
+            .on_open_change(move |value, _, window, cx| change(&value, window, cx));
+        match self.constraint {
+            WidthConstraint::Minimum => menu.min_anchor_width(px(0.)),
+            WidthConstraint::Match => menu.match_anchor_width(),
+        }
+    }
+}
+#[gpui::test]
+fn minimum_anchor_width_preserves_source_width_while_matching_still_tracks_the_trigger(cx: &mut TestAppContext) {
+    for (trigger_width, constraint, surface_width, expected) in [
+        (100., WidthConstraint::Minimum, SurfaceWidth::Definite(288.), 288.),
+        (400., WidthConstraint::Minimum, SurfaceWidth::Definite(288.), 400.),
+        (100., WidthConstraint::Match, SurfaceWidth::Definite(288.), 288.),
+        (400., WidthConstraint::Match, SurfaceWidth::Definite(288.), 400.),
+        (100., WidthConstraint::Match, SurfaceWidth::Intrinsic, 100.),
+        (400., WidthConstraint::Match, SurfaceWidth::Intrinsic, 400.),
+    ] {
+        let (view, cx) = cx.add_window_view(|_, _| WidthFixture {
+            open: false, trigger_width, constraint, surface_width, surface: Default::default(),
+        });
+        cx.update(|window, _| window.activate_window());
+        draw(cx);
+        cx.simulate_click(point(px(20.), px(12.)), Modifiers::default());
+        draw(cx);
+        assert!(view.read_with(cx, |view, _| view.open));
+        let width = view.read_with(cx, |view, _| view.surface.get().expect("native menu surface bounds").size.width);
+        assert_eq!(width, px(expected), "trigger_width={trigger_width} constraint={constraint:?} surface_width={surface_width:?}");
+    }
+}
+
+#[derive(Clone, Copy)]
+enum MaskPlacement {
+    WholeSurface,
+    InteriorList,
+}
+struct MaskFixture {
+    open: bool,
+    path: Vec<ElementId>,
+    placement: MaskPlacement,
+    masks: Rc<Cell<usize>>,
+}
+impl Render for MaskFixture {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = cx.listener(|this, value: &bool, _, cx| { this.open = *value; cx.notify(); });
+        let path = cx.listener(|this, value: &Vec<ElementId>, _, cx| { this.path = value.clone(); cx.notify(); });
+        let mut parts = MenuPartsPresentation::new();
+        if matches!(self.placement, MaskPlacement::InteriorList) {
+            parts = parts.list_style(StyleRefinement::default().flex().flex_col().p(px(4.)));
+        }
+        let masks = self.masks.clone();
+        Menu::new("masked-menu", self.open)
+            .trigger(Button::new("masked-trigger").w(px(100.)).h(px(28.)).child("Actions"))
+            .content(div())
+            .appearance(MenuAppearance::new(|_| StyleRefinement::default().w(px(160.))
+                .bg(gpui::rgb(0xffffff)).rounded(px(8.)).shadow(vec![
+                    gpui::BoxShadow::new(px(0.), px(3.), gpui::black().opacity(0.3))
+                        .blur_radius(px(6.)),
+                ]), |_| MenuRowAppearance {
+                    row: StyleRefinement::default().h(px(36.)).flex_none(), ..Default::default()
+                }))
+            .parts_presentation(parts)
+            .viewport_presentation(move |viewport, _, _| {
+                let masks = masks.clone();
+                viewport.mask(move |bounds, _, window| {
+                    masks.set(masks.get() + 1);
+                    window.paint_quad(gpui::fill(bounds, gpui::white()));
+                })
+            })
+            .item(MenuItem::new("first", (), "First"))
+            .submenu(MenuSubmenu::new("child", "Child menu", div())
+                .item(MenuItem::new("first", (), "Child action")))
+            .open_path(self.path.clone())
+            .on_open_change(move |value, _, window, cx| open(&value, window, cx))
+            .on_open_path_change(move |value, _, window, cx| path(&value.to_vec(), window, cx))
+    }
+}
+#[gpui::test]
+fn interior_viewport_masks_do_not_capture_root_or_submenu_surface_shadows(cx: &mut TestAppContext) {
+    for (placement, expected_depth) in [
+        (MaskPlacement::WholeSurface, 1), (MaskPlacement::InteriorList, 0),
+    ] {
+        let (view, cx) = cx.add_window_view(|_, _| MaskFixture {
+            open: false, path: Vec::new(), placement, masks: Default::default(),
+        });
+        cx.update(|window, _| window.activate_window());
+        draw(cx);
+        cx.simulate_click(point(px(20.), px(12.)), Modifiers::default());
+        draw(cx);
+        assert!(view.read_with(cx, |view, _| view.open));
+        cx.update(|window, _| {
+            assert_eq!(window.painted_shadow_mask_depths(), vec![expected_depth]);
+        });
+        assert!(view.read_with(cx, |view, _| view.masks.get()) > 0);
+        key(cx, "end");
+        key(cx, "right");
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        draw(cx);
+        draw(cx);
+        assert_eq!(view.read_with(cx, |view, _| view.path.clone()), vec![ElementId::from("child")]);
+        cx.update(|window, _| {
+            let depths = window.painted_shadow_mask_depths();
+            assert_eq!(depths.len(), 2, "root and actual deferred submenu shadows: {depths:?}");
+            assert!(depths.iter().all(|depth| *depth == expected_depth), "mask depths: {depths:?}");
+        });
+    }
+}
+
+#[gpui::test]
+fn decorated_trigger_preserves_menu_click_keyboard_and_anchor(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    view.update(cx, |view, cx| { view.decorate_trigger = true; cx.notify(); });
+    draw(cx);
+    let trigger = cx.debug_bounds("menu-trigger").expect("decorated trigger is rendered");
+    click(cx, "menu-trigger");
+    draw(cx);
+    assert!(view.read_with(cx, |view, _| view.open));
+    let popup = cx.debug_bounds("copy").expect("menu row is rendered");
+    assert!((popup.left() - trigger.left()).abs() < px(2.));
+    key(cx, "escape");
+    draw(cx);
+    assert!(!view.read_with(cx, |view, _| view.open));
+    cx.update(|window, cx| view.read(cx).trigger.clone().focus(window, cx));
+    draw(cx);
+    key(cx, "down");
+    draw(cx);
+    assert!(view.read_with(cx, |view, _| view.open));
+}
+
+fn advance_root_hover(cx: &mut VisualTestContext, duration: Duration) {
+    cx.run_until_parked();
+    cx.executor().advance_clock(duration);
+    cx.run_until_parked();
+    draw(cx);
+}
+fn trigger_center(cx: &mut VisualTestContext) -> Point<Pixels> {
+    cx.debug_bounds("menu-trigger").unwrap().center()
+}
+#[gpui::test]
+fn root_hover_initial_stationary_pointer_opens_after_delay_without_moving_focus(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    let position = trigger_center(cx);
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    let prior = view.read_with(cx, |view, _| view.trigger.clone());
+    cx.update(|window, cx| prior.focus(window, cx));
+    view.update(cx, |view, cx| { view.hover_open = true; cx.notify(); });
+    draw(cx);
+    advance_root_hover(cx, Duration::from_millis(99));
+    assert!(!view.read_with(cx, |view, _| view.open));
+    advance_root_hover(cx, Duration::from_millis(1));
+    assert!(view.read_with(cx, |view, _| view.open));
+    cx.update(|window, _| assert!(prior.is_focused(window)));
+    assert_eq!(view.read_with(cx, |view, _| view.requests.clone()), vec![(true, MenuOpenChangeReason::Hover)]);
+}
+#[gpui::test]
+fn root_hover_composes_with_tooltip_and_click_promotes_instead_of_closing(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    view.update(cx, |view, cx| { view.hover_open = true; view.decorate_trigger = true; cx.notify(); });
+    draw(cx);
+    let position = trigger_center(cx);
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    advance_root_hover(cx, Duration::from_millis(100));
+    assert!(view.read_with(cx, |view, _| view.open));
+    click(cx, "menu-trigger");
+    assert!(view.read_with(cx, |view, _| view.open));
+    key(cx, "down");
+    key(cx, "enter");
+    assert_eq!(view.read_with(cx, |view, _| view.invoked.clone()), vec![1]);
+}
+#[gpui::test]
+fn root_hover_controlled_rejection_and_exit_cancel_do_not_repeat_requests(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    view.update(cx, |view, cx| { view.hover_open = true; view.accept = false; cx.notify(); });
+    draw(cx);
+    let position = trigger_center(cx);
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    advance_root_hover(cx, Duration::from_millis(100));
+    assert!(!view.read_with(cx, |view, _| view.open));
+    advance_root_hover(cx, Duration::from_secs(1));
+    assert_eq!(view.read_with(cx, |view, _| view.requests.len()), 1);
+    cx.simulate_mouse_move(point(px(5.), px(5.)), None, Modifiers::default());
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    advance_root_hover(cx, Duration::from_millis(50));
+    cx.simulate_mouse_move(point(px(5.), px(5.)), None, Modifiers::default());
+    advance_root_hover(cx, Duration::from_millis(100));
+    assert_eq!(view.read_with(cx, |view, _| view.requests.len()), 1);
+}
+
+#[gpui::test]
+fn root_hover_safe_corridor_reaches_content_without_stealing_focus_then_closes_on_exit(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    let focus = view.read_with(cx, |view, _| view.trigger.clone());
+    cx.update(|window, cx| focus.focus(window, cx));
+    view.update(cx, |view, cx| { view.hover_open = true; view.hover_offset = px(20.); cx.notify(); });
+    draw(cx);
+    let trigger = cx.debug_bounds("menu-trigger").unwrap();
+    cx.simulate_mouse_move(trigger.center(), None, Modifiers::default());
+    advance_root_hover(cx, Duration::from_millis(100));
+    let row = cx.debug_bounds("copy").unwrap();
+    let gap = point(trigger.center().x, (trigger.bottom() + row.top()) / 2.);
+    cx.simulate_mouse_move(gap, None, Modifiers::default());
+    draw(cx);
+    assert!(view.read_with(cx, |view, _| view.open));
+    cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+    draw(cx);
+    assert!(view.read_with(cx, |view, _| view.open));
+    cx.update(|window, _| assert!(focus.is_focused(window)));
+    cx.simulate_mouse_move(point(px(2.), px(2.)), None, Modifiers::default());
+    draw(cx);
+    assert!(!view.read_with(cx, |view, _| view.open));
+}
+#[gpui::test]
+fn root_hover_keyboard_promotion_stays_open_after_pointer_exit(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    let focus = view.read_with(cx, |view, _| view.trigger.clone());
+    cx.update(|window, cx| focus.focus(window, cx));
+    view.update(cx, |view, cx| { view.hover_open = true; cx.notify(); });
+    draw(cx);
+    let position = trigger_center(cx);
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    advance_root_hover(cx, Duration::from_millis(100));
+    key(cx, "down");
+    cx.simulate_mouse_move(point(px(2.), px(2.)), None, Modifiers::default());
+    draw(cx);
+    assert!(view.read_with(cx, |view, _| view.open));
+    key(cx, "enter");
+    assert_eq!(view.read_with(cx, |view, _| view.invoked.clone()), vec![1]);
+}
+
+#[gpui::test]
+fn root_hover_waits_for_pointer_rest_without_restarting_on_stationary_redraw(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    view.update(cx, |view, cx| { view.hover_open = true; cx.notify(); });
+    draw(cx);
+    let position = trigger_center(cx);
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    advance_root_hover(cx, Duration::from_millis(90));
+    cx.simulate_mouse_move(position + point(px(1.), px(0.)), None, Modifiers::default());
+    advance_root_hover(cx, Duration::from_millis(90));
+    assert!(!view.read_with(cx, |view, _| view.open));
+    view.update(cx, |_, cx| cx.notify());
+    draw(cx);
+    advance_root_hover(cx, Duration::from_millis(9));
+    assert!(!view.read_with(cx, |view, _| view.open));
+    advance_root_hover(cx, Duration::from_millis(1));
+    assert!(view.read_with(cx, |view, _| view.open));
+}
+
+#[gpui::test]
+fn root_hover_defers_corridor_decisions_until_geometry_matches_the_current_trigger(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    view.update(cx, |view, cx| { view.open = true; cx.notify(); });
+    draw(cx);
+    let template = view.read_with(cx, |view, _| view.geometry.get().expect("Real menu prepaint geometry"));
+    cx.update(|window, cx| {
+        let requests = Rc::new(Cell::new(0));
+        let observed = requests.clone();
+        let state = cx.new(Runtime::<u8>::new);
+        state.update(cx, |state, cx| {
+            let current_anchor = Bounds::new(point(px(700.), px(700.)), size(px(100.), px(28.)));
+            let old_anchor = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(28.)));
+            let point_in_new_popup = point(px(780.), px(760.));
+            let geometry = |anchor, bounds| {
+                let mut geometry = template;
+                geometry.anchor = anchor;
+                geometry.position.bounds = bounds;
+                geometry.position.side = PopupSide::Bottom;
+                geometry.position.align = PopupAlign::Start;
+                geometry
+            };
+            state.open = true;
+            state.root_hover.enabled = true;
+            state.root_hover.passive = true;
+            state.root_hover.trigger_bounds = Some(current_anchor);
+            state.change = Some(Rc::new(move |_, _, _, _| observed.set(observed.get() + 1)));
+            state.geometry.set(Some(geometry(old_anchor,
+                Bounds::new(point(px(0.), px(28.)), size(px(160.), px(56.))))));
+            state.root_hover_pointer(point_in_new_popup, window, cx);
+            assert_eq!(requests.get(), 0, "Stale geometry must not close a moved popup");
+            assert!(state.root_hover.corridor.is_none());
+            state.geometry.set(Some(geometry(current_anchor,
+                Bounds::new(point(px(700.), px(728.)), size(px(160.), px(56.))))));
+            state.root_hover_pointer(point_in_new_popup, window, cx);
+            assert_eq!(requests.get(), 0, "The refreshed family contains the stationary pointer");
+            assert!(!state.root_hover.close_requested);
+        });
+    });
+}
+
+#[gpui::test]
+fn short_padded_menu_has_zero_scroll_extent_before_and_after_hover(cx: &mut TestAppContext) {
+    struct FitMenu {
+        observed: Rc<Cell<Option<crate::scroll_area::ScrollAreaState>>>,
+    }
+    impl Render for FitMenu {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let observed = self.observed.clone();
+            Menu::new("fit-menu", true)
+                .trigger(Button::new("fit-trigger").child("Open"))
+                .content(div().w(px(220.)))
+                .parts_presentation(
+                    MenuPartsPresentation::new().list_style(
+                        StyleRefinement::default().flex().flex_col().min_h_0().p(px(4.)),
+                    ),
+                )
+                .viewport_presentation(move |viewport, _, _| {
+                    let observed = observed.clone();
+                    viewport.scrollbar(
+                        crate::ScrollAreaScrollbar::new(
+                            gpui::Axis::Vertical,
+                            crate::ScrollAreaThumb::new(),
+                        )
+                        .keep_mounted(true)
+                        .w(px(10.))
+                        .state_style(move |state| {
+                            observed.set(Some(state.area));
+                            StyleRefinement::default()
+                        }),
+                    )
+                })
+                .items([
+                    MenuItem::new("documentation", 0_u8, "Documentation")
+                        .content(div().h(px(36.)).child("Documentation")),
+                    MenuItem::new("blocks", 1, "Building blocks")
+                        .content(div().h(px(36.)).child("Building blocks").debug_selector(|| "fit-row".into())),
+                    MenuItem::new("navigation", 2, "Navigation")
+                        .content(div().h(px(36.)).child("Navigation")),
+                ])
+        }
+    }
+    let observed = Rc::new(Cell::new(None));
+    let observation = observed.clone();
+    let (_, cx) = cx.add_window_view(move |_, _| FitMenu { observed });
+    for _ in 0..3 {
+        draw(cx);
+    }
+    let state = observation.get().expect("Kept scrollbar must receive measured viewport facts");
+    assert_eq!(state.max_position.y, px(0.));
+    assert!(!state.has_overflow_y);
+    let row = cx.debug_bounds("fit-row").expect("Open menu row");
+    cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+    for _ in 0..3 {
+        draw(cx);
+    }
+    let state = observation.get().unwrap();
+    assert!(state.hovering);
+    assert_eq!(state.max_position.y, px(0.));
+    assert!(!state.has_overflow_y, "Interior padding must not create phantom overflow");
 }

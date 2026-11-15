@@ -1,4 +1,4 @@
-use crate::{Button, PopupAlign, PopupSide, Tooltip, TooltipOpenChangeReason};
+use crate::{Button, PopupAlign, PopupMotion, PopupSide, Tooltip, TooltipOpenChangeReason};
 use gpui::{App, Div, ElementId, IntoElement, Pixels, RenderOnce, StyleRefinement, Styled, Window};
 use std::time::Duration;
 
@@ -23,6 +23,7 @@ impl From<TooltipOpenChangeReason> for PreviewCardOpenChangeReason {
             TooltipOpenChangeReason::Escape => Self::Escape,
             TooltipOpenChangeReason::OutsidePress => Self::OutsidePress,
             TooltipOpenChangeReason::Disabled => Self::Disabled,
+            TooltipOpenChangeReason::GroupSwitch => unreachable!("PreviewCard does not participate in TooltipGroup"),
         }
     }
 }
@@ -37,6 +38,11 @@ impl PreviewCard {
         Self {
             inner: Tooltip::new(id, open).into_preview_card(),
         }
+    }
+    /// Configures surface presentation without changing hover or focus ownership.
+    pub fn motion(mut self, motion: PopupMotion) -> Self {
+        self.inner = self.inner.motion(motion);
+        self
     }
     pub fn trigger(mut self, trigger: Button) -> Self {
         self.inner = self.inner.trigger(trigger);

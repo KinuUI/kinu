@@ -1,7 +1,17 @@
 use crate::input::{TextCells, TextControl};
 use gpui::{
-    App, ElementId, IntoElement, RenderOnce, SharedString, StyleRefinement, Styled, Window,
+    App, ElementId, IntoElement, Pixels, RenderOnce, SharedString, StyleRefinement, Styled, Window,
 };
+use std::rc::Rc;
+
+/// Frame-local presentation facts for one cell in the numeric document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OtpSlotState {
+    pub index: usize,
+    pub length: usize,
+    pub active: bool,
+    pub focus_visible: bool,
+}
 
 /// A controlled numeric code edited as one native text document.
 #[derive(IntoElement)]
@@ -10,6 +20,9 @@ pub struct OtpField {
     length: usize,
     slot_style: StyleRefinement,
     slot_focus_visible: StyleRefinement,
+    slot_presentation: Option<Rc<dyn Fn(OtpSlotState) -> StyleRefinement>>,
+    slot_transition: Option<gpui::StyleTransition>,
+    caret_height: Option<Pixels>,
 }
 impl OtpField {
     pub fn new(id: impl Into<ElementId>, value: impl Into<SharedString>, length: usize) -> Self {
@@ -27,6 +40,9 @@ impl OtpField {
             length,
             slot_style: StyleRefinement::default(),
             slot_focus_visible: StyleRefinement::default(),
+            slot_presentation: None,
+            slot_transition: None,
+            caret_height: None,
         }
     }
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -59,6 +75,31 @@ impl OtpField {
         change: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.control = self.control.on_change(change);
+        self
+    }
+    /// Styles individual cells without creating additional text editors.
+    pub fn slot_presentation(
+        mut self,
+        style: impl Fn(OtpSlotState) -> StyleRefinement + 'static,
+    ) -> Self {
+        self.slot_presentation = Some(Rc::new(style));
+        self
+    }
+    pub fn slot_transition(mut self, transition: gpui::StyleTransition) -> Self {
+        self.slot_transition = Some(transition);
+        self
+    }
+    pub fn caret_height(mut self, height: Pixels) -> Self {
+        assert!(
+            height > gpui::px(0.),
+            "OtpField caret height must be positive; received {height:?}"
+        );
+        self.caret_height = Some(height);
+        self
+    }
+    /// Sets selection ink independently of the controlled document's selection.
+    pub fn selection_color(mut self, color: impl Into<gpui::Hsla>) -> Self {
+        self.control = self.control.selection_color(color);
         self
     }
 }
@@ -96,6 +137,9 @@ impl RenderOnce for OtpField {
                 length: self.length,
                 style: self.slot_style,
                 focus_visible: self.slot_focus_visible,
+                presentation: self.slot_presentation,
+                transition: self.slot_transition,
+                caret_height: self.caret_height,
             })
             .render(window, cx)
     }

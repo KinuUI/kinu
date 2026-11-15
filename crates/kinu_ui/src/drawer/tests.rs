@@ -11,6 +11,8 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc, time::Duration};
 
 struct Harness {
     open: bool,
+    snap_config: Option<(Vec<DrawerSnapPoint>, Option<DrawerSnapPoint>)>,
+    snap_requests: Vec<Option<DrawerSnapPoint>>,
     accept: bool,
     shown: bool,
     edge: DrawerEdge,
@@ -25,6 +27,8 @@ impl Harness {
     fn new(cx: &mut Context<Self>) -> Self {
         Self {
             open: false,
+            snap_config: None,
+            snap_requests: Vec::new(),
             accept: true,
             shown: true,
             edge: DrawerEdge::Bottom,
@@ -133,18 +137,31 @@ impl Render for Harness {
             .h(px(300.))
             .p(px(80.));
         if self.shown {
-            root = root.child(
-                Drawer::new("settings", self.open)
-                    .edge(self.edge)
-                    .trigger(trigger)
-                    .content(content)
-                    .drag_handle(handle)
-                    .title("Settings")
-                    .description("Edit your preferences.")
-                    .on_open_change(move |open, reason, window, cx| {
-                        change(&(open, reason), window, cx)
-                    }),
-            );
+            let mut drawer = Drawer::new("settings", self.open)
+                .edge(self.edge)
+                .trigger(trigger)
+                .content(content)
+                .drag_handle(handle)
+                .title("Settings")
+                .description("Edit your preferences.")
+                .on_open_change(move |open, reason, window, cx| {
+                    change(&(open, reason), window, cx)
+                });
+            if let Some((points, active)) = &self.snap_config {
+                let change = cx.listener(|view, &active, _, cx| {
+                    view.snap_requests.push(active);
+                    if view.accept {
+                        if let Some((_, current)) = &mut view.snap_config {
+                            *current = active;
+                        }
+                    }
+                    cx.notify();
+                });
+                drawer = drawer
+                    .snap_points(points.clone(), *active)
+                    .on_snap_change(move |active, window, cx| change(&active, window, cx));
+            }
+            root = root.child(drawer);
         }
         root.child(outside)
     }
@@ -374,4 +391,222 @@ fn dropping_a_dragging_drawer_releases_its_pointer_capture(cx: &mut TestAppConte
     cx.run_until_parked();
     draw(cx);
     cx.update(|window, _| assert!(window.captured_hitbox().is_none()));
+}
+
+#[test]
+fn snap_resolution_uses_viewport_lengths_clamps_and_keeps_last_duplicate() {
+    let points = [
+        DrawerSnapPoint::Fraction(0.5),
+        DrawerSnapPoint::Length(px(200.).into()),
+        DrawerSnapPoint::Length(gpui::rems(2.).into()),
+        DrawerSnapPoint::Fraction(1.),
+    ];
+    let resolved = resolve_snaps(&points, px(400.), px(300.), px(16.));
+    assert_eq!(resolved.len(), 3);
+    assert_eq!(resolved[0].value, points[1]);
+    assert_eq!(resolved[0].offset, px(100.));
+    assert_eq!(resolved[1].offset, px(268.));
+    assert_eq!(resolved[2].offset, px(0.));
+    assert_eq!(
+        active_offset(&resolved, Some(points[0]), px(400.), px(300.), px(16.)),
+        px(100.)
+    );
+    assert_eq!(
+        active_offset(&resolved, None, px(400.), px(300.), px(16.)),
+        px(0.)
+    );
+    let resized = resolve_snaps(&points, px(800.), px(700.), px(20.));
+    assert_eq!(
+        active_offset(&resized, Some(points[0]), px(800.), px(700.), px(20.)),
+        px(300.)
+    );
+}
+#[test]
+fn snap_release_matches_projected_and_sequential_reference_decisions() {
+    let values = [
+        DrawerSnapPoint::Length(px(100.).into()),
+        DrawerSnapPoint::Length(px(300.).into()),
+        DrawerSnapPoint::Fraction(1.),
+    ];
+    let points = resolve_snaps(&values, px(600.), px(600.), px(16.));
+    assert_eq!(
+        choose_snap(
+            &points,
+            px(300.),
+            px(-10.),
+            -1.,
+            px(600.),
+            DrawerSnapMode::Projected
+        ),
+        Some(values[2])
+    );
+    assert_eq!(
+        choose_snap(
+            &points,
+            px(0.),
+            px(20.),
+            0.6,
+            px(600.),
+            DrawerSnapMode::Sequential
+        ),
+        Some(values[1])
+    );
+    assert_eq!(
+        choose_snap(
+            &points,
+            px(500.),
+            px(20.),
+            0.6,
+            px(600.),
+            DrawerSnapMode::Sequential
+        ),
+        None
+    );
+    assert_eq!(
+        choose_snap(
+            &points,
+            px(300.),
+            px(10.),
+            0.6,
+            px(600.),
+            DrawerSnapMode::Projected
+        ),
+        None
+    );
+    assert_eq!(
+        choose_snap(
+            &points,
+            px(300.),
+            px(20.),
+            0.,
+            px(600.),
+            DrawerSnapMode::Projected
+        ),
+        Some(values[1])
+    );
+}
+#[test]
+fn release_motion_uses_reference_velocity_bounds_and_duration_scalar() {
+    assert_eq!(release_duration(px(0.), 1.), None);
+    assert_eq!(release_duration(px(200.), 0.2), None);
+    assert!((release_duration(px(10.), 4.).unwrap().as_secs_f32() - 0.04).abs() < 0.00001);
+    assert!((release_duration(px(1000.), 0.3).unwrap().as_secs_f32() - 0.4).abs() < 0.00001);
+    assert!(release_duration(px(200.), 1.).unwrap() < release_duration(px(200.), 0.5).unwrap());
+}
+
+#[gpui::test]
+fn controlled_snap_drag_expands_collapses_and_dismisses(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, DrawerEdge::Bottom, 1.);
+    let compact = DrawerSnapPoint::Length(px(90.).into());
+    let full = DrawerSnapPoint::Length(px(180.).into());
+    view.update(cx, |view, cx| {
+        view.open = true;
+        view.snap_config = Some((vec![compact, full], Some(compact)));
+        cx.notify();
+    });
+    draw(cx);
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let compact_bounds = observed(&view, cx, "pane").unwrap();
+    assert!((compact_bounds.top() - (viewport.height - px(90.))).abs() < px(1.));
+    let start = begin(&view, cx);
+    cx.executor().advance_clock(Duration::from_millis(500));
+    let end = start - point(px(0.), px(80.));
+    move_pointer(cx, end);
+    release(cx, end);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.snap_requests.last().copied()),
+        Some(Some(full))
+    );
+    assert!(
+        (observed(&view, cx, "pane").unwrap().top() - (viewport.height - px(180.))).abs() < px(1.)
+    );
+    let start = begin(&view, cx);
+    cx.executor().advance_clock(Duration::from_millis(500));
+    let end = start + point(px(0.), px(90.));
+    move_pointer(cx, end);
+    release(cx, end);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.snap_requests.last().copied()),
+        Some(Some(compact))
+    );
+    let start = begin(&view, cx);
+    cx.executor().advance_clock(Duration::from_millis(500));
+    let end = start + point(px(0.), px(60.));
+    move_pointer(cx, end);
+    release(cx, end);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.snap_requests.last().copied()),
+        Some(None)
+    );
+    assert!(!view.read_with(cx, |view, _| view.open));
+}
+#[gpui::test]
+fn rejected_snap_change_returns_to_caller_owned_position(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, DrawerEdge::Bottom, 1.);
+    let compact = DrawerSnapPoint::Length(px(90.).into());
+    view.update(cx, |view, cx| {
+        view.open = true;
+        view.accept = false;
+        view.snap_config = Some((
+            vec![compact, DrawerSnapPoint::Length(px(180.).into())],
+            Some(compact),
+        ));
+        cx.notify();
+    });
+    draw(cx);
+    let before = observed(&view, cx, "pane").unwrap();
+    let start = begin(&view, cx);
+    cx.executor().advance_clock(Duration::from_millis(500));
+    let end = start - point(px(0.), px(80.));
+    move_pointer(cx, end);
+    release(cx, end);
+    assert_eq!(observed(&view, cx, "pane").unwrap(), before);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.snap_config.as_ref().unwrap().1),
+        Some(compact)
+    );
+}
+
+#[gpui::test]
+fn open_drawer_with_no_active_snap_keeps_full_surface_accessible_and_interactive(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = setup(cx, DrawerEdge::Bottom, 1.);
+    cx.update(|window, _| window.simulate_a11y_activation().expect("AX activation"));
+    view.update(cx, |view, cx| {
+        view.open = true;
+        view.snap_config = Some((
+            vec![
+                DrawerSnapPoint::Length(px(90.).into()),
+                DrawerSnapPoint::Length(px(180.).into()),
+            ],
+            None,
+        ));
+        cx.notify();
+    });
+    draw(cx);
+    let viewport = cx.update(|window, _| window.viewport_size());
+    let pane = observed(&view, cx, "pane").expect("Open drawer surface");
+    assert!((pane.top() - (viewport.height - px(180.))).abs() < px(1.));
+    let json = cx.update(|window, _| window.debug_a11y_tree_json().expect("AX tree"));
+    let tree: AccessibilityTree =
+        gpui::private::serde_json::from_str(&json).expect("valid AX tree");
+    assert!(
+        tree.nodes.values().any(
+            |node| node.aria.role == "Dialog" && node.aria.label.as_deref() == Some("Settings")
+        )
+    );
+    click(&view, cx, "input");
+    let input = view.read_with(cx, |view, _| view.input_focus.clone());
+    cx.update(|window, _| assert!(input.is_focused(window)));
+    let glyph = native_bounds(cx);
+    assert!(
+        pane.intersects(&glyph),
+        "Native input geometry remains in the visible drawer"
+    );
+    key(cx, "tab");
+    cx.update(|window, _| assert!(!input.is_focused(window)));
+    key(cx, "shift-tab");
+    cx.update(|window, _| assert!(input.is_focused(window)));
+    assert!(view.read_with(cx, |view, _| view.open));
 }
