@@ -30,18 +30,6 @@ mod both_example {
 }
 mod fade_example {
     include!("../src/previews/scroll_area/fade.rs");
-    #[test]
-    fn fade_distances_follow_both_edges_and_cap_at_forty_pixels() {
-        let mut state = ScrollAreaState::default();
-        state.max_position.y = px(200.);
-        assert_eq!(fade_lengths(px(192.), &state), (px(0.), px(40.)));
-        state.position.y = px(20.);
-        assert_eq!(fade_lengths(px(192.), &state), (px(20.), px(40.)));
-        state.position.y = px(170.);
-        assert_eq!(fade_lengths(px(192.), &state), (px(40.), px(30.)));
-        state.position.y = px(200.);
-        assert_eq!(fade_lengths(px(192.), &state), (px(40.), px(0.)));
-    }
 }
 fn frame(cx: &mut VisualTestContext) {
     for _ in 0..3 {
@@ -124,7 +112,7 @@ fn displayed_sources_and_anatomy_compile_as_independent_files() {
             "preview_",
         ] {
             assert!(
-                !source.contains(forbidden),
+                !view::source_without_public_icon_import(source).contains(forbidden),
                 "Unexpected host dependency: {forbidden}"
             );
         }
@@ -347,4 +335,201 @@ fn fade_uses_its_own_background_and_unmasked_root_focus_outline(cx: &mut TestApp
             assert_eq!(outline.bounds.size.height.0, 196. * scale);
         });
     }
+}
+
+#[test]
+fn distributed_scroll_area_accepts_the_public_fade_utility() {
+    use gpui::{IntoElement, ParentElement, Styled};
+    let _render_example = |window: &mut gpui::Window, cx: &mut gpui::App| {
+        let viewport = kinu_ui::ScrollAreaViewport::new()
+            .scroll_fade(kinu_ui::ScrollFade::new(Axis::Vertical, px(48.)))
+            .child(gpui::div().h(px(720.)).child("Page content"));
+        kinu_gallery::ui::scroll_area::scroll_area(
+            "scrollable-page", viewport, kinu_ui::ScrollAreaAxes::Vertical, window, cx,
+        )
+        .w(px(320.))
+        .h(px(240.))
+        .into_any_element()
+    };
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn native_metal_scroll_fade_masks_content_and_preserves_true_edges() -> anyhow::Result<()> {
+    use gpui::{
+        AppContext, Context, HeadlessAppContext, IntoElement, ParentElement,
+        PlatformHeadlessRenderer, Render, ScrollHandle, Styled, Window, div, size,
+    };
+    use kinu_ui::{ScrollArea, ScrollAreaAxes, ScrollAreaThumb, ScrollAreaViewport, ScrollFade};
+
+    #[derive(Clone, Copy, Debug)]
+    enum Surface {
+        Primitive,
+        Canonical,
+    }
+    struct Sample {
+        surface: Surface,
+        fade: ScrollFade,
+        content_height: gpui::Pixels,
+        handle: ScrollHandle,
+    }
+    impl Render for Sample {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let content = div()
+                .w_full()
+                .h(self.content_height)
+                .flex_none()
+                .bg(gpui::rgb(0xff0000));
+            let area = match self.surface {
+                Surface::Primitive => ScrollArea::new(
+                    "sample",
+                    ScrollAreaViewport::new()
+                        .axes(ScrollAreaAxes::Vertical)
+                        .scroll_fade(self.fade)
+                        .child(content),
+                )
+                .track_scroll(&self.handle)
+                .w(px(80.))
+                .h(px(100.))
+                .bg(gpui::rgb(0x0000ff))
+                .scrollbar(
+                    kinu_ui::ScrollAreaScrollbar::new(
+                        Axis::Vertical,
+                        ScrollAreaThumb::new().w_full().bg(gpui::rgb(0x00ff00)),
+                    )
+                    .w(px(8.)),
+                )
+                .into_any_element(),
+                Surface::Canonical => kinu_gallery::ui::scroll_area::scroll_area(
+                    "sample",
+                    ScrollAreaViewport::new().scroll_fade(self.fade).child(content),
+                    ScrollAreaAxes::Vertical,
+                    window,
+                    cx,
+                )
+                .track_scroll(&self.handle)
+                .w(px(80.))
+                .h(px(100.))
+                .bg(gpui::rgb(0x0000ff))
+                .into_any_element(),
+            };
+            div().size_full().bg(gpui::black()).p(px(20.)).child(area)
+        }
+    }
+
+    let mut cx = HeadlessAppContext::with_platform(
+        std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
+        std::sync::Arc::new(()),
+        || {
+            Ok(Some(
+                Box::new(gpui_apple::metal_renderer::MetalHeadlessRenderer::new())
+                    as Box<dyn PlatformHeadlessRenderer>,
+            ))
+        },
+    );
+    cx.update(|cx| {
+        kinu_gallery_theme::install(cx).unwrap();
+        cx.set_reduce_motion(true);
+    });
+    for surface in [Surface::Primitive, Surface::Canonical] {
+        for (fade_index, fade) in [
+            ScrollFade::new(Axis::Vertical, px(48.)),
+            ScrollFade::overflow_extent(Axis::Vertical, px(48.)),
+        ].into_iter().enumerate() {
+            for content_height in [100., 300.] {
+                let handle = ScrollHandle::new();
+                let window = cx.open_window(size(px(160.), px(160.)), |_, cx| {
+                    cx.new(|_| Sample {
+                        surface,
+                        fade,
+                        content_height: px(content_height),
+                        handle: handle.clone(),
+                    })
+                })?;
+                for offset in [0., 100., 200.] {
+                    cx.update_window(window.into(), |view, window, cx| {
+                        handle.set_offset(point(px(0.), px(-offset)));
+                        cx.notify(view.entity_id());
+                        window.draw(cx).clear(cx);
+                    })?;
+                    cx.run_until_parked();
+                    for _ in 0..3 {
+                        cx.update_window(window.into(), |_, window, cx| {
+                            window.draw(cx).clear(cx);
+                        })?;
+                        cx.run_until_parked();
+                    }
+                    let image = cx.capture_screenshot(window.into())?;
+                    image.save(format!(
+                        "/tmp/kinu-quality-scroll-{surface:?}-{fade_index}-{content_height}-{offset}.png"
+                    ))?;
+                    let scale =
+                        cx.update_window(window.into(), |_, window, _| window.scale_factor())?;
+                    let bounds = handle.bounds();
+                    let sample = |x: gpui::Pixels, y: gpui::Pixels| {
+                        image
+                            .get_pixel((f32::from(x) * scale) as u32, (f32::from(y) * scale) as u32)
+                            .0
+                    };
+                    let top = sample(bounds.center().x, bounds.top() + px(1.5));
+                    let middle = sample(bounds.center().x, bounds.center().y);
+                    let bottom = sample(bounds.center().x, bounds.bottom() - px(1.5));
+                    let red = |pixel: [u8; 4]| pixel[0] >= 245 && pixel[1] <= 5 && pixel[2] <= 5;
+                    let faded = |pixel: [u8; 4]| pixel[0] < 200 && pixel[1] <= 5 && pixel[2] > 25;
+                    assert!(
+                        red(middle),
+                        "Unmasked middle: {surface:?} {fade:?} {middle:?}"
+                    );
+                    let maximum = f32::from(handle.max_offset().y);
+                    let actual = -f32::from(handle.offset().y);
+                    if maximum == 0. {
+                        assert!(
+                            red(top) && red(bottom),
+                            "No overflow must remain opaque: {surface:?} {top:?} {bottom:?}"
+                        );
+                    } else {
+                        assert_eq!(
+                            red(top),
+                            actual == 0.,
+                            "True start: {surface:?} {fade:?} {actual} {top:?}"
+                        );
+                        assert_eq!(
+                            red(bottom),
+                            actual == maximum,
+                            "True end: {surface:?} {fade:?} {actual} {bottom:?}"
+                        );
+                        if actual > 0. {
+                            assert!(
+                                faded(top),
+                                "Start fades into the real blue surface: {surface:?} {top:?}"
+                            );
+                        }
+                        if actual < maximum {
+                            assert!(
+                                faded(bottom),
+                                "End fades into the real blue surface: {surface:?} {bottom:?}"
+                            );
+                        }
+                        // The green, always-opaque thumb is explicitly configured only on
+                        // Primitive. Canonical uses its shared hover/idle visibility rules.
+                        if matches!(surface, Surface::Primitive) && actual > 0. && actual < maximum {
+                            let thumb = sample(bounds.right() - px(5.), bounds.top() + px(38.));
+                            assert!(
+                                thumb[0] <= 5 && thumb[1] >= 245 && thumb[2] <= 5,
+                                "Scrollbar remains fully opaque where content fades: {surface:?} {thumb:?}"
+                            );
+                        }
+                        if matches!(surface, Surface::Primitive) && actual == maximum {
+                            let thumb = sample(bounds.right() - px(5.), bounds.bottom() - px(5.));
+                            assert!(
+                                thumb[0] <= 5 && thumb[1] >= 245 && thumb[2] <= 5,
+                                "Scrollbar stays outside the content mask: {surface:?} {thumb:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }

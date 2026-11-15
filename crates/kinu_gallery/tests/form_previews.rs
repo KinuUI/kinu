@@ -127,7 +127,7 @@ fn displayed_source_and_anatomy_compile_as_independent_files() {
         "timer(",
     ] {
         assert!(
-            !VALIDATION_SOURCE.contains(forbidden),
+            !view::source_without_public_icon_import(VALIDATION_SOURCE).contains(forbidden),
             "Unexpected host dependency: {forbidden}"
         );
     }

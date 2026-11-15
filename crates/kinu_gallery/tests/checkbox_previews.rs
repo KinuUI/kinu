@@ -1,4 +1,5 @@
 use gpui::{Render, TestAppContext, VisualTestContext, point, px};
+use kinu_button_consumer::ui;
 use kinu_gallery::previews::checkbox::{BASIC_SOURCE, MIXED_SOURCE, basic::BasicCheckbox};
 use kinu_ui::{CheckState, ColorScheme};
 #[path = "support/view.rs"]
@@ -65,7 +66,7 @@ fn displayed_sources_and_anatomy_compile_without_gallery_dependencies() {
             "track_focus",
         ] {
             assert!(
-                !source.contains(forbidden),
+                !view::source_without_public_icon_import(source).contains(forbidden),
                 "Unexpected host dependency: {forbidden}"
             );
         }

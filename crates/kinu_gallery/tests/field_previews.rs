@@ -77,7 +77,7 @@ fn displayed_sources_and_anatomy_compile_as_complete_independent_files() {
             "preview_",
         ] {
             assert!(
-                !source.contains(forbidden),
+                !view::source_without_public_icon_import(source).contains(forbidden),
                 "Unexpected host dependency: {forbidden}"
             );
         }

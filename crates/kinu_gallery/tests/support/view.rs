@@ -128,3 +128,45 @@ pub fn text_context(cx: &TestAppContext) -> TestAppContext {
         std::sync::Arc::new(RasterizedTestTextSystem),
     )
 }
+
+/// Removes only the public icon utility import before checking for hidden host dependencies.
+/// All other crate-relative imports and references remain visible to the caller's checks.
+pub fn source_without_public_icon_import(source: &str) -> String {
+    source
+        .lines()
+        .filter(|line| line.trim() != "use crate::ui::icon::{Icon, IconName};")
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Parses the same single settings file distributed to applications.
+pub fn theme_palette() -> kinu_gallery::theme::ThemePalette {
+    kinu_gallery::theme::load(
+        include_str!("../../../../registry/theme.toml"),
+        "registry/theme.toml",
+    )
+    .expect("Valid application theme fixture")
+}
+pub fn install_theme(cx: &mut gpui::App) {
+    theme_palette().apply(cx);
+}
+pub fn tokens() -> kinu_gallery::ui::utils::presentation::ComponentTheme {
+    kinu_gallery::ui::utils::presentation::ComponentTheme::from_palette(&theme_palette())
+}
+
+/// Compares rendered color channels across equivalent HSL and OKLCH representations.
+#[track_caller]
+pub fn assert_color_rgba(actual: gpui::Hsla, expected: gpui::Rgba) {
+    let actual = actual.to_rgb();
+    for (actual_channel, expected_channel) in [
+        (actual.r, expected.r),
+        (actual.g, expected.g),
+        (actual.b, expected.b),
+        (actual.a, expected.a),
+    ] {
+        assert!(
+            (actual_channel - expected_channel).abs() < 0.00001,
+            "Rendered color differs: actual={actual:?}, expected={expected:?}"
+        );
+    }
+}

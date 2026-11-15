@@ -1,0 +1,634 @@
+{
+  "luma": {
+    "checkbox": {
+      "size": 16.0,
+      "radius": "5.0",
+      "ring_width": 3.0,
+      "ring_alpha": 0.3,
+      "shadow": false,
+      "fill": "opaque90",
+      "transparent_border": true
+    },
+    "switch": {
+      "sizes": {
+        "default": {
+          "width": 44.0,
+          "height": 20.0,
+          "thumb_width": 24.0,
+          "thumb_height": 16.0,
+          "checked_offset": 16.0,
+          "unchecked_offset": 0.0
+        },
+        "sm": {
+          "width": 28.0,
+          "height": 16.0,
+          "thumb_width": 16.0,
+          "thumb_height": 12.0,
+          "checked_offset": 8.0,
+          "unchecked_offset": 0.0
+        }
+      },
+      "border_width": 2.0,
+      "ring_width": 3.0,
+      "ring_alpha": 0.3,
+      "checked_border": true,
+      "unchecked_border_alpha": 0.0,
+      "fill_light": 0.9,
+      "fill_dark": 0.9,
+      "rounded": "rounded-full",
+      "shadow": false,
+      "thumb_shadow": true
+    },
+    "toggle": {
+      "sizes": {
+        "default": {
+          "height": 36.0,
+          "min_width": 36.0,
+          "padding": 12.0,
+          "icon_padding_left": 10.0,
+          "icon_padding_right": 10.0,
+          "font_size": 14.0,
+          "icon_size": 16.0
+        },
+        "sm": {
+          "height": 32.0,
+          "min_width": 32.0,
+          "padding": 12.0,
+          "icon_padding_left": 8.0,
+          "icon_padding_right": 8.0,
+          "font_size": 14.0,
+          "icon_size": 16.0
+        },
+        "lg": {
+          "height": 40.0,
+          "min_width": 40.0,
+          "padding": 16.0,
+          "icon_padding_left": 12.0,
+          "icon_padding_right": 12.0,
+          "font_size": 14.0,
+          "icon_size": 16.0
+        }
+      },
+      "gap": 4.0,
+      "font_size": 14.0,
+      "weight": 500.0,
+      "radius": "theme.radius_3xl()",
+      "ring_width": 3.0,
+      "ring_alpha": 0.3,
+      "uppercase": false
+    }
+  },
+  "sera": {
+    "checkbox": {
+      "size": 18.0,
+      "radius": "0.0",
+      "ring_width": 2.0,
+      "ring_alpha": 0.3,
+      "shadow": false,
+      "fill": "transparent",
+      "transparent_border": false
+    },
+    "switch": {
+      "sizes": {
+        "default": {
+          "width": 33.0,
+          "height": 18.0,
+          "thumb_width": 14.0,
+          "thumb_height": 14.0,
+          "checked_offset": 16.0,
+          "unchecked_offset": 1.0
+        },
+        "sm": {
+          "width": 25.0,
+          "height": 14.0,
+          "thumb_width": 10.0,
+          "thumb_height": 10.0,
+          "checked_offset": 12.0,
+          "unchecked_offset": 1.0
+        }
+      },
+      "border_width": 1.0,
+      "ring_width": 2.0,
+      "ring_alpha": 0.3,
+      "checked_border": true,
+      "unchecked_border_alpha": 0.5,
+      "fill_light": 1.0,
+      "fill_dark": 1.0,
+      "rounded": "rounded-none",
+      "shadow": false,
+      "thumb_shadow": false
+    },
+    "toggle": {
+      "sizes": {
+        "default": {
+          "height": 40.0,
+          "min_width": 40.0,
+          "padding": 24.0,
+          "icon_padding_left": 16.0,
+          "icon_padding_right": 16.0,
+          "font_size": 12.0,
+          "icon_size": 14.0
+        },
+        "sm": {
+          "height": 36.0,
+          "min_width": 36.0,
+          "padding": 16.0,
+          "icon_padding_left": 12.0,
+          "icon_padding_right": 12.0,
+          "font_size": 12.0,
+          "icon_size": 14.0
+        },
+        "lg": {
+          "height": 44.0,
+          "min_width": 44.0,
+          "padding": 32.0,
+          "icon_padding_left": 20.0,
+          "icon_padding_right": 20.0,
+          "font_size": 12.0,
+          "icon_size": 14.0
+        }
+      },
+      "gap": 6.0,
+      "font_size": 12.0,
+      "weight": 600.0,
+      "radius": "0.0",
+      "ring_width": 3.0,
+      "ring_alpha": 0.3,
+      "uppercase": true
+    }
+  },
+  "vega": {
+    "checkbox": {
+      "size": 16.0,
+      "radius": "4.0",
+      "ring_width": 3.0,
+      "ring_alpha": 0.5,
+      "shadow": true,
+      "fill": "dark30",
+      "transparent_border": false
+    },
+    "switch": {
+      "sizes": {
+        "default": {
+          "width": 32.0,
+          "height": 18.4,
+          "thumb_width": 16.0,
+          "thumb_height": 16.0,
+          "checked_offset": 14.0,
+          "unchecked_offset": 0.0
+        },
+        "sm": {
+          "width": 24.0,
+          "height": 14.0,
+          "thumb_width": 12.0,
+          "thumb_height": 12.0,
+          "checked_offset": 10.0,
+          "unchecked_offset": 0.0
+        }
+      },
+      "border_width": 1.0,
+      "ring_width": 3.0,
+      "ring_alpha": 0.5,
+      "checked_border": false,
+      "unchecked_border_alpha": 0.0,
+      "fill_light": 1.0,
+      "fill_dark": 0.8,
+      "rounded": "rounded-full",
+      "shadow": true,
+      "thumb_shadow": false
+    },
+    "toggle": {
+      "sizes": {
+        "default": {
+          "height": 36.0,
+          "min_width": 36.0,
+          "padding": 10.0,
+          "icon_padding_left": 8.0,
+          "icon_padding_right": 8.0,
+          "font_size": 14.0,
+          "icon_size": 16.0
+        },
+        "sm": {
+          "height": 32.0,
+          "min_width": 32.0,
+          "padding": 10.0,
+          "icon_padding_left": 6.0,
+          "icon_padding_right": 6.0,
+          "font_size": 14.0,
+          "icon_size": 16.0
+        },
+        "lg": {
+          "height": 40.0,
+          "min_width": 40.0,
+          "padding": 10.0,
+          "icon_padding_left": 8.0,
+          "icon_padding_right": 8.0,
+          "font_size": 14.0,
+          "icon_size": 16.0
+        }
+      },
+      "gap": 4.0,
+      "font_size": 14.0,
+      "weight": 500.0,
+      "radius": "theme.radius_md()",
+      "ring_width": 3.0,
+      "ring_alpha": 0.5,
+      "uppercase": false
+    }
+  },
+  "rhea": {
+    "checkbox": {
+      "size": 16.0,
+      "radius": "5.0",
+      "ring_width": 3.0,
+      "ring_alpha": 0.3,
+      "shadow": false,
+      "fill": "opaque90",
+      "transparent_border": true
+    },
+    "switch": {
+      "sizes": {
+        "default": {
+          "width": 32.0,
+          "height": 20.0,
+          "thumb_width": 16.0,
+          "thumb_height": 16.0,
+          "checked_offset": 12.0,
+          "unchecked_offset": 0.0
+        },
+        "sm": {
+          "width": 24.0,
+          "height": 16.0,
+          "thumb_width": 12.0,
+          "thumb_height": 12.0,
+          "checked_offset": 8.0,
+          "unchecked_offset": 0.0
+        }
+      },
+      "border_width": 2.0,
+      "ring_width": 3.0,
+      "ring_alpha": 0.3,
+      "checked_border": true,
+      "unchecked_border_alpha": 0.0,
+      "fill_light": 0.9,
+      "fill_dark": 0.9,
+      "rounded": "rounded-2xl",
+      "shadow": false,
+      "thumb_shadow": true
+    },
+    "toggle": {
+      "sizes": {
+        "default": {
+          "height": 32.0,
+          "min_width": 32.0,
+          "padding": 10.0,
+          "icon_padding_left": 8.0,
+          "icon_padding_right": 8.0,
+          "font_size": 14.0,
+          "icon_size": 16.0
+        },
+        "sm": {
+          "height": 28.0,
+          "min_width": 28.0,
+          "padding": 10.0,
+          "icon_padding_left": 6.0,
+          "icon_padding_right": 6.0,
+          "font_size": 14.0,
+          "icon_size": 16.0
+        },
+        "lg": {
+          "height": 36.0,
+          "min_width": 36.0,
+          "padding": 10.0,
+          "icon_padding_left": 8.0,
+          "icon_padding_right": 8.0,
+          "font_size": 14.0,
+          "icon_size": 16.0
+        }
+      },
+      "gap": 4.0,
+      "font_size": 14.0,
+      "weight": 500.0,
+      "radius": "theme.radius_2xl()",
+      "ring_width": 3.0,
+      "ring_alpha": 0.3,
+      "uppercase": false
+    }
+  },
+  "mira": {
+    "checkbox": {
+      "size": 16.0,
+      "radius": "4.0",
+      "ring_width": 2.0,
+      "ring_alpha": 0.3,
+      "shadow": false,
+      "fill": "dark30",
+      "transparent_border": false
+    },
+    "switch": {
+      "sizes": {
+        "default": {
+          "width": 28.0,
+          "height": 16.6,
+          "thumb_width": 14.0,
+          "thumb_height": 14.0,
+          "checked_offset": 12.0,
+          "unchecked_offset": 0.0
+        },
+        "sm": {
+          "width": 24.0,
+          "height": 14.0,
+          "thumb_width": 12.0,
+          "thumb_height": 12.0,
+          "checked_offset": 10.0,
+          "unchecked_offset": 0.0
+        }
+      },
+      "border_width": 1.0,
+      "ring_width": 2.0,
+      "ring_alpha": 0.3,
+      "checked_border": false,
+      "unchecked_border_alpha": 0.0,
+      "fill_light": 1.0,
+      "fill_dark": 0.8,
+      "rounded": "rounded-full",
+      "shadow": false,
+      "thumb_shadow": false
+    },
+    "toggle": {
+      "sizes": {
+        "default": {
+          "height": 28.0,
+          "min_width": 28.0,
+          "padding": 8.0,
+          "icon_padding_left": 6.0,
+          "icon_padding_right": 6.0,
+          "font_size": 12.0,
+          "icon_size": 16.0
+        },
+        "sm": {
+          "height": 24.0,
+          "min_width": 24.0,
+          "padding": 8.0,
+          "icon_padding_left": 6.0,
+          "icon_padding_right": 6.0,
+          "font_size": 10.0,
+          "icon_size": 12.0
+        },
+        "lg": {
+          "height": 32.0,
+          "min_width": 32.0,
+          "padding": 10.0,
+          "icon_padding_left": 8.0,
+          "icon_padding_right": 8.0,
+          "font_size": 12.0,
+          "icon_size": 16.0
+        }
+      },
+      "gap": 4.0,
+      "font_size": 12.0,
+      "weight": 500.0,
+      "radius": "theme.radius_md()",
+      "ring_width": 3.0,
+      "ring_alpha": 0.5,
+      "uppercase": false
+    }
+  },
+  "lyra": {
+    "checkbox": {
+      "size": 16.0,
+      "radius": "0.0",
+      "ring_width": 1.0,
+      "ring_alpha": 0.5,
+      "shadow": false,
+      "fill": "dark30",
+      "transparent_border": false
+    },
+    "switch": {
+      "sizes": {
+        "default": {
+          "width": 32.0,
+          "height": 18.4,
+          "thumb_width": 16.0,
+          "thumb_height": 16.0,
+          "checked_offset": 14.0,
+          "unchecked_offset": 0.0
+        },
+        "sm": {
+          "width": 24.0,
+          "height": 14.0,
+          "thumb_width": 12.0,
+          "thumb_height": 12.0,
+          "checked_offset": 10.0,
+          "unchecked_offset": 0.0
+        }
+      },
+      "border_width": 1.0,
+      "ring_width": 1.0,
+      "ring_alpha": 0.5,
+      "checked_border": false,
+      "unchecked_border_alpha": 0.0,
+      "fill_light": 1.0,
+      "fill_dark": 0.8,
+      "rounded": "rounded-full",
+      "shadow": false,
+      "thumb_shadow": false
+    },
+    "toggle": {
+      "sizes": {
+        "default": {
+          "height": 32.0,
+          "min_width": 32.0,
+          "padding": 10.0,
+          "icon_padding_left": 8.0,
+          "icon_padding_right": 8.0,
+          "font_size": 12.0,
+          "icon_size": 16.0
+        },
+        "sm": {
+          "height": 28.0,
+          "min_width": 28.0,
+          "padding": 10.0,
+          "icon_padding_left": 6.0,
+          "icon_padding_right": 6.0,
+          "font_size": 12.0,
+          "icon_size": 16.0
+        },
+        "lg": {
+          "height": 36.0,
+          "min_width": 36.0,
+          "padding": 10.0,
+          "icon_padding_left": 8.0,
+          "icon_padding_right": 8.0,
+          "font_size": 12.0,
+          "icon_size": 16.0
+        }
+      },
+      "gap": 4.0,
+      "font_size": 12.0,
+      "weight": 500.0,
+      "radius": "0.0",
+      "ring_width": 3.0,
+      "ring_alpha": 0.5,
+      "uppercase": false
+    }
+  },
+  "nova": {
+    "checkbox": {
+      "size": 16.0,
+      "radius": "4.0",
+      "ring_width": 3.0,
+      "ring_alpha": 0.5,
+      "shadow": false,
+      "fill": "dark30",
+      "transparent_border": false
+    },
+    "switch": {
+      "sizes": {
+        "default": {
+          "width": 32.0,
+          "height": 18.4,
+          "thumb_width": 16.0,
+          "thumb_height": 16.0,
+          "checked_offset": 14.0,
+          "unchecked_offset": 0.0
+        },
+        "sm": {
+          "width": 24.0,
+          "height": 14.0,
+          "thumb_width": 12.0,
+          "thumb_height": 12.0,
+          "checked_offset": 10.0,
+          "unchecked_offset": 0.0
+        }
+      },
+      "border_width": 1.0,
+      "ring_width": 3.0,
+      "ring_alpha": 0.5,
+      "checked_border": false,
+      "unchecked_border_alpha": 0.0,
+      "fill_light": 1.0,
+      "fill_dark": 0.8,
+      "rounded": "rounded-full",
+      "shadow": false,
+      "thumb_shadow": false
+    },
+    "toggle": {
+      "sizes": {
+        "default": {
+          "height": 32.0,
+          "min_width": 32.0,
+          "padding": 10.0,
+          "icon_padding_left": 8.0,
+          "icon_padding_right": 8.0,
+          "font_size": 14.0,
+          "icon_size": 16.0
+        },
+        "sm": {
+          "height": 28.0,
+          "min_width": 28.0,
+          "padding": 10.0,
+          "icon_padding_left": 6.0,
+          "icon_padding_right": 6.0,
+          "font_size": 12.8,
+          "icon_size": 14.0
+        },
+        "lg": {
+          "height": 36.0,
+          "min_width": 36.0,
+          "padding": 10.0,
+          "icon_padding_left": 8.0,
+          "icon_padding_right": 8.0,
+          "font_size": 14.0,
+          "icon_size": 16.0
+        }
+      },
+      "gap": 4.0,
+      "font_size": 14.0,
+      "weight": 500.0,
+      "radius": "theme.radius_lg()",
+      "ring_width": 3.0,
+      "ring_alpha": 0.5,
+      "uppercase": false
+    }
+  },
+  "maia": {
+    "checkbox": {
+      "size": 16.0,
+      "radius": "6.0",
+      "ring_width": 3.0,
+      "ring_alpha": 0.5,
+      "shadow": false,
+      "fill": "dark30",
+      "transparent_border": false
+    },
+    "switch": {
+      "sizes": {
+        "default": {
+          "width": 32.0,
+          "height": 18.4,
+          "thumb_width": 16.0,
+          "thumb_height": 16.0,
+          "checked_offset": 14.0,
+          "unchecked_offset": 0.0
+        },
+        "sm": {
+          "width": 24.0,
+          "height": 14.0,
+          "thumb_width": 12.0,
+          "thumb_height": 12.0,
+          "checked_offset": 10.0,
+          "unchecked_offset": 0.0
+        }
+      },
+      "border_width": 1.0,
+      "ring_width": 3.0,
+      "ring_alpha": 0.5,
+      "checked_border": false,
+      "unchecked_border_alpha": 0.0,
+      "fill_light": 1.0,
+      "fill_dark": 0.8,
+      "rounded": "rounded-full",
+      "shadow": false,
+      "thumb_shadow": false
+    },
+    "toggle": {
+      "sizes": {
+        "default": {
+          "height": 36.0,
+          "min_width": 36.0,
+          "padding": 12.0,
+          "icon_padding_left": 10.0,
+          "icon_padding_right": 10.0,
+          "font_size": 14.0,
+          "icon_size": 16.0
+        },
+        "sm": {
+          "height": 32.0,
+          "min_width": 32.0,
+          "padding": 12.0,
+          "icon_padding_left": 8.0,
+          "icon_padding_right": 8.0,
+          "font_size": 14.0,
+          "icon_size": 16.0
+        },
+        "lg": {
+          "height": 40.0,
+          "min_width": 40.0,
+          "padding": 16.0,
+          "icon_padding_left": 12.0,
+          "icon_padding_right": 12.0,
+          "font_size": 14.0,
+          "icon_size": 16.0
+        }
+      },
+      "gap": 4.0,
+      "font_size": 14.0,
+      "weight": 500.0,
+      "radius": "theme.radius_4xl()",
+      "ring_width": 3.0,
+      "ring_alpha": 0.5,
+      "uppercase": false
+    }
+  }
+}

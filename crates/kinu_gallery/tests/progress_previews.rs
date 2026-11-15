@@ -54,7 +54,7 @@ fn displayed_source_and_anatomy_compile_as_independent_files() {
         "preview_",
     ] {
         assert!(
-            !BASIC_SOURCE.contains(forbidden),
+            !view::source_without_public_icon_import(BASIC_SOURCE).contains(forbidden),
             "Unexpected host dependency: {forbidden}"
         );
     }

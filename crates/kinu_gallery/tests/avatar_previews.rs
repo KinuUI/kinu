@@ -53,7 +53,7 @@ fn displayed_source_and_anatomy_compile_independently() {
             "include_bytes!",
         ] {
             assert!(
-                !source.contains(forbidden),
+                !view::source_without_public_icon_import(source).contains(forbidden),
                 "Unexpected host dependency: {forbidden}"
             );
         }

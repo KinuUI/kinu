@@ -1,3 +1,9 @@
+#[path = "../../../../../../registry/icon.rs"]
+pub mod icon;
+pub mod ui {
+    pub use crate::icon;
+}
+
 #[path = "../../../../src/previews/accordion/anatomy.rs"]
 pub mod accordion_anatomy;
 #[path = "../../../../src/previews/accordion/basic.rs"]

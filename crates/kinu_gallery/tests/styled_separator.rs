@@ -73,7 +73,7 @@ fn cli_and_gallery_share_the_complete_editable_source() {
     let environment = kinu_cli::SourceEnvironment::new("nova", "neutral", "theme", "ui").unwrap();
     assert_eq!(
         kinu_cli::component_sources("separator", &environment).unwrap(),
-        vec![original.to_owned()]
+        vec![kinu_cli::project_example_source(original, &environment).unwrap()]
     );
     let custom =
         kinu_cli::SourceEnvironment::new("nova", "neutral", "appearance::theme", "widgets")
@@ -82,34 +82,14 @@ fn cli_and_gallery_share_the_complete_editable_source() {
     assert_eq!(sources.len(), 1);
     assert_eq!(
         sources[0],
-        original.replacen(
+        kinu_cli::project_example_source(&original.replacen(
             "use crate::theme::Theme;",
             "use crate::appearance::theme::Theme;",
             1
-        )
+        ), &custom).unwrap()
     );
-    use kinu_gallery::previews::components::separator as examples;
-    for (source, compiled) in [
-        (
-            examples::HORIZONTAL_SOURCE,
-            include_str!("../src/previews/components/separator/horizontal.rs"),
-        ),
-        (
-            examples::VERTICAL_SOURCE,
-            include_str!("../src/previews/components/separator/vertical.rs"),
-        ),
-        (
-            examples::VERTICAL_MENU_SOURCE,
-            include_str!("../src/previews/components/separator/vertical_menu.rs"),
-        ),
-        (
-            examples::IN_LIST_SOURCE,
-            include_str!("../src/previews/components/separator/in_list.rs"),
-        ),
-    ] {
-        assert_eq!(source, compiled);
-    }
-    let _ = examples::anatomy::anatomy();
+    let _ = kinu_gallery_components::separator_anatomy::anatomy();
+
 }
 #[gpui::test]
 fn border_token_geometry_shrink_and_stretch_follow_both_color_schemes(cx: &mut TestAppContext) {

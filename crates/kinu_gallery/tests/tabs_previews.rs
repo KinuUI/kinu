@@ -80,7 +80,7 @@ fn displayed_sources_and_anatomy_are_complete_compiled_files() {
             "preview_",
         ] {
             assert!(
-                !source.contains(forbidden),
+                !view::source_without_public_icon_import(source).contains(forbidden),
                 "Unexpected host dependency: {forbidden}"
             );
         }

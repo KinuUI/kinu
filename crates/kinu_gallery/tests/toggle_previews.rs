@@ -1,4 +1,5 @@
 use gpui::{Modifiers, MouseButton, Render, TestAppContext, VisualTestContext, point, px};
+use kinu_button_consumer::ui;
 use kinu_gallery::previews::toggle::{BASIC_SOURCE, basic::BasicToggle};
 use kinu_ui::ColorScheme;
 #[path = "support/view.rs"]
@@ -60,7 +61,7 @@ fn displayed_source_and_anatomy_compile_independently() {
         "track_focus",
     ] {
         assert!(
-            !BASIC_SOURCE.contains(forbidden),
+            !view::source_without_public_icon_import(BASIC_SOURCE).contains(forbidden),
             "Unexpected host dependency: {forbidden}"
         );
     }

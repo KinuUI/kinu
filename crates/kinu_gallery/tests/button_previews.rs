@@ -106,9 +106,7 @@ fn assert_label_inside(cx: &mut VisualTestContext) {
     );
 }
 #[gpui::test]
-fn basic_button_changes_surface_across_pointer_states_in_both_appearances(
-    cx: &mut TestAppContext,
-) {
+fn basic_button_changes_surface_across_pointer_states_in_both_appearances(cx: &mut TestAppContext) {
     let mut rendering_cx = text_context(cx);
     let cx = &mut rendering_cx;
     cx.update(|cx| ColorScheme::set_override(Some(ColorScheme::Light), cx));
@@ -244,7 +242,7 @@ fn displayed_sources_are_the_complete_compiled_preview_files() {
             "track_focus",
         ] {
             assert!(
-                !source.contains(forbidden),
+                !view::source_without_public_icon_import(source).contains(forbidden),
                 "Hidden gallery dependency: {forbidden}"
             );
         }
@@ -292,4 +290,21 @@ fn preview_constructors_need_no_gallery_or_focus_plumbing() {
     let _: fn() -> LoadingButton = LoadingButton::new;
     // The independent consumer is a dev dependency: normal gallery tests compile it.
     let _: fn() = kinu_button_consumer::run;
+}
+
+#[test]
+fn public_icon_import_exception_keeps_other_host_dependencies_visible() {
+    let source = "use crate::ui::icon::{Icon, IconName};\nuse crate::theme::Theme;\nuse super::Gallery;\ncrate::hidden();";
+    let checked = view::source_without_public_icon_import(source);
+    assert!(!checked.contains("use crate::ui::icon::{Icon, IconName};"));
+    assert!(checked.contains("use crate::theme::Theme;"));
+    assert!(checked.contains("super::Gallery"));
+    assert!(checked.contains("crate::hidden"));
+    for unapproved in [
+        "use crate::ui::icon::*;",
+        "use crate::ui::icon::{Icon, IconName, Hidden};",
+        "use crate::ui::icon::Icon;",
+    ] {
+        assert!(view::source_without_public_icon_import(unapproved).contains("crate::"));
+    }
 }

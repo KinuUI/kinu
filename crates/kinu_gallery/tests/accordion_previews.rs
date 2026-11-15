@@ -1,4 +1,5 @@
 use gpui::{Render, TestAppContext, VisualTestContext, point, px};
+use kinu_button_consumer::ui;
 #[path = "support/view.rs"]
 pub mod view;
 use kinu_gallery::previews::accordion::{BASIC_SOURCE, MULTIPLE_SOURCE, basic::BasicAccordion};
@@ -59,7 +60,7 @@ fn sources_are_complete_independent_files_and_compile_in_the_consumer() {
             "track_focus",
         ] {
             assert!(
-                !source.contains(forbidden),
+                !view::source_without_public_icon_import(source).contains(forbidden),
                 "Unexpected host dependency: {forbidden}"
             );
         }

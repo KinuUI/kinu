@@ -1,4 +1,5 @@
 use gpui::{Render, TestAppContext, VisualTestContext, point, px};
+use kinu_button_consumer::ui;
 use kinu_gallery::previews::toggle_group::{BASIC_SOURCE, MULTIPLE_SOURCE};
 use kinu_ui::{ColorScheme, Selection};
 #[path = "support/view.rs"]
@@ -68,7 +69,7 @@ fn displayed_sources_and_anatomy_are_complete_compiled_files() {
             "preview_",
         ] {
             assert!(
-                !source.contains(forbidden),
+                !view::source_without_public_icon_import(source).contains(forbidden),
                 "Unexpected host dependency: {forbidden}"
             );
         }

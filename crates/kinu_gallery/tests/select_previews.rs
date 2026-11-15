@@ -1,4 +1,5 @@
 use gpui::{Render, TestAppContext, VisualTestContext, point, px};
+use kinu_button_consumer::ui;
 use kinu_gallery::previews::select::{
     BASIC_SOURCE, GROUPED_SOURCE, MULTIPLE_SOURCE, OBJECT_VALUES_SOURCE,
 };
@@ -211,7 +212,7 @@ fn displayed_source_and_anatomy_compile_independently() {
             "track_focus",
         ] {
             assert!(
-                !source.contains(forbidden),
+                !view::source_without_public_icon_import(source).contains(forbidden),
                 "Unexpected host dependency: {forbidden}"
             );
         }

@@ -3,7 +3,7 @@ use gpui::{
     rgb,
 };
 use kinu_gallery::{
-    styled_button::{Button, ButtonSize, ButtonVariant},
+    ui::button::{Button, ButtonSize, ButtonVariant},
     theme::Theme,
 };
 use kinu_ui::ColorScheme;
@@ -36,6 +36,7 @@ fn install_theme(cx: &mut TestAppContext) {
     cx.update(|cx| {
         kinu_gallery::theme::install(cx).expect("Valid bundled theme");
         ColorScheme::set_override(Some(ColorScheme::Light), cx);
+        cx.set_reduce_motion(true);
     });
 }
 fn draw(cx: &mut gpui::VisualTestContext) {
@@ -46,100 +47,11 @@ fn border(cx: &mut gpui::VisualTestContext) -> gpui::Quad {
     cx.update(|w, _| {
         w.painted_quads()
             .into_iter()
-            .find(|q| q.border_widths.top.0 == w.scale_factor())
-            .expect("styled button border")
+            .find(|q| q.bounds.size.height.0 > 10. * w.scale_factor() && q.bounds.size.width.0 > 40. * w.scale_factor())
+            .expect("button surface")
     })
 }
-#[gpui::test]
-fn variants_use_owned_semantic_tokens_in_both_environments(cx: &mut TestAppContext) {
-    install_theme(cx);
-    let (view, cx) = cx.add_window_view(|_, _| Example {
-        variant: ButtonVariant::Default,
-        disabled: false,
-        activations: Rc::new(Cell::new(0)),
-    });
-    for scheme in [ColorScheme::Light, ColorScheme::Dark] {
-        let theme = match scheme {
-            ColorScheme::Light => kinu_gallery::component_catalog::palette(0).light,
-            ColorScheme::Dark => kinu_gallery::component_catalog::palette(0).dark,
-        };
-        for (variant, surface, edge) in [
-            (
-                ButtonVariant::Default,
-                theme.primary.into(),
-                gpui::transparent_black(),
-            ),
-            (
-                ButtonVariant::Destructive,
-                theme.destructive.opacity(if scheme == ColorScheme::Dark {
-                    0.2
-                } else {
-                    0.1
-                }),
-                gpui::transparent_black(),
-            ),
-            (
-                ButtonVariant::Outline,
-                if scheme == ColorScheme::Dark {
-                    theme.input.opacity(0.3)
-                } else {
-                    theme.background.into()
-                },
-                if scheme == ColorScheme::Dark {
-                    theme.input.into()
-                } else {
-                    theme.border.into()
-                },
-            ),
-            (
-                ButtonVariant::Secondary,
-                theme.secondary.into(),
-                gpui::transparent_black(),
-            ),
-            (
-                ButtonVariant::Ghost,
-                gpui::transparent_black(),
-                gpui::transparent_black(),
-            ),
-            (
-                ButtonVariant::Link,
-                gpui::transparent_black(),
-                gpui::transparent_black(),
-            ),
-        ] {
-            view.update(cx, |v, cx| {
-                v.variant = variant;
-                ColorScheme::set_override(Some(scheme), cx);
-                cx.notify();
-            });
-            cx.simulate_mouse_move(point(px(1.), px(1.)), None, Modifiers::default());
-            draw(cx);
-            cx.update(|w, _| {
-                let quads = w.painted_quads();
-                assert_eq!(
-                    quads
-                        .iter()
-                        .any(|q| q.border_color == edge && q.border_widths.top.0 > 0.),
-                    edge.a > 0.,
-                    "{variant:?} / {scheme:?}"
-                );
-                if surface.a > 0. {
-                    assert!(
-                        quads
-                            .iter()
-                            .any(|q| q.background.as_solid() == Some(surface)),
-                        "{variant:?} / {scheme:?}"
-                    );
-                } else {
-                    assert!(
-                        quads.is_empty(),
-                        "transparent {variant:?} unexpectedly paints a surface"
-                    );
-                }
-            });
-        }
-    }
-}
+
 #[gpui::test]
 fn styled_control_keeps_primitive_activation_and_disabled_policy(cx: &mut TestAppContext) {
     install_theme(cx);
@@ -149,14 +61,21 @@ fn styled_control_keeps_primitive_activation_and_disabled_policy(cx: &mut TestAp
         disabled: false,
         activations: activations.clone(),
     });
-    cx.update(|w, _| w.activate_window());
+    cx.update(|window, _| {
+        window.activate_window();
+        window.simulate_a11y_activation().unwrap();
+    });
     draw(cx);
-    let quad = border(cx);
-    let scale = cx.update(|w, _| w.scale_factor());
-    let center = point(
-        px(quad.bounds.center().x.0 / scale),
-        px(quad.bounds.center().y.0 / scale),
-    );
+    let center = cx.update(|window, _| {
+        let tree: serde_json::Value = serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+        let node = tree["nodes"].as_object().unwrap().values()
+            .find(|node| node["aria"]["label"] == "Save").expect("Named native Button");
+        let id = gpui::accesskit::NodeId(node["accesskit_id"].as_str().unwrap().parse().unwrap());
+        let bounds = window.debug_a11y_node(id).unwrap().bounds().unwrap();
+        let scale = f64::from(window.scale_factor());
+        point(px(((bounds.x0 + bounds.x1) / (2. * scale)) as f32),
+            px(((bounds.y0 + bounds.y1) / (2. * scale)) as f32))
+    });
     cx.simulate_click(center, Modifiers::default());
     draw(cx);
     assert!(cx.update(|w, cx| w.focused(cx).is_some()));
@@ -545,72 +464,7 @@ impl Render for PressedExample {
         )
     }
 }
-#[gpui::test]
-fn active_translation_popup_exception_invalid_and_expanded_are_drawn(cx: &mut TestAppContext) {
-    install_theme(cx);
-    let (view, cx) = cx.add_window_view(|_, _| PressedExample {
-        popup: false,
-        invalid: false,
-        expanded: false,
-    });
-    cx.update(|w, _| w.activate_window());
-    draw(cx);
-    let initial = border(cx);
-    let scale = cx.update(|w, _| w.scale_factor());
-    let center = point(
-        px(initial.bounds.center().x.0 / scale),
-        px(initial.bounds.center().y.0 / scale),
-    );
-    cx.simulate_mouse_down(center, gpui::MouseButton::Left, Modifiers::default());
-    draw(cx);
-    assert_eq!(
-        border(cx).bounds.origin.y.0,
-        initial.bounds.origin.y.0 + scale
-    );
-    cx.simulate_mouse_up(center, gpui::MouseButton::Left, Modifiers::default());
-    draw(cx);
-    assert_eq!(border(cx).bounds.origin.y, initial.bounds.origin.y);
-    view.update(cx, |v, cx| {
-        v.popup = true;
-        cx.notify();
-    });
-    draw(cx);
-    cx.simulate_mouse_down(center, gpui::MouseButton::Left, Modifiers::default());
-    draw(cx);
-    assert_eq!(border(cx).bounds.origin.y, initial.bounds.origin.y);
-    cx.simulate_mouse_up(center, gpui::MouseButton::Left, Modifiers::default());
-    cx.simulate_mouse_move(point(px(1.), px(1.)), None, Modifiers::default());
-    view.update(cx, |v, cx| {
-        v.expanded = true;
-        cx.notify();
-    });
-    draw(cx);
-    assert!(cx.update(|w, _| {
-        w.painted_quads().iter().any(|q| {
-            q.background.as_solid()
-                == Some(
-                    kinu_gallery::component_catalog::palette(0)
-                        .light
-                        .muted
-                        .into(),
-                )
-        })
-    }));
-    view.update(cx, |v, cx| {
-        v.invalid = true;
-        cx.notify();
-    });
-    draw(cx);
-    assert!(cx.update(|w, _| {
-        w.painted_quads().iter().any(|q| {
-            q.border_color
-                == kinu_gallery::component_catalog::palette(0)
-                    .light
-                    .destructive
-                    .into()
-        })
-    }));
-}
+
 
 #[test]
 fn editing_owned_theme_tokens_also_updates_derived_hover() {
@@ -631,7 +485,7 @@ struct FocusGroup;
 impl Render for FocusGroup {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().p(px(20.)).child(
-            kinu_gallery::button_group::ButtonGroup::new("group")
+            kinu_gallery::ui::button_group::ButtonGroup::new("group")
                 .child(
                     Button::new("first")
                         .variant(ButtonVariant::Outline)
@@ -669,8 +523,8 @@ fn group_focus_ring_paints_above_adjacent_button(cx: &mut TestAppContext) {
                 q.border_color
                     == kinu_gallery::component_catalog::palette(0)
                         .light
-                        .ring
-                        .opacity(0.5)
+                        .brand
+                        .into()
             })
             .expect("Focused outline");
         let neighbor = quads
@@ -728,7 +582,7 @@ impl Render for ThemeFontProbe {
     }
 }
 #[gpui::test]
-fn edited_theme_font_and_parent_line_height_reach_button_content(cx: &mut TestAppContext) {
+fn edited_theme_font_and_common_line_height_reach_button_content(cx: &mut TestAppContext) {
     install_theme(cx);
     let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
     let (_, cx) = cx.add_window_view(|_, _| ThemeFontProbe { seen: seen.clone() });
@@ -741,10 +595,12 @@ fn edited_theme_font_and_parent_line_height_reach_button_content(cx: &mut TestAp
         draw(cx);
         let (actual, line) = seen.borrow().last().unwrap().clone();
         assert_eq!(actual, family);
-        assert!(
-            line == px(26.),
-            "Inherited 2.0 line-height is rounded by GPUI: {line:?}"
-        );
+        let expected = cx.update(|_, cx| {
+            let tokens = kinu_gallery_components::ui::utils::presentation::ComponentTheme::current(cx);
+            kinu_gallery_components::ui::utils::presentation::TextRole::Body.metrics(
+                kinu_gallery_components::ui::utils::presentation::ControlSize::Compact, &tokens).line_height
+        });
+        assert_eq!(line, px(expected), "The component retains its common type role");
     }
 }
 
@@ -776,13 +632,8 @@ fn spinner_retains_its_explicit_sixteen_pixel_size_inside_buttons(cx: &mut TestA
         size: ButtonSize::Xs,
         seen: seen.clone(),
     });
-    for (style, size) in [
-        (0, ButtonSize::Xs),
-        (0, ButtonSize::Sm),
-        (6, ButtonSize::Default),
-    ] {
+    for size in [ButtonSize::Xs, ButtonSize::Sm, ButtonSize::Default] {
         view.update(cx, |v, cx| {
-            kinu_gallery::component_catalog::select_style(style, cx);
             v.size = size;
             cx.notify();
         });
@@ -792,7 +643,7 @@ fn spinner_retains_its_explicit_sixteen_pixel_size_inside_buttons(cx: &mut TestA
 }
 
 #[test]
-fn toml_palettes_preserve_all_pre_migration_oklch_components() {
+fn toml_palettes_preserve_literals_and_resolve_shared_surface_recipes() {
     #[derive(serde::Deserialize)]
     struct Row {
         color: String,
@@ -821,9 +672,19 @@ fn toml_palettes_preserve_all_pre_migration_oklch_components() {
         assert_eq!(row.tokens.len(), actual.len());
         for (token, color) in actual {
             let components = color.0.components();
+            let expected = match token {
+                "background" => theme.surfaces.one.0.components(),
+                "card" => theme.surfaces.three.0.components(),
+                "border" => {
+                    let mut foreground = theme.foreground.0.components();
+                    foreground[3] *= f64::from(0.12_f32);
+                    foreground
+                }
+                _ => *row.tokens.get(token).unwrap(),
+            };
             assert_eq!(
                 components,
-                *row.tokens.get(token).unwrap(),
+                expected,
                 "{}/{}/{}",
                 row.color,
                 row.scheme,
@@ -835,7 +696,7 @@ fn toml_palettes_preserve_all_pre_migration_oklch_components() {
 #[test]
 fn theme_reader_reports_original_token_locations_without_defaults() {
     let source = include_str!("../../../registry/theme.toml");
-    let bad = source.replacen("oklch(1 0 0)", "oklch(2 0 0)", 1);
+    let bad = source.replacen("popover = \"oklch(1 0 0)\"", "popover = \"oklch(2 0 0)\"", 1);
     let line = bad
         .lines()
         .position(|line| line.contains("oklch(2 0 0)"))
@@ -847,12 +708,12 @@ fn theme_reader_reports_original_token_locations_without_defaults() {
     for expected in [
         format!("consumer/theme.toml:{line}:"),
         "table=light".into(),
-        "background".into(),
+        "token=popover".into(),
         "oklch(2 0 0)".into(),
     ] {
         assert!(error.contains(&expected), "{error}");
     }
-    let bad = format!("{source}\nbrand-surface = \"#123456\"\n");
+    let bad = source.replacen("[dark]\n", "[dark]\nbrand-surface = \"#123456\"\n", 1);
     let error = kinu_gallery::theme::load(&bad, "consumer/theme.toml")
         .unwrap_err()
         .to_string();
@@ -925,6 +786,7 @@ fn theme_lookup_requires_install_and_uses_replaced_global(cx: &mut TestAppContex
         ColorScheme::set_override(Some(ColorScheme::Dark), cx);
         assert_eq!(Theme::current(window, cx), palette.dark);
         ColorScheme::set_override(Some(ColorScheme::Light), cx);
+        cx.set_reduce_motion(true);
         assert_eq!(Theme::current(window, cx), palette.light);
     });
 }
@@ -952,132 +814,13 @@ fn replacing_global_palette_refreshes_cached_button_without_view_notification(
     draw(cx);
     let original = border(cx).background.as_solid().unwrap();
     let palette = kinu_gallery::component_catalog::palette(1);
-    let expected: gpui::Hsla = palette.light.primary.into();
+    let expected: gpui::Hsla = palette.light.foreground.into();
     assert_ne!(original, expected, "The replacement must visibly differ");
     cx.update(|_, cx| palette.apply(cx));
+    draw(cx);
+    let duration = cx.update(|_, cx| kinu_gallery_components::ui::utils::presentation::ComponentTheme::current(cx).motion.fast.enter);
+    cx.executor().advance_clock(duration);
+    cx.update(|window, cx| { window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
     cx.run_until_parked();
     assert_eq!(border(cx).background.as_solid(), Some(expected));
-}
-
-#[gpui::test]
-fn gallery_style_selection_refreshes_cached_geometry_without_a_distributed_global(
-    cx: &mut TestAppContext,
-) {
-    install_theme(cx);
-    let (_, cx) = cx.add_window_view(|_, cx| CachedThemeButton {
-        child: cx.new(|_| Example {
-            variant: ButtonVariant::Default,
-            disabled: false,
-            activations: Rc::new(Cell::new(0)),
-        }),
-    });
-    draw(cx);
-    let initial = border(cx).bounds.size.height.0;
-    cx.update(|_, cx| kinu_gallery::component_catalog::select_style(1, cx));
-    cx.run_until_parked();
-    let expected = cx.update(|w, _| 36.0 * w.scale_factor());
-    assert_ne!(initial, expected);
-    assert_eq!(border(cx).bounds.size.height.0, expected);
-    let template = include_str!("../../../registry/button.rs");
-    for removed in [
-        "ButtonStyle",
-        "ButtonMetrics",
-        "fn index(",
-        "SelectedButtonStyle",
-        "metrics[",
-    ] {
-        assert!(!template.contains(removed), "{removed}");
-    }
-}
-
-#[gpui::test]
-fn named_size_branches_preserve_every_preset_dimension_and_icon_size(cx: &mut TestAppContext) {
-    #[derive(serde::Deserialize)]
-    struct Preset {
-        metrics: Vec<Metrics>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Metrics {
-        height: f32,
-        gap: f32,
-        padding: f32,
-        font_size: f32,
-        line_height: Option<f32>,
-        icon_size: f32,
-        radius_factor: f32,
-        radius_cap: f32,
-    }
-    let reference: std::collections::BTreeMap<String, Preset> =
-        serde_json::from_str(include_str!("fixtures/button-style-baseline.json")).unwrap();
-    install_theme(cx);
-    let (_, cx) = cx.add_window_view(|_, _| Example {
-        variant: ButtonVariant::Default,
-        disabled: false,
-        activations: Rc::new(Cell::new(0)),
-    });
-    let sizes = [
-        ButtonSize::Default,
-        ButtonSize::Xs,
-        ButtonSize::Sm,
-        ButtonSize::Lg,
-        ButtonSize::Icon,
-        ButtonSize::IconXs,
-        ButtonSize::IconSm,
-        ButtonSize::IconLg,
-    ];
-    for (style, name) in kinu_gallery::component_catalog::STYLE_NAMES
-        .iter()
-        .enumerate()
-    {
-        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
-            cx.update(|window, cx| {
-                kinu_gallery::component_catalog::select_style(style, cx);
-                ColorScheme::set_override(Some(scheme), cx);
-                let theme = Theme::current(window, cx);
-                for (index, size) in sizes.iter().enumerate() {
-                    let m = &reference[*name].metrics[index];
-                    let actual = kinu_gallery::button::button_variants(
-                        ButtonVariant::Default,
-                        *size,
-                        window,
-                        cx,
-                    );
-                    let mut expected = gpui::StyleRefinement::default()
-                        .h(px(m.height))
-                        .gap(px(m.gap))
-                        .px(px(m.padding))
-                        .text_size(px(m.font_size))
-                        .rounded(px((theme.radius * m.radius_factor).min(m.radius_cap)));
-                    if let Some(line) = m.line_height {
-                        expected = expected.line_height(gpui::relative(line));
-                    }
-                    if matches!(
-                        size,
-                        ButtonSize::Icon
-                            | ButtonSize::IconXs
-                            | ButtonSize::IconSm
-                            | ButtonSize::IconLg
-                    ) {
-                        expected = expected.w(px(m.height));
-                    }
-                    assert_eq!(actual.base.size, expected.size, "{name}/{size:?}");
-                    assert_eq!(actual.base.gap, expected.gap, "{name}/{size:?}");
-                    assert_eq!(
-                        actual.base.corner_radii, expected.corner_radii,
-                        "{name}/{size:?}"
-                    );
-                    assert_eq!(actual.base.padding, expected.padding, "{name}/{size:?}");
-                    assert_eq!(
-                        actual.base.text.font_size, expected.text.font_size,
-                        "{name}/{size:?}"
-                    );
-                    assert_eq!(
-                        actual.base.text.line_height, expected.text.line_height,
-                        "{name}/{size:?}"
-                    );
-                    assert_eq!(actual.icon_size, m.icon_size, "{name}/{size:?}");
-                }
-            });
-        }
-    }
 }

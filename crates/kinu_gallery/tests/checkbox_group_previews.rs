@@ -1,4 +1,5 @@
 use gpui::{Render, TestAppContext, VisualTestContext, point, px};
+use kinu_button_consumer::ui;
 use kinu_gallery::previews::checkbox_group::{BASIC_SOURCE, PARENT_SOURCE};
 use kinu_ui::ColorScheme;
 #[path = "support/view.rs"]
@@ -77,7 +78,7 @@ fn displayed_sources_and_anatomy_compile_independently() {
             "debug_selector",
         ] {
             assert!(
-                !source.contains(forbidden),
+                !view::source_without_public_icon_import(source).contains(forbidden),
                 "Unexpected dependency: {forbidden}"
             );
         }

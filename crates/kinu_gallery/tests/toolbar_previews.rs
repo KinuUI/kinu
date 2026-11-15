@@ -46,7 +46,7 @@ fn displayed_source_and_anatomy_compile_independently() {
         "track_focus",
     ] {
         assert!(
-            !BASIC_SOURCE.contains(forbidden),
+            !view::source_without_public_icon_import(BASIC_SOURCE).contains(forbidden),
             "Unexpected host dependency: {forbidden}"
         );
     }
