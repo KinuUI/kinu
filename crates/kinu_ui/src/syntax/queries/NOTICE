@@ -1,0 +1,8 @@
+Canonical query assets in this directory are derived from GPUI Component
+revision 14359a0cdd00657eb68fa946bfd99cd83c26e002, crates/ui/src/highlighter/languages,
+licensed under Apache-2.0. Copyright 2024 - 2026 Longbridge <https://longbridge.com>.
+https://github.com/longbridge/gpui-component
+
+The Rust query additionally identifies tree-sitter-rust as its upstream source.
+Grammar-provided queries referenced by Rust constants retain their respective
+MIT licenses in the optional tree-sitter grammar packages.
