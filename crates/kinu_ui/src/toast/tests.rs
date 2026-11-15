@@ -3,7 +3,7 @@ use crate::{
     Button,
     test_support::{click, draw},
 };
-use gpui::{Context, Modifiers, Render, TestAppContext, VisualTestContext, point, px};
+use gpui::{Context, Element, Modifiers, Render, TestAppContext, VisualTestContext, point, px};
 use std::collections::BTreeMap;
 
 struct Harness {
@@ -282,7 +282,7 @@ fn only_visible_toast_has_named_status_semantics(cx: &mut TestAppContext) {
 }
 #[test]
 fn live_surface_preserves_name_and_adds_polite_announcement() {
-    let surface = LiveSurface(div().id("notice").role(Role::Status).aria_label("Saved"));
+    let surface = crate::live_region::LiveRegion(div().id("notice").role(Role::Status).aria_label("Saved"), gpui::accesskit::Live::Polite);
     let mut node = gpui::accesskit::Node::new(Role::Status);
     surface.write_a11y_info(&mut node);
     assert_eq!(node.live(), Some(gpui::accesskit::Live::Polite));

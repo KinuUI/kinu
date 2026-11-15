@@ -1,8 +1,15 @@
+mod manager;
+mod stack;
+pub use manager::{
+    ToastAction, ToastActionBehavior, ToastDismissReason, ToastId, ToastKind, ToastManager,
+    ToastManagerError, ToastMessage, ToastMotion, ToastPriority, ToastSwipeDirection,
+};
+pub use stack::{ToastAppearance, ToastGlyph, ToastStack};
+
 use gpui::{
-    App, Context, Div, Element, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement,
-    StyleRefinement, Styled, Subscription, Task, WeakEntity, WeakFocusHandle, Window, WindowId,
-    div,
+    App, Context, Div, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, StyleRefinement,
+    Styled, Subscription, Task, WeakEntity, WeakFocusHandle, Window, WindowId, div,
 };
 use std::{
     cell::RefCell,
@@ -74,6 +81,7 @@ struct Runtime {
     hovered: bool,
     focused: bool,
     active: bool,
+    stack_paused: bool,
     focus: FocusHandle,
     previous_focus: Option<WeakFocusHandle>,
     change: Option<OpenChange>,
@@ -81,7 +89,7 @@ struct Runtime {
 }
 impl Runtime {
     fn paused(&self) -> bool {
-        self.hovered || self.focused || !self.active
+        self.hovered || self.focused || self.stack_paused || !self.active
     }
     fn stop_timer(&mut self, cx: &App) {
         self.generation = self.generation.wrapping_add(1);
@@ -223,6 +231,14 @@ pub struct Toast {
     timeout: ToastTimeout,
     actions: Option<ToastActions>,
     change: Option<OpenChange>,
+    stack: Option<StackItemState>,
+}
+pub(crate) struct StackItemState {
+    pub paused: bool,
+    pub closing: bool,
+    pub focus_style: StyleRefinement,
+    pub priority: ToastPriority,
+    pub viewport_focused: bool,
 }
 impl Toast {
     pub fn new(id: impl Into<ElementId>, open: bool) -> Self {
@@ -236,10 +252,15 @@ impl Toast {
             timeout: ToastTimeout::After(Duration::from_secs(5)),
             actions: None,
             change: None,
+            stack: None,
         }
     }
     pub fn content(mut self, content: Div) -> Self {
         self.content = Some(content);
+        self
+    }
+    pub(crate) fn stack_state(mut self, state: StackItemState) -> Self {
+        self.stack = Some(state);
         self
     }
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
@@ -273,41 +294,47 @@ impl Styled for Toast {
 }
 impl RenderOnce for Toast {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state((self.id.clone(), "toast-state"), cx, |window, cx: &mut Context<Runtime>| {
-            let focus = cx.focus_handle().tab_stop(false);
-            let mut state = Runtime {
-                open: false,
-                timeout: ToastTimeout::Persistent,
-                remaining: None,
-                started: None,
-                timer: None,
-                generation: 0,
-                expired: false,
-                hovered: false,
-                focused: false,
-                active: window.is_window_active(),
-                focus: focus.clone(),
-                previous_focus: None,
-                change: None,
-                subscriptions: Vec::new(),
-            };
-            state.subscriptions = vec![
-                cx.on_focus_in(&focus, window, |state, window, cx| {
-                    state.focused = true;
-                    state.refresh_timer(window, cx);
-                }),
-                cx.on_focus_out(&focus, window, |state, _, window, cx| {
-                    state.focused = false;
-                    state.refresh_timer(window, cx);
-                }),
-                cx.observe_window_activation(window, |state, window, cx| {
-                    state.active = window.is_window_active();
-                    state.refresh_timer(window, cx);
-                }),
-            ];
-            state
-        });
+        let state = window.use_keyed_state(
+            (self.id.clone(), "toast-state"),
+            cx,
+            |window, cx: &mut Context<Runtime>| {
+                let focus = cx.focus_handle().tab_stop(false);
+                let mut state = Runtime {
+                    open: false,
+                    timeout: ToastTimeout::Persistent,
+                    remaining: None,
+                    started: None,
+                    timer: None,
+                    generation: 0,
+                    expired: false,
+                    hovered: false,
+                    focused: false,
+                    active: window.is_window_active(),
+                    stack_paused: false,
+                    focus: focus.clone(),
+                    previous_focus: None,
+                    change: None,
+                    subscriptions: Vec::new(),
+                };
+                state.subscriptions = vec![
+                    cx.on_focus_in(&focus, window, |state, window, cx| {
+                        state.focused = true;
+                        state.refresh_timer(window, cx);
+                    }),
+                    cx.on_focus_out(&focus, window, |state, _, window, cx| {
+                        state.focused = false;
+                        state.refresh_timer(window, cx);
+                    }),
+                    cx.observe_window_activation(window, |state, window, cx| {
+                        state.active = window.is_window_active();
+                        state.refresh_timer(window, cx);
+                    }),
+                ];
+                state
+            },
+        );
         state.update(cx, |state, cx| {
+            state.stack_paused = self.stack.as_ref().is_some_and(|stack| stack.paused);
             state.synchronize(self.open, self.timeout, self.change, window, cx)
         });
         if let Some(actions) = &self.actions {
@@ -316,16 +343,24 @@ impl RenderOnce for Toast {
                 state: state.downgrade(),
             });
         }
-        if !self.open {
+        if !self.open && !self.stack.as_ref().is_some_and(|stack| stack.closing) {
             return div().id(self.id);
         }
-        let focus = state.read(cx).focus.clone();
+        let focus = state.read(cx).focus.clone().tab_stop(self.stack.is_some());
         let content_id: SharedString = format!("toast-{:?}-content", state.entity_id()).into();
         let mut content = self
             .content
             .expect("Toast requires a content Div")
             .id((self.id.clone(), "content"))
-            .role(Role::Status)
+            .role(if let Some(stack) = &self.stack {
+                if stack.priority == ToastPriority::High {
+                    Role::AlertDialog
+                } else {
+                    Role::Dialog
+                }
+            } else {
+                Role::Status
+            })
             .accessibility_id(content_id)
             .track_focus(&focus)
             .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
@@ -335,73 +370,37 @@ impl RenderOnce for Toast {
                     state.refresh_timer(window, cx);
                 });
             });
+        if let Some(stack) = &self.stack {
+            content = content.focus_visible(|_| stack.focus_style.clone());
+        }
         if let Some(title) = self.title {
             content = content.aria_label(title);
         }
         if let Some(description) = self.description {
             content = content.aria_description(description);
         }
-        self.element.id(self.id).child(LiveSurface(content))
+        let content = if self.stack.is_some() {
+            content.into_any_element()
+        } else {
+            crate::live_region::LiveRegion(content, gpui::accesskit::Live::Polite)
+                .into_any_element()
+        };
+        let content =
+            if self.stack.as_ref().is_some_and(|stack| {
+                stack.priority == ToastPriority::High && !stack.viewport_focused
+            }) {
+                crate::DecorativeElement::new(content).into_any_element()
+            } else {
+                content
+            };
+        self.element
+            .id(self.id)
+            .child(crate::collapsible::PanelElement {
+                element: content,
+                open: self.open,
+            })
     }
 }
 
-/// Delegates the original notification box and adds polite live-region semantics.
-struct LiveSurface(Stateful<Div>);
-impl IntoElement for LiveSurface {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-impl Element for LiveSurface {
-    type RequestLayoutState = <Stateful<Div> as Element>::RequestLayoutState;
-    type PrepaintState = <Stateful<Div> as Element>::PrepaintState;
-    fn id(&self) -> Option<ElementId> {
-        Element::id(&self.0)
-    }
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-    fn a11y_role(&self) -> Option<Role> {
-        self.0.a11y_role()
-    }
-    fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
-        self.0.write_a11y_info(node);
-        node.set_live(gpui::accesskit::Live::Polite);
-    }
-    fn request_layout(
-        &mut self,
-        id: Option<&gpui::GlobalElementId>,
-        inspector: Option<&gpui::InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (gpui::LayoutId, Self::RequestLayoutState) {
-        self.0.request_layout(id, inspector, window, cx)
-    }
-    fn prepaint(
-        &mut self,
-        id: Option<&gpui::GlobalElementId>,
-        inspector: Option<&gpui::InspectorElementId>,
-        bounds: gpui::Bounds<gpui::Pixels>,
-        layout: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
-        self.0.prepaint(id, inspector, bounds, layout, window, cx)
-    }
-    fn paint(
-        &mut self,
-        id: Option<&gpui::GlobalElementId>,
-        inspector: Option<&gpui::InspectorElementId>,
-        bounds: gpui::Bounds<gpui::Pixels>,
-        layout: &mut Self::RequestLayoutState,
-        prepaint: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.0
-            .paint(id, inspector, bounds, layout, prepaint, window, cx);
-    }
-}
 #[cfg(test)]
 mod tests;
