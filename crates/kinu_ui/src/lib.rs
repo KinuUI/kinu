@@ -1,22 +1,53 @@
 //! Presentation-independent controls for Kinu applications.
+pub mod text_view;
+pub use text_view::{TextView,TextViewState,TextViewAppearance,TextViewTextAppearance,TextViewDocument,TextViewFormat,TextViewAlignment,TextViewNode,TextViewNodeKind,TextViewLink,TextViewParseError};
+mod tree;
+pub use tree::{Tree, TreeState, TreeItem, TreeEntry, TreeRowFacts, TreeVisibleRow, TreeListFacts, TreeEvent, TreeError};
+
+#[cfg(feature = "syntax")]
+pub mod syntax;
+mod code_block;
+pub use code_block::{CodeBlock, CodeBlockState, CodeBlockFacts, CodeBlockLineVariant};
+pub mod editor_core;
+mod editor;
+pub use editor::{Editor, EditorState, EditorAppearance, EditorEvent, EditorTabSize, EditorSearchState, EditorSearchError, EditorSearchPart, EditorFoldRange, EditorFoldIndicatorState, EditorFoldIndicatorRenderer, EditorTextDecoration, EditorDecorationCollection, EditorAnnotationError, EditorDiagnostic, EditorDiagnosticSeverity, EditorDiagnosticColors, EditorDiagnosticHover, EditorCompletionProvider, EditorCompletionState, EditorDefinitionProvider, EditorHoverProvider, EditorHoverState, EditorLanguageProviders, EditorProviderEvent, EditorProviderFailure, EditorProviderRequest, EditorAffordanceAppearance, EditorContextMenu, EditorContextMenuCapabilities, EditorCodeActionProvider, EditorCodeActionItem, EditorCodeActionState, EditorSemanticTokensProvider, EditorSemanticToken, EditorDocumentColorsProvider, EditorDocumentColor};
+pub use editor::protocol as editor_protocol;
+pub mod table;
+pub use table::{DataTable, Table, TableColumn, TableColumnWidth, TableRow, TableEmpty, TableAppearance, TableFacts, TableRowFacts, TablePresentation};
+mod sidebar;
+pub use sidebar::{Sidebar, SidebarState, SidebarFacts, SidebarSide, SidebarCollapse, SidebarPeek, SidebarShortcut, SidebarActions, SidebarAppearance, SidebarMotion, SidebarMobileFocus, SidebarPanelKind, SidebarChange, SidebarChangeReason, SidebarMenu, SidebarMenuItem, SidebarMenuSuffixSpacing, SidebarMenuDisplay, SidebarMenuNavigation, SidebarMenuRowTooltipOwner, SidebarMenuRowFacts, SidebarMenuRowPresentation, SidebarMenuListPresentation, SidebarMenuPresentation};
+mod switch_drag;
+pub use switch_drag::{SwitchDrag, SwitchDragEvent, SwitchDragPhase, SwitchPointerKind};
 mod autocomplete;
 pub use autocomplete::{
     Autocomplete, AutocompleteItem, AutocompleteItemState, AutocompleteOpenChangeReason,
     AutocompleteValueChangeReason,
 };
 mod combobox;
+mod breadcrumb;
+pub use breadcrumb::{Breadcrumb, BreadcrumbParts, BreadcrumbLabel, BreadcrumbLabelHandle};
+mod banner;
+pub use banner::{Banner, BannerAction, BannerActionPresentation, BannerActionPriority, BannerAppearance, BannerMotion, BannerPlacement};
 pub use combobox::{
+    ComboboxEmptyReason,
+    ComboboxActionAppearance, ComboboxChipMotion,
+    ComboboxCustomValues, ComboboxListLayers, ComboboxListPresentation,
+    ComboboxPartsPresentation, ComboboxControlPresentation, ComboboxGlyphPresentation,
+    ComboboxAppearance, ComboboxControlAppearance, ComboboxControlState, ComboboxGlyph,
     Combobox, ComboboxItem, ComboboxItemState, ComboboxOpenChangeReason, ComboboxQueryChangeReason,
     ComboboxValueChangeReason,
 };
 mod preview_card;
 pub use preview_card::{PreviewCard, PreviewCardOpenChangeReason};
 mod drawer;
-pub use drawer::{Drawer, DrawerEdge, DrawerOpenChangeReason};
+pub use drawer::{Drawer, DrawerEdge, DrawerOpenChangeReason, DrawerSnapPoint, DrawerSnapMode};
 mod menu;
 pub use menu::{
-    Menu, MenuChoice, MenuChoiceState, MenuChoices, MenuItem, MenuItemState, MenuOpenChangeReason,
-    MenuSubmenu, MenuSubmenuState,
+    MenuIconPresentation, MenuListLayers, MenuListPresentation, MenuPartsPresentation, MenuRowPresentation,
+    Menu, MenuAppearance, MenuChoice, MenuChoiceState, MenuChoices, MenuGroup, MenuGroupLabelState,
+    MenuIndicatorKind, MenuIndicatorPlacement, MenuItem, MenuItemState,
+    MenuOpenChangeReason, MenuRowAppearance, MenuRowKind, MenuRowState, MenuSubmenu,
+    MenuSubmenuState, MenuSurfaceKind,
 };
 mod menubar;
 pub use menubar::{Menubar, MenubarMenu, MenubarOpenChangeReason};
@@ -27,11 +58,24 @@ pub use navigation_menu::{
 mod context_menu;
 pub use context_menu::{ContextMenu, ContextMenuOpenChangeReason};
 mod toast;
-pub use toast::{Toast, ToastActionError, ToastActions, ToastOpenChangeReason, ToastTimeout};
+mod live_region;
+pub use toast::{Toast, ToastActionError, ToastActions, ToastOpenChangeReason, ToastTimeout,
+    ToastAction, ToastActionBehavior, ToastDismissReason, ToastId, ToastKind, ToastManager,
+    ToastManagerError, ToastMessage, ToastMotion, ToastSwipeDirection, ToastAppearance, ToastGlyph, ToastStack, ToastPriority};
+mod resizable;
+pub use resizable::{ResizeHandle, ResizeLimits, PanelLimits, Resizable, ResizableAppearance, ResizablePanel, ResizeChange, ResizeReason, resize_panels};
+mod color_picker;
+pub use color_picker::{ColorFormat, ColorPickerError, ColorPickerValue, ColorPicker, ColorPickerChange, ColorPickerChangeReason, ColorPickerChannel, ColorPickerSwatch, ColorPickerSwatchItem, ColorPickerPresentation, ColorPlaneFacts, ColorPlanePresentation};
+mod command;
+pub use command::{CommandDialogShortcut, CommandDialogShortcutError, CommandTab, CommandTabs, CommandTabFacts, CommandHeaderFacts, CommandEnvironment};
+pub use command::{Command, CommandAppearance, CommandItem, CommandNavigation,
+    CommandSearch, CommandSuggestions, CommandBoundaryPolicy, CommandEscapePolicy, CommandPointerPolicy,
+    CommandInputFacts, CommandRowFacts, CommandListRow, CommandListFacts, CommandFooterFacts,
+    CommandFrameFacts, CommandPartsPresentation, CommandRevealPolicy, CommandListLayout, CommandListState};
 mod otp_field;
-pub use otp_field::OtpField;
+pub use otp_field::{OtpField, OtpSlotState};
 mod tooltip;
-pub use tooltip::{Tooltip, TooltipOpenChangeReason};
+pub use tooltip::{Tooltip, TooltipActions, TooltipActionError, TooltipCursorAxis, TooltipGroup, TooltipOpenChangeReason};
 mod dialog;
 pub use dialog::{AlertDialog, Dialog, DialogOpenChangeReason};
 /// Logical inline direction shared by controls and scroll containers.
@@ -47,29 +91,32 @@ pub use popover::{
 };
 mod select;
 pub use select::{
-    Select, SelectGroup, SelectGroupLabel, SelectIcon, SelectItem, SelectItemIndicator,
-    SelectItemState, SelectItemText, SelectList, SelectOpenChangeReason, SelectPopup,
+    DecorativeElement,
+    Select, SelectAppearance, SelectGlyph, SelectGroup, SelectGroupLabel, SelectIcon, SelectItem, SelectItemIndicator,
+    SelectItemState, SelectItemText, SelectIndicatorPresentation, SelectList, SelectListLayers,
+    SelectListPresentation, SelectRowPresentation, SelectIconPresentation, SelectPartsPresentation,
+    SelectOpenChangeReason, SelectPopup,
     SelectPositioner, SelectScrollDownArrow, SelectScrollUpArrow, SelectSeparator, SelectTrigger,
-    SelectValue, SelectValueChangeReason,
+    SelectTriggerAppearance, SelectTriggerState, SelectValue, SelectValueChangeReason,
 };
 mod collection;
 mod popup;
 pub use popup::{
-    PopupActions, PopupAlign, PopupAxisCollision, PopupCompletionError, PopupDismissReason,
-    PopupExit, PopupExitToken, PopupModality, PopupPhase, PopupPresence, PopupSide,
-    PopupVisibility,
+    PopupActions, PopupAlign, PopupAxisCollision, PopupBackdrop, PopupCompletionError,
+    PopupDismissReason, PopupEdge, PopupExit, PopupExitToken, PopupFade, PopupModality, PopupMotion, PopupMotionAxes, PopupPhase,
+    PopupPresence, PopupSide, PopupSurfaceState, PopupTransformOrigin, PopupViewportAnchor, PopupVisibility,
 };
 mod scroll_area;
 pub use scroll_area::{
     ScrollArea, ScrollAreaAxes, ScrollAreaContent, ScrollAreaCorner, ScrollAreaDirection,
     ScrollAreaEdges, ScrollAreaScrollbar, ScrollAreaScrollbarState, ScrollAreaState,
-    ScrollAreaThumb, ScrollAreaViewport,
+    ScrollAreaThumb, ScrollAreaViewport, ScrollFade, ScrollViewportPresentation,
 };
 mod avatar;
 pub use avatar::{Avatar, AvatarFallback, AvatarImage, AvatarLoadingStatus, AvatarState};
 mod accordion;
 mod checkbox_group;
-pub use checkbox_group::{CheckboxGroup, CheckboxGroupItem, CheckboxGroupParent};
+pub use checkbox_group::{CheckboxGroup, CheckboxGroupItem, CheckboxGroupParent, CheckboxKeyboardPolicy, CheckboxGroupItemPresentation, CheckboxGroupItemParts, CheckboxGroupRowPresentation, CheckboxGroupListPresentation, CheckboxGroupPresentation};
 mod collapsible;
 mod form;
 pub use form::{
@@ -81,16 +128,34 @@ pub use fieldset::{Fieldset, FieldsetLegend};
 mod field;
 pub use field::{
     Field, FieldActions, FieldControl, FieldControlBinding, FieldControlItem, FieldDescription,
-    FieldError, FieldErrorKind, FieldErrorMatch, FieldLabel, FieldLabelBehavior, FieldState,
+    FieldError, FieldErrorKind, FieldErrorMatch, FieldLabel, FieldLabelBehavior, FieldParts,
+    FieldPresentationState, FieldState,
     FieldValidationError, FieldValidationMode, FieldValidity,
 };
 mod number_field;
 pub use number_field::{
     NumberField, NumberFieldChange, NumberFieldChangeReason, NumberFieldFormat, NumberFieldGroup,
     NumberFieldInput, NumberFieldParse, NumberFieldScrubArea, NumberFieldStepper,
+    NumberFieldInputInteraction, NumberFieldInputMode, NumberFieldScrubFacts, NumberFieldRangeBehavior,
 };
 mod input;
-pub use input::{Input, InputSelection};
+pub use input::{
+    InputTextAlignment,
+    Input, InputSelection, InputMode, InputResize, TextInputState, TextInputAppearance, InputGroup,
+    InputGroupAddonKind, InputGroupAddonAlign, InputGroupState, InputGroupControlAppearance,
+    InputGroupAppearance,
+};
+mod calendar;
+pub use chrono::Datelike;
+pub use calendar::{Calendar, CalendarAppearance, CalendarChangeReason, CalendarDate, CalendarDayState, CalendarNavigation, CalendarRange, CalendarValue, CalendarWeekday, CalendarCaptionLayout, CalendarHeaderLayout, CalendarDayDetail, CalendarDayContentFacts, CalendarOrientation, CalendarPresentation, CalendarVisualFacts, CalendarDayVisual, CalendarNavigationVisual, CalendarMonthMotion, CalendarMonthCompletion, CalendarCaptionFrame, CalendarGridFrame, CalendarMonthSize, CalendarHeaderPresentation, CalendarStripFrame, CalendarStripVisual, CalendarHeaderFacts};
+mod date_picker;
+pub use date_picker::{
+    DatePicker, DatePickerPreset, DatePickerOpenChangeReason, DatePickerSelectionBehavior,
+    DatePickerTimeValue, DatePickerTimePart, DatePickerLayout,
+    DatePickerAutoMetrics, DatePickerLayoutFacts, DatePickerLayoutChrome,
+    TimeOfDay, InvalidTime, HourCycle, TimeRange, TimeSlot, time_slots, nearest_time_slot,
+    format_time_duration, TimeField, TimeFieldOptions,
+};
 mod meter;
 mod separator;
 pub use separator::{Separator, SeparatorKind};
@@ -99,8 +164,8 @@ pub use meter::{Meter, MeterValue};
 pub use progress::{Progress, ProgressState, ProgressStatus};
 mod slider;
 pub use slider::{
-    Slider, SliderChange, SliderChangeReason, SliderCollision, SliderDirection, SliderScale,
-    SliderThumb, SliderTrack, SliderValue,
+    SliderPresentationFacts, SliderThumbPresentationFacts, Slider, SliderChange, SliderChangeReason, SliderCollision, SliderDirection, SliderScale,
+    SliderThumb, SliderThumbAlignment, SliderTrack, SliderValue,
 };
 mod tabs;
 mod toggle;
@@ -123,6 +188,10 @@ pub use toggle_group::{ToggleGroup, ToggleGroupItem};
 pub use toolbar::{Toolbar, ToolbarItem};
 
 use std::{collections::HashMap, rc::Rc};
+
+/// Inherited icon size in logical pixels, independent of any theme palette.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IconSize(pub f32);
 
 /// The application-wide light or dark override, independent of a style palette.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,6 +279,16 @@ fn toggled_values<T: Clone + PartialEq>(selected: &[T], value: &T) -> Vec<T> {
 }
 
 type Activation = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+fn field_activation(
+    activation: Option<Activation>,
+    field: Option<&FieldControlBinding>,
+) -> Option<Activation> {
+    activation.map(|activate| match field {
+        Some(field) => field.wrap_activation(activate),
+        None => activate,
+    })
+}
 
 /// How a component permits focus while activation is disabled.
 #[derive(Clone, Copy)]
@@ -346,10 +425,7 @@ impl Pressable {
                 element.active(|_| style)
             })
             .track_focus(&focus);
-        let activation = self.activation.map(|activate| match &self.field {
-            Some(field) => field.wrap_activation(activate),
-            None => activate,
-        });
+        let activation = field_activation(self.activation, self.field.as_ref());
         if let (Some(field), Some(activate)) = (&self.field, &activation) {
             field.register_activation(&focus, activate.clone());
         }
@@ -385,18 +461,68 @@ pub enum ButtonType {
 
 #[derive(IntoElement)]
 pub struct Button {
+    layout_capture: Option<Rc<std::cell::Cell<Option<gpui::LayoutId>>>>,
     control: Pressable,
     disabled_focus: DisabledFocus,
     button_type: ButtonType,
+    pressed: Option<bool>,
 }
 impl Button {
+    pub(crate) fn capture_layout(mut self, capture: Rc<std::cell::Cell<Option<gpui::LayoutId>>>) -> Self {
+        self.layout_capture = Some(capture);
+        self
+    }
+    /// Disables this button's pointer target independently of keyboard focus and accessibility.
+    pub fn pointer_interactive(mut self, interactive: bool) -> Self {
+        self.control.element = self.control.element.pointer_interactive(interactive);
+        self
+    }
+
+    /// Reports the button border box after prepaint in its visual transform.
+    pub fn on_prepainted(
+        mut self,
+        listener: impl Fn(gpui::Bounds<gpui::Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.control.element = self.control.element.on_prepainted(listener);
+        self
+    }
+
+    /// Observes native press presentation and the effective disabled state.
+    pub fn on_press_change(
+        mut self,
+        listener: impl Fn(&gpui::PressState, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.control.element = self.control.element.on_press_change(listener);
+        self
+    }
+
+    /// Composites overlapping children before applying the button's opacity.
+    pub fn composite_opacity(mut self) -> Self {
+        self.control.element = self.control.element.composite_opacity();
+        self
+    }
+    /// Applies a visual transition without changing button activation semantics.
+    pub fn transition(mut self, transition: gpui::StyleTransition) -> Self {
+        self.control.element = self.control.element.transition(transition);
+        self
+    }
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             control: Pressable::new(id),
+            layout_capture: None,
             disabled_focus: DisabledFocus::RetainCurrent,
             button_type: ButtonType::Button,
+            pressed: None,
         }
     }
+    /// Exposes persistent application-owned AX pressed state, without changing input or activation.
+    /// This is independent of transient pointer/key pressure observed by `on_press_change`.
+    /// None omits the AX attribute; Some(false) and Some(true) explicitly expose toggle state.
+    pub fn pressed(mut self, pressed: Option<bool>) -> Self {
+        self.pressed = pressed;
+        self
+    }
+
     /// Chooses ordinary activation or submission of the containing Form.
     pub fn button_type(mut self, button_type: ButtonType) -> Self {
         self.button_type = button_type;
@@ -441,6 +567,12 @@ impl Button {
         self.control.element = self.control.element.aria_has_popup(popup);
         self
     }
+    /// Reports an in-progress operation without changing activation or focus semantics.
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.control.element = self.control.element.aria_busy(busy);
+        self
+    }
+
     /// Exposes validity to assistive technology without adding visual styles.
     pub fn invalid(mut self, invalid: bool) -> Self {
         self.control.element = self.control.element.aria_invalid(invalid);
@@ -502,13 +634,93 @@ impl Button {
                 }));
             }
         }
-        self.control.element = self.control.element.role(role);
+        self.control.element = self.control.element.role(role).when_some(self.pressed, |element, pressed| element.aria_toggled(Toggled::from(pressed)));
         self.control.render(self.disabled_focus, window, cx)
+    }
+}
+/// Records the native button root without adding a layout box or changing its role.
+struct ButtonLayoutCapture {
+    child: AnyElement,
+    layout: Rc<std::cell::Cell<Option<gpui::LayoutId>>>,
+}
+impl IntoElement for ButtonLayoutCapture {
+    type Element = Self;
+    fn into_element(self) -> Self { self }
+}
+impl gpui::Element for ButtonLayoutCapture {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+    fn id(&self) -> Option<ElementId> { None }
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> { None }
+    fn request_layout(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (gpui::LayoutId, ()) {
+        let id = self.child.request_layout(window, cx);
+        self.layout.set(Some(id));
+        (id, ())
+    }
+    fn prepaint(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, _: gpui::Bounds<gpui::Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        self.child.prepaint(window, cx);
+    }
+    fn paint(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, _: gpui::Bounds<gpui::Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        self.child.paint(window, cx);
     }
 }
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.render_with_role(Role::Button, window, cx)
+        let capture = self.layout_capture.clone();
+        let child = self.render_with_role(Role::Button, window, cx).into_any_element();
+        match capture {
+            Some(layout) => ButtonLayoutCapture { child, layout }.into_any_element(),
+            None => child,
+        }
+    }
+}
+
+/// A native link inheriting disabled state from its containing Fieldset.
+/// URL semantics and pointer, Enter and accessibility activation remain owned by GPUI.
+#[derive(IntoElement)]
+pub struct Link {
+    native: gpui::Link,
+    disabled: bool,
+}
+impl Link {
+    /// Creates a link with the native URL and activation policy.
+    pub fn new(id: impl Into<ElementId>, url: impl Into<SharedString>) -> Self {
+        Self {
+            native: gpui::Link::new(id, url),
+            disabled: false,
+        }
+    }
+    /// Disables activation in addition to inherited Fieldset restrictions.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+    /// Sets the accessible name independently of visual content.
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.native = self.native.aria_label(label);
+        self
+    }
+}
+impl Styled for Link {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.native.style()
+    }
+}
+impl ParentElement for Link {
+    fn extend(&mut self, children: impl IntoIterator<Item = AnyElement>) {
+        self.native.extend(children);
+    }
+}
+impl InteractiveElement for Link {
+    fn interactivity(&mut self) -> &mut gpui::Interactivity {
+        self.native.interactivity()
+    }
+}
+impl StatefulInteractiveElement for Link {}
+impl RenderOnce for Link {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        self.native
+            .disabled(self.disabled || fieldset::controls_disabled(window))
     }
 }
 
@@ -549,6 +761,36 @@ pub struct Checkbox {
 }
 
 impl Checkbox {
+    /// Reads disabled state inherited from an enclosing Fieldset.
+    pub fn effective_disabled(&self, window: &Window) -> bool {
+        self.control.disabled || fieldset::controls_disabled(window)
+    }
+    /// Shares the checkbox focus identity with caller-owned presentation.
+    pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
+        self.control = self.control.track_focus(focus);
+        self
+    }
+    /// Exposes validity to assistive technology without adding visual styles.
+    pub fn invalid(mut self, invalid: bool) -> Self {
+        self.control.element = self.control.element.aria_invalid(invalid);
+        self
+    }
+    /// Expands pointer targeting without changing control geometry.
+    pub fn hit_slop(mut self, insets: gpui::Edges<gpui::Pixels>) -> Self {
+        self.control.element = self.control.element.hit_slop(insets);
+        self
+    }
+    /// Applies a rendering transition independently of activation and selection.
+    pub fn transition(mut self, transition: gpui::StyleTransition) -> Self {
+        self.control.element = self.control.element.transition(transition);
+        self
+    }
+
+    /// Composites overlapping presentation elements before applying opacity.
+    pub fn composite_opacity(mut self) -> Self {
+        self.control.element = self.control.element.composite_opacity();
+        self
+    }
     pub fn new(id: impl Into<ElementId>, state: CheckState) -> Self {
         let control = Pressable::new(id);
         Self { control, state }
@@ -613,12 +855,14 @@ impl RenderOnce for Checkbox {
     }
 }
 /// Applies checkbox semantics independently of any public component's rendering.
-fn checkbox_semantics(mut control: Pressable, state: CheckState) -> Pressable {
-    control.element = control
-        .element
-        .role(Role::CheckBox)
-        .aria_toggled(state.accessibility_value())
-        .capture_key_down(suppress_enter_activation);
+pub(crate) fn checkbox_role(mut control: Pressable, state: CheckState) -> Pressable {
+    control.element = control.element.role(Role::CheckBox).aria_toggled(state.accessibility_value());
+    control
+}
+
+fn checkbox_semantics(control: Pressable, state: CheckState) -> Pressable {
+    let mut control = checkbox_role(control, state);
+    control.element = control.element.capture_key_down(suppress_enter_activation);
     control
 }
 
@@ -634,9 +878,22 @@ pub struct Switch {
     checked: bool,
     read_only: bool,
     change: Option<SelectionHandler<bool>>,
+    drag: Option<SwitchDrag>,
+    drag_observer: Option<switch_drag::Observer>,
+    press_observer: Option<Rc<dyn Fn(&gpui::PressState, &mut Window, &mut App)>>,
 }
 
 impl Switch {
+    /// Composites overlapping presentation elements before applying opacity.
+    pub fn composite_opacity(mut self) -> Self {
+        self.control.element = self.control.element.composite_opacity();
+        self
+    }
+    /// Applies a rendering transition without changing activation or selection rules.
+    pub fn transition(mut self, transition: gpui::StyleTransition) -> Self {
+        self.control.element = self.control.element.transition(transition);
+        self
+    }
     pub fn new(id: impl Into<ElementId>, checked: bool) -> Self {
         let control = Pressable::new(id);
         Self {
@@ -644,7 +901,36 @@ impl Switch {
             checked,
             read_only: false,
             change: None,
+            drag: None,
+            drag_observer: None,
+            press_observer: None,
         }
+    }
+
+    /// Enables native horizontal pointer dragging with caller-supplied presentation geometry.
+    pub fn drag(mut self, drag: SwitchDrag) -> Self {
+        self.drag = Some(drag);
+        self
+    }
+    /// Observes pointer gesture facts; value changes remain on `on_change`.
+    pub fn on_drag_change(
+        mut self,
+        observer: impl Fn(&SwitchDragEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.drag_observer = Some(Rc::new(observer));
+        self
+    }
+    /// Reads the current Field/Fieldset-disabled fact before composing presentation.
+    pub fn effective_disabled(&self, window: &Window) -> bool {
+        self.control.disabled || fieldset::controls_disabled(window)
+    }
+    /// Observes native press facts without changing activation timing.
+    pub fn on_press_change(
+        mut self,
+        observer: impl Fn(&gpui::PressState, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.press_observer = Some(Rc::new(observer));
+        self
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -702,19 +988,54 @@ impl ParentElement for Switch {
 
 impl RenderOnce for Switch {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.control.disabled = self.effective_disabled(window);
         let change = self.change.filter(|_| !self.read_only);
+        let focus = self.control.resolve_focus(window, cx);
+        self.control = self.control.track_focus(&focus);
+        if self.drag.is_some() || self.press_observer.is_some() {
+            let observer = self.press_observer;
+            self.control.element =
+                self.control
+                    .element
+                    .on_press_change(move |state, window, cx| {
+                        if let Some(observer) = &observer {
+                            observer(state, window, cx);
+                        }
+                    });
+        }
+        let drag = self.drag.map(|config| {
+            switch_drag::Controller::prepare(
+                self.control.id.clone(),
+                config,
+                self.checked,
+                self.control.disabled,
+                self.read_only,
+                focus,
+                change.clone(),
+                self.control.field.clone(),
+                self.drag_observer,
+                window,
+                cx,
+            )
+        });
         self.control.element = self
             .control
             .element
             .role(Role::Switch)
             .aria_read_only(self.read_only)
             .aria_toggled(Toggled::from(self.checked));
-        self.control.activation = Some(boolean_activation(self.checked, change));
+        let activation = boolean_activation(self.checked, change);
+        self.control.activation = Some(match &drag {
+            Some(drag) => drag.wrap_activation(activation),
+            None => activation,
+        });
+        if let Some(drag) = &drag {
+            self.control.element = self.control.element.child(drag.overlay());
+        }
         self.control
             .render(DisabledFocus::RetainCurrent, window, cx)
     }
 }
-
 /// Requests the inverse of an application-owned boolean value on activation.
 fn boolean_activation(value: bool, change: Option<SelectionHandler<bool>>) -> Activation {
     Rc::new(move |_, window, cx| {
@@ -742,6 +1063,36 @@ pub struct RadioItem<T> {
 }
 
 impl<T> RadioItem<T> {
+    /// Shares the item's focus identity with caller-owned presentation.
+    pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
+        self.control = self.control.track_focus(focus);
+        self
+    }
+
+    /// Reports the item's actual border box using [`gpui::Div::on_prepainted`] coordinates.
+    pub fn on_prepainted(
+        mut self,
+        listener: impl Fn(gpui::Bounds<gpui::Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.control.element = self.control.element.on_prepainted(listener);
+        self
+    }
+
+    /// Expands pointer targeting without changing the option's layout.
+    pub fn hit_slop(mut self, insets: gpui::Edges<gpui::Pixels>) -> Self {
+        self.control.element = self.control.element.hit_slop(insets);
+        self
+    }
+    /// Applies a visual transition independently of group selection.
+    pub fn transition(mut self, transition: gpui::StyleTransition) -> Self {
+        self.control.element = self.control.element.transition(transition);
+        self
+    }
+    /// Composites overlapping children before applying disabled opacity.
+    pub fn composite_opacity(mut self) -> Self {
+        self.control.element = self.control.element.composite_opacity();
+        self
+    }
     pub fn new(id: impl Into<ElementId>, value: T) -> Self {
         let control = Pressable::new(id);
         Self {
@@ -795,6 +1146,7 @@ struct RadioItemState<T> {
     tab_entry: Option<usize>,
     selected: Option<T>,
     read_only: bool,
+    keyboard_policy: RadioKeyboardPolicy,
     change: Option<SelectionHandler<T>>,
 }
 impl<T: Clone + Eq + 'static> IntoElement for RadioItem<T> {
@@ -827,7 +1179,10 @@ impl<T: Clone + Eq + 'static> FieldControl for RadioItem<T> {
         self
     }
 }
-gpui::actions!(radio_keyboard, [RadioPrevious, RadioNext]);
+gpui::actions!(
+    radio_keyboard,
+    [RadioPrevious, RadioNext, RadioFirst, RadioLast, RadioSelect]
+);
 
 struct RadioKeyboardBindings;
 impl gpui::Global for RadioKeyboardBindings {}
@@ -841,6 +1196,13 @@ fn ensure_radio_keyboard_bindings(cx: &mut App) {
         gpui::KeyBinding::new("up", RadioPrevious, Some("KinuRadio")),
         gpui::KeyBinding::new("right", RadioNext, Some("KinuRadio")),
         gpui::KeyBinding::new("down", RadioNext, Some("KinuRadio")),
+        gpui::KeyBinding::new("left", RadioPrevious, Some("KinuRadioExtended")),
+        gpui::KeyBinding::new("up", RadioPrevious, Some("KinuRadioExtended")),
+        gpui::KeyBinding::new("right", RadioNext, Some("KinuRadioExtended")),
+        gpui::KeyBinding::new("down", RadioNext, Some("KinuRadioExtended")),
+        gpui::KeyBinding::new("home", RadioFirst, Some("KinuRadioExtended")),
+        gpui::KeyBinding::new("end", RadioLast, Some("KinuRadioExtended")),
+        gpui::KeyBinding::new("enter", RadioSelect, Some("KinuRadioExtended")),
     ]);
     cx.set_global(RadioKeyboardBindings);
 }
@@ -856,13 +1218,24 @@ fn navigate_radio<T: Clone + Eq + 'static>(
     if let Some(next) = choice_neighbor(&state.entries, state.index, direction) {
         let item = &state.entries[next];
         item.focus.focus(window, cx);
-        if !state.read_only && state.selected.as_ref() != Some(&item.value) {
-            if let Some(change) = &state.change {
-                if let Some(field) = field {
-                    field.interacted(window, cx);
-                }
-                change(&item.value, window, cx);
+        select_radio(state, next, field, window, cx);
+    }
+}
+
+fn select_radio<T: Clone + Eq + 'static>(
+    state: &RadioItemState<T>,
+    index: usize,
+    field: Option<&FieldControlBinding>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let item = &state.entries[index];
+    if !state.read_only && !item.disabled && state.selected.as_ref() != Some(&item.value) {
+        if let Some(change) = &state.change {
+            if let Some(field) = field {
+                field.interacted(window, cx);
             }
+            change(&item.value, window, cx);
         }
     }
 }
@@ -905,11 +1278,22 @@ impl<T: Clone + Eq + 'static> RenderOnce for RadioItem<T> {
         if owns_navigation {
             let previous = Rc::new(state);
             let next = previous.clone();
+            let first = previous.clone();
+            let last = previous.clone();
+            let select = previous.clone();
             let previous_field = field.clone();
+            let next_field = field.clone();
+            let first_field = field.clone();
+            let last_field = field.clone();
+            let context = match previous.keyboard_policy {
+                RadioKeyboardPolicy::Native => "KinuRadio",
+                RadioKeyboardPolicy::Extended => "KinuRadioExtended",
+            };
+            let extended = previous.keyboard_policy == RadioKeyboardPolicy::Extended;
             self.control.element = self
                 .control
                 .element
-                .key_context("KinuRadio")
+                .key_context(context)
                 .on_action(move |_: &RadioPrevious, window, cx| {
                     navigate_radio(
                         &previous,
@@ -920,7 +1304,32 @@ impl<T: Clone + Eq + 'static> RenderOnce for RadioItem<T> {
                     );
                 })
                 .on_action(move |_: &RadioNext, window, cx| {
-                    navigate_radio(&next, Navigation::Next, field.as_ref(), window, cx);
+                    navigate_radio(&next, Navigation::Next, next_field.as_ref(), window, cx);
+                })
+                .when(extended, |element| {
+                    element
+                        .on_action(move |_: &RadioFirst, window, cx| {
+                            navigate_radio(
+                                &first,
+                                Navigation::First,
+                                first_field.as_ref(),
+                                window,
+                                cx,
+                            );
+                        })
+                        .on_action(move |_: &RadioLast, window, cx| {
+                            navigate_radio(
+                                &last,
+                                Navigation::Last,
+                                last_field.as_ref(),
+                                window,
+                                cx,
+                            );
+                        })
+                        .on_action(move |_: &RadioSelect, window, cx| {
+                            window.prevent_default();
+                            select_radio(&select, select.index, field.as_ref(), window, cx);
+                        })
                 });
         }
         self.control
@@ -1097,12 +1506,32 @@ fn choice_entries<T: Clone + 'static>(
     (handles.entity_id(), entries)
 }
 
+fn with_choice_focus<T: Clone>(entries: &[ChoiceFocus<T>], provided: impl Iterator<Item = Option<FocusHandle>>) -> Rc<[ChoiceFocus<T>]> {
+    entries.iter().zip(provided).map(|(entry, focus)| ChoiceFocus {
+        value: entry.value.clone(),
+        focus: focus.unwrap_or_else(|| entry.focus.clone()),
+        disabled: entry.disabled,
+    }).collect::<Vec<_>>().into()
+}
+
+/// Keyboard activation and boundary-navigation rules for a radio group.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RadioKeyboardPolicy {
+    /// Arrows and Space select; Home, End, and Enter do not select.
+    #[default]
+    Native,
+    /// Home and End select the first/last enabled item; Enter selects the focused item.
+    Extended,
+}
+
 /// A presentation-independent, controlled single-selection group.
 ///
 /// Applications persist selection through `on_change` and supply it again on each
 /// render. Tab enters at the selected enabled item, or the first enabled item if
-/// none is selected. Arrows wrap and skip disabled items. Space selects; Enter
-/// does not. Re-activating the selected item never clears it or emits a change.
+/// none is selected. Arrows wrap and skip disabled items. Space selects; the
+/// default keyboard policy does not select with Enter, Home, or End. An explicit
+/// [`RadioKeyboardPolicy::Extended`] enables those additional operations.
+/// Re-activating the selected item never clears it or emits a change.
 /// Item ids and values must be unique within the group. Ids preserve focus when
 /// items are reordered. Read-only groups permit focus movement without selection.
 #[derive(IntoElement)]
@@ -1113,6 +1542,7 @@ pub struct RadioGroup<T: Clone + Eq + 'static> {
     items: Vec<FieldControlItem<RadioItem<T>>>,
     disabled: bool,
     read_only: bool,
+    keyboard_policy: RadioKeyboardPolicy,
     change: Option<SelectionHandler<T>>,
     field: Option<FieldControlBinding>,
 }
@@ -1127,6 +1557,7 @@ impl<T: Clone + Eq + 'static> RadioGroup<T> {
             items: Vec::new(),
             disabled: false,
             read_only: false,
+            keyboard_policy: RadioKeyboardPolicy::Native,
             change: None,
             field: None,
         }
@@ -1164,6 +1595,12 @@ impl<T: Clone + Eq + 'static> RadioGroup<T> {
         self
     }
 
+    /// Chooses explicit extended activation without changing the native default.
+    pub fn keyboard_policy(mut self, policy: RadioKeyboardPolicy) -> Self {
+        self.keyboard_policy = policy;
+        self
+    }
+
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.element = self.element.aria_label(label);
         self
@@ -1196,6 +1633,7 @@ impl<T: Clone + Eq + 'static> RenderOnce for RadioGroup<T> {
             window,
             cx,
         );
+        let entries = with_choice_focus(&entries, self.items.iter().map(|item| item.control().control.focus.clone()));
         let tab_entry = entries
             .iter()
             .position(|item| !item.disabled && self.selected.as_ref() == Some(&item.value))
@@ -1214,6 +1652,7 @@ impl<T: Clone + Eq + 'static> RenderOnce for RadioGroup<T> {
                         tab_entry,
                         selected: self.selected.clone(),
                         read_only: self.read_only,
+                        keyboard_policy: self.keyboard_policy,
                         change: self.change.clone(),
                     });
                     control
@@ -1252,6 +1691,206 @@ mod test_support {
             .center();
         cx.simulate_click(position, gpui::Modifiers::default());
         draw(cx);
+    }
+}
+
+#[cfg(test)]
+mod radio_keyboard_policy_tests {
+    use super::*;
+    use gpui::{Context, Render, TestAppContext, px};
+
+    struct RadioPolicyView {
+        policy: RadioKeyboardPolicy,
+        selected: Option<u8>,
+        read_only: bool,
+        disabled: bool,
+        reject: bool,
+        changes: usize,
+        focus: [FocusHandle; 5],
+    }
+
+    impl RadioPolicyView {
+        fn new(policy: RadioKeyboardPolicy, cx: &mut Context<Self>) -> Self {
+            Self {
+                policy,
+                selected: Some(1),
+                read_only: false,
+                disabled: false,
+                reject: false,
+                changes: 0,
+                focus: std::array::from_fn(|_| cx.focus_handle()),
+            }
+        }
+    }
+
+    impl Render for RadioPolicyView {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mut group = RadioGroup::new("policy-radio", self.selected)
+                .keyboard_policy(self.policy)
+                .read_only(self.read_only)
+                .disabled(self.disabled)
+                .flex()
+                .flex_col()
+                .on_change(cx.listener(|this, value: &u8, _, cx| {
+                    this.changes += 1;
+                    if !this.reject {
+                        this.selected = Some(*value);
+                    }
+                    cx.notify();
+                }));
+            for index in 0..5usize {
+                group = group.item(
+                    RadioItem::new(("policy-item", index), index as u8)
+                        .track_focus(&self.focus[index])
+                        .disabled(index % 2 == 0)
+                        .size(px(30.))
+                        .child(format!("Option {index}")),
+                );
+            }
+            div().tab_group().child(group)
+        }
+    }
+
+    fn focus_item(
+        view: &gpui::Entity<RadioPolicyView>,
+        index: usize,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        let focus = view.read_with(cx, |view, _| view.focus[index].clone());
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+            focus.focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    #[gpui::test]
+    fn radio_extended_keys_select_enabled_boundaries_and_current_item(cx: &mut TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|_, cx| RadioPolicyView::new(RadioKeyboardPolicy::Extended, cx));
+        focus_item(&view, 1, cx);
+        test_support::key(cx, "end");
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            assert_eq!(view.selected, Some(3));
+            assert!(view.focus[3].is_focused(window));
+        });
+        test_support::key(cx, "home");
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            assert_eq!(view.selected, Some(1));
+            assert!(view.focus[1].is_focused(window));
+        });
+        focus_item(&view, 3, cx);
+        test_support::key(cx, "enter");
+        assert_eq!(
+            view.read_with(cx, |view, _| (view.selected, view.changes)),
+            (Some(3), 3)
+        );
+        test_support::key(cx, "enter");
+        assert_eq!(view.read_with(cx, |view, _| view.changes), 3);
+        test_support::key(cx, "right");
+        assert_eq!(view.read_with(cx, |view, _| view.selected), Some(1));
+    }
+
+    #[gpui::test]
+    fn radio_native_policy_retains_base_ui_home_end_and_enter_behavior(cx: &mut TestAppContext) {
+        assert_eq!(
+            RadioGroup::new("default-radio", None::<u8>).keyboard_policy,
+            RadioKeyboardPolicy::Native
+        );
+        let (view, cx) =
+            cx.add_window_view(|_, cx| RadioPolicyView::new(RadioKeyboardPolicy::Native, cx));
+        focus_item(&view, 3, cx);
+        for key in ["home", "end", "enter"] {
+            test_support::key(cx, key);
+        }
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            assert_eq!((view.selected, view.changes), (Some(1), 0));
+            assert!(view.focus[3].is_focused(window));
+        });
+        test_support::key(cx, "space");
+        assert_eq!(view.read_with(cx, |view, _| view.selected), Some(3));
+    }
+
+    #[gpui::test]
+    fn radio_extended_policy_preserves_read_only_and_disabled_contracts(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut view = RadioPolicyView::new(RadioKeyboardPolicy::Extended, cx);
+            view.read_only = true;
+            view
+        });
+        focus_item(&view, 1, cx);
+        test_support::key(cx, "end");
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            assert_eq!((view.selected, view.changes), (Some(1), 0));
+            assert!(view.focus[3].is_focused(window));
+        });
+        test_support::key(cx, "enter");
+        assert_eq!(view.read_with(cx, |view, _| view.changes), 0);
+        view.update(cx, |view, cx| {
+            view.read_only = false;
+            view.disabled = true;
+            cx.notify();
+        });
+        test_support::draw(cx);
+        for key in ["home", "end", "enter", "space"] {
+            test_support::key(cx, key);
+        }
+        assert_eq!(
+            view.read_with(cx, |view, _| (view.selected, view.changes)),
+            (Some(1), 0)
+        );
+    }
+
+    #[gpui::test]
+    fn radio_extended_policy_does_not_mutate_rejected_controlled_values(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut view = RadioPolicyView::new(RadioKeyboardPolicy::Extended, cx);
+            view.reject = true;
+            view
+        });
+        focus_item(&view, 1, cx);
+        test_support::key(cx, "end");
+        test_support::key(cx, "enter");
+        assert_eq!(
+            view.read_with(cx, |view, _| (view.selected, view.changes)),
+            (Some(1), 2)
+        );
+    }
+
+    struct MeasuredRadioView {
+        bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    }
+
+    impl Render for MeasuredRadioView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let observed = self.bounds.clone();
+            RadioGroup::new("measured-group", Some(0u8)).item(
+                RadioItem::new("measured-row", 0u8)
+                    .p(px(7.))
+                    .w(px(140.))
+                    .h(px(48.))
+                    .child("Option")
+                    .on_prepainted(move |bounds, _, _| observed.set(Some(bounds))),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn radio_prepaint_callback_reports_caller_overridden_row_geometry(cx: &mut TestAppContext) {
+        let bounds = Rc::new(std::cell::Cell::new(None));
+        let (_, cx) = cx.add_window_view(|_, _| MeasuredRadioView {
+            bounds: bounds.clone(),
+        });
+        test_support::draw(cx);
+        let bounds = bounds
+            .get()
+            .expect("The radio row must report its border box");
+        assert_eq!(bounds.size, gpui::size(px(140.), px(48.)));
     }
 }
 
@@ -2544,3 +3183,5 @@ mod color_scheme_tests {
         }
     }
 }
+
+pub use popup::InertContent;

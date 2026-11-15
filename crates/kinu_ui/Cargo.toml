@@ -5,9 +5,50 @@ edition.workspace = true
 publish.workspace = true
 license = "Apache-2.0"
 
+[features]
+syntax = ["dep:tree-sitter"]
+syntax-rust = ["syntax", "dep:tree-sitter-rust"]
+syntax-json = ["syntax", "dep:tree-sitter-json"]
+syntax-javascript = ["syntax", "dep:tree-sitter-javascript"]
+syntax-typescript = ["syntax", "dep:tree-sitter-typescript"]
+syntax-python = ["syntax", "dep:tree-sitter-python"]
+syntax-go = ["syntax", "dep:tree-sitter-go"]
+syntax-bash = ["syntax", "dep:tree-sitter-bash"]
+syntax-css = ["syntax", "dep:tree-sitter-css"]
+syntax-html = ["syntax", "dep:tree-sitter-html"]
+syntax-toml = ["syntax", "dep:tree-sitter-toml-ng"]
+syntax-yaml = ["syntax", "dep:tree-sitter-yaml"]
+syntax-markdown = ["syntax", "dep:tree-sitter-md"]
+syntax-tsx = ["syntax", "dep:tree-sitter-typescript"]
+syntax-languages = ["syntax-rust", "syntax-json", "syntax-javascript", "syntax-typescript", "syntax-tsx", "syntax-python", "syntax-go", "syntax-bash", "syntax-css", "syntax-html", "syntax-toml", "syntax-yaml", "syntax-markdown"]
+
 [dependencies]
 gpui.workspace = true
+chrono.workspace = true
 unicode-segmentation.workspace = true
+ropey = { version = "=2.0.0-beta.1", features = ["metric_chars", "metric_lines_lf", "metric_utf16"] }
+sum_tree.workspace = true
+aho-corasick = "=1.1.5"
+markdown = "=1.0.0"
+html5ever = "=0.27.0"
+markup5ever_rcdom = "=0.3.0"
+unicase.workspace = true
+lsp-types = "=0.97.0"
+tree-sitter = { version = "=0.26.12", optional = true }
+tree-sitter-rust = { version = "=0.24.2", optional = true }
+tree-sitter-json = { version = "=0.24.8", optional = true }
+tree-sitter-javascript = { version = "=0.23.1", optional = true }
+tree-sitter-typescript = { version = "=0.23.2", optional = true }
+tree-sitter-python = { version = "=0.23.6", optional = true }
+tree-sitter-go = { version = "=0.23.4", optional = true }
+tree-sitter-bash = { version = "=0.23.3", optional = true }
+tree-sitter-css = { version = "=0.23.2", optional = true }
+tree-sitter-html = { version = "=0.23.2", optional = true }
+tree-sitter-toml-ng = { version = "=0.7.0", optional = true }
+tree-sitter-yaml = { version = "=0.7.2", optional = true }
+tree-sitter-md = { version = "=0.5.3", optional = true }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+serde = { workspace = true, features = ["derive"] }
+toml = "=0.9.8"

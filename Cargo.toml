@@ -9,6 +9,8 @@ members = [
     "crates/gpui",
     "crates/kinu_ui",
     "crates/kinu_gallery",
+    "crates/kinu_gallery_theme",
+    "crates/kinu_gallery_components",
     "crates/kinu_cli",
     "crates/kinu_gallery/tests/fixtures/button_consumer",
     "crates/gpui_apple",
@@ -194,6 +196,9 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSAlert",
     "NSApplication",
     "NSButton",
+    "NSColor",
+    "NSColorSampler",
+    "NSColorSpace",
     "NSControl",
     "NSDraggingItem",
     "NSGraphics",
@@ -313,7 +318,7 @@ stacksafe = "1.0"
 strum = { version = "0.28", features = ["derive"] }
 swash = "0.2.6"
 syn = { version = "2.0", default-features = false, features = ["proc-macro"] }
-taffy = { version = "=0.13.0", default-features = false }
+taffy = { version = "=0.14.0", default-features = false }
 tempfile = "3.20.0"
 tendril = "0.5"
 thiserror = "2.0.12"
@@ -392,6 +397,9 @@ debug = "full"
 debug = "full"
 
 [profile.dev.package]
+gpui = { opt-level = 1 }
+kinu_gallery = { opt-level = 1 }
+kinu_gallery_components = { opt-level = 1 }
 gpui_macros = { opt-level = 3 }
 derive_refineable = { opt-level = 3 }
 util_macros = { opt-level = 3 }
