@@ -522,7 +522,8 @@ impl TextSystem {
         line_height: Pixels,
     ) -> Pixels {
         let ascent = self.ascent(font_id, font_size);
-        let descent = self.descent(font_id, font_size);
+        // Font metrics use a signed descender; painted line layouts use its positive extent.
+        let descent = -self.descent(font_id, font_size);
         let padding_top = (line_height - ascent - descent) / 2.;
         padding_top + ascent
     }
@@ -1322,6 +1323,128 @@ impl Hash for RenderGlyphParams {
     }
 }
 
+/// A four-byte OpenType variation-axis tag with validated ASCII syntax.
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(try_from = "String", into = "String")]
+#[schemars(with = "String")]
+pub struct FontAxis(u32);
+
+impl FontAxis {
+    /// The registered weight axis, expressed in the font's design-space units.
+    pub const WEIGHT: Self = Self(u32::from_be_bytes(*b"wght"));
+    /// The registered optical-size axis, expressed in points.
+    pub const OPTICAL_SIZE: Self = Self(u32::from_be_bytes(*b"opsz"));
+
+    /// Validates an OpenType axis tag: a leading letter, then alphanumerics or trailing spaces.
+    pub fn new(tag: [u8; 4]) -> Result<Self> {
+        let mut trailing_space = false;
+        let valid_tail = tag.iter().all(|byte| {
+            if *byte == b' ' {
+                trailing_space = true;
+                true
+            } else {
+                !trailing_space && byte.is_ascii_alphanumeric()
+            }
+        });
+        anyhow::ensure!(
+            tag[0].is_ascii_alphabetic() && valid_tail,
+            "Invalid OpenType font axis tag {tag:?}: expected a leading ASCII letter, letters or digits, and optional trailing spaces"
+        );
+        Ok(Self(u32::from_be_bytes(tag)))
+    }
+
+    /// Returns the tag encoded as a big-endian OpenType identifier.
+    pub fn tag(self) -> u32 {
+        self.0
+    }
+}
+
+impl TryFrom<String> for FontAxis {
+    type Error = anyhow::Error;
+    fn try_from(tag: String) -> Result<Self> {
+        let bytes: [u8; 4] = tag.as_bytes().try_into().map_err(|_| {
+            anyhow!("Invalid OpenType font axis tag {tag:?}: expected exactly four bytes")
+        })?;
+        Self::new(bytes)
+    }
+}
+
+impl From<FontAxis> for String {
+    fn from(axis: FontAxis) -> Self {
+        String::from_utf8(axis.tag().to_be_bytes().to_vec())
+            .expect("FontAxis contains validated ASCII")
+    }
+}
+
+/// Finite, unique font-axis coordinates in canonical tag order.
+///
+/// Axis ranges are font-specific and are validated by the platform text system.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "Vec<(FontAxis, f32)>", into = "Vec<(FontAxis, f32)>")]
+#[schemars(with = "Vec<(FontAxis, f32)>")]
+pub struct FontVariations(Vec<(FontAxis, f32)>);
+
+impl FontVariations {
+    /// Validates finite, unique coordinates and sorts them by axis tag for stable cache keys.
+    pub fn new(axes: impl IntoIterator<Item = (FontAxis, f32)>) -> Result<Self> {
+        let mut axes: Vec<_> = axes.into_iter().collect();
+        for (axis, value) in &mut axes {
+            anyhow::ensure!(
+                value.is_finite(),
+                "Font axis {:?} requires a finite coordinate, received {value}",
+                String::from(*axis)
+            );
+            if *value == 0. {
+                *value = 0.;
+            }
+        }
+        axes.sort_unstable_by_key(|(axis, _)| *axis);
+        for pair in axes.windows(2) {
+            anyhow::ensure!(
+                pair[0].0 != pair[1].0,
+                "Duplicate font axis {:?}",
+                String::from(pair[0].0)
+            );
+        }
+        Ok(Self(axes))
+    }
+
+    /// Iterates over coordinates in ascending axis-tag order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (FontAxis, f32)> + '_ {
+        self.0.iter().copied()
+    }
+    /// Returns whether the font uses no explicitly requested variation coordinates.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl Eq for FontVariations {}
+impl Hash for FontVariations {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.len().hash(state);
+        for (axis, value) in &self.0 {
+            axis.hash(state);
+            value.to_bits().hash(state);
+        }
+    }
+}
+
+impl TryFrom<Vec<(FontAxis, f32)>> for FontVariations {
+    type Error = anyhow::Error;
+    fn try_from(axes: Vec<(FontAxis, f32)>) -> Result<Self> {
+        Self::new(axes)
+    }
+}
+
+impl From<FontVariations> for Vec<(FontAxis, f32)> {
+    fn from(variations: FontVariations) -> Self {
+        variations.0
+    }
+}
+
 /// The configuration details for identifying a specific font.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Font {
@@ -1332,6 +1455,9 @@ pub struct Font {
 
     /// The font features to use.
     pub features: FontFeatures,
+
+    /// Explicit variable-font axis coordinates.
+    pub variations: FontVariations,
 
     /// The fallbacks fonts to use.
     pub fallbacks: Option<FontFallbacks>,
@@ -1354,6 +1480,7 @@ pub fn font(family: impl Into<SharedString>) -> Font {
     Font {
         family: family.into(),
         features: FontFeatures::default(),
+        variations: FontVariations::default(),
         weight: FontWeight::default(),
         style: FontStyle::default(),
         fallbacks: None,
@@ -1536,5 +1663,77 @@ mod missing_glyph_tests {
 
     fn missing_glyph(grapheme: &'static str) -> MissingGlyph {
         MissingGlyph::new(grapheme.into(), FallbackFontClass::Proportional)
+    }
+}
+
+#[cfg(test)]
+mod font_variation_tests {
+    use super::*;
+    use std::collections::hash_map::DefaultHasher;
+
+    fn hash(value: &Font) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        value.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    #[test]
+    fn font_variation_cache_identity_is_canonical_and_axis_sensitive() {
+        let coordinates =
+            FontVariations::new([(FontAxis::WEIGHT, 550.), (FontAxis::OPTICAL_SIZE, 18.)]).unwrap();
+        let reversed =
+            FontVariations::new([(FontAxis::OPTICAL_SIZE, 18.), (FontAxis::WEIGHT, 550.)]).unwrap();
+        let mut a = font("Inter Variable");
+        a.variations = coordinates;
+        let mut b = a.clone();
+        b.variations = reversed;
+        assert_eq!(a, b);
+        assert_eq!(hash(&a), hash(&b));
+        b.variations =
+            FontVariations::new([(FontAxis::OPTICAL_SIZE, 14.), (FontAxis::WEIGHT, 550.)]).unwrap();
+        assert_ne!(a, b);
+        let mut cache = std::collections::HashMap::new();
+        cache.insert(a.clone(), FontId(1));
+        cache.insert(b.clone(), FontId(2));
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache[&a], FontId(1));
+        assert_eq!(cache[&b], FontId(2));
+    }
+
+    #[test]
+    fn font_variation_validation_and_deserialization_reject_invalid_coordinates() {
+        assert!(FontAxis::new(*b"wg\0t").is_err());
+        assert!(FontAxis::new(*b"1ght").is_err());
+        assert!(FontAxis::new(*b"wg t").is_err());
+        assert!(FontAxis::new(*b"wg-t").is_err());
+        assert!(FontAxis::new(*b"X1  ").is_ok());
+        assert!(FontAxis::try_from("weight".to_owned()).is_err());
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(FontVariations::new([(FontAxis::WEIGHT, value)]).is_err());
+        }
+        assert!(FontVariations::new([(FontAxis::WEIGHT, 400.), (FontAxis::WEIGHT, 550.)]).is_err());
+        assert_eq!(
+            FontVariations::new([(FontAxis::WEIGHT, -0.)]).unwrap(),
+            FontVariations::new([(FontAxis::WEIGHT, 0.)]).unwrap()
+        );
+        let decoded: FontVariations =
+            serde_json::from_str(r#"[["wght",550],["opsz",18]]"#).unwrap();
+        assert_eq!(
+            decoded,
+            FontVariations::new([(FontAxis::OPTICAL_SIZE, 18.), (FontAxis::WEIGHT, 550.)]).unwrap()
+        );
+        assert!(serde_json::from_str::<FontVariations>(r#"[["wght",400],["wght",550]]"#).is_err());
+        assert!(serde_json::from_str::<FontVariations>(r#"[["wg",400]]"#).is_err());
+    }
+
+    #[test]
+    fn text_run_spacing_preserves_explicit_font_axes() {
+        let mut style = crate::TextStyle::default();
+        style.font_variations =
+            FontVariations::new([(FontAxis::WEIGHT, 550.), (FontAxis::OPTICAL_SIZE, 18.)]).unwrap();
+        style.letter_spacing = px(1.);
+        let run = style.to_run(4);
+        assert_eq!(run.font.variations, style.font_variations);
+        assert_eq!(run.shaping_font().variations, style.font_variations);
     }
 }

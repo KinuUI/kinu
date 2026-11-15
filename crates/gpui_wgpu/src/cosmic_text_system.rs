@@ -188,6 +188,11 @@ impl PlatformTextSystem for CosmicTextSystem {
     }
 
     fn font_id(&self, font: &Font) -> Result<FontId> {
+        anyhow::ensure!(
+            font.variations.iter().next().is_none(),
+            "Variable-font axes are not implemented by this text backend: {:?}",
+            font.variations
+        );
         let mut state = self.0.write();
         let key = FontKey::new(
             font.family.clone(),

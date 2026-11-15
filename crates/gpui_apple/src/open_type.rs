@@ -22,7 +22,7 @@ use core_text::{
     },
 };
 use font_kit::font::Font as FontKitFont;
-use gpui::{FontFallbacks, FontFeatures};
+use gpui::{FontFallbacks, FontFeatures, FontVariations};
 use objc2_core_text::{kCTFontOpenTypeFeatureTag, kCTFontOpenTypeFeatureValue};
 
 pub fn apply_features_and_fallbacks(
@@ -168,4 +168,108 @@ fn append_system_fallbacks(fallback_array: CFMutableArrayRef, font: &CTFont) {
             CFArrayAppendValue(fallback_array, desc.as_concrete_TypeRef() as _);
         }
     }
+}
+
+/// Applies CSS-compatible design coordinates while retaining the selected font face.
+pub fn apply_variations(font: &mut FontKitFont, variations: &FontVariations) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    use core_foundation::dictionary::CFDictionary;
+    if variations.is_empty() {
+        return Ok(());
+    }
+    let native = font.native_font();
+    let Some(axes) = native.get_variation_axes() else {
+        // Static faces retain their ordinary weight/style selection.
+        return Ok(());
+    };
+    let mut values = Vec::new();
+    let mut expected = Vec::new();
+    for (requested_axis, value) in variations.iter() {
+        let tag = i64::from(requested_axis.tag());
+        let Some(axis) = axes
+            .iter()
+            .find(|axis| unsafe {
+                axis.find(
+                    objc2_core_text::kCTFontVariationAxisIdentifierKey as *const _
+                        as core_foundation::string::CFStringRef,
+                )
+                .and_then(|n| n.downcast::<CFNumber>())
+                .and_then(|n| n.to_i64())
+                    == Some(tag)
+            })
+        else {
+            // An unsupported axis has no effect on this face or the supported axes.
+            continue;
+        };
+        let read = |key: &objc2_core_foundation::CFString| -> anyhow::Result<f64> {
+            axis.find(key as *const _ as core_foundation::string::CFStringRef)
+                .and_then(|n| n.downcast::<CFNumber>())
+                .and_then(|n| n.to_f64())
+                .context("CoreText axis metadata must contain a numeric bound")
+        };
+        let min = read(unsafe { objc2_core_text::kCTFontVariationAxisMinimumValueKey })?;
+        let max = read(unsafe { objc2_core_text::kCTFontVariationAxisMaximumValueKey })?;
+        let default = read(unsafe { objc2_core_text::kCTFontVariationAxisDefaultValueKey })?;
+        ensure!(
+            value.is_finite() && min.is_finite() && max.is_finite() && min <= max,
+            "Font {} axis {:#010x} has invalid coordinates: requested {}, range {}..={}",
+            native.postscript_name(), tag, value, min, max
+        );
+        let value = f64::from(value).clamp(min, max);
+        values.push((CFNumber::from(tag), CFNumber::from(value)));
+        expected.push((tag, value, default));
+    }
+    if values.is_empty() {
+        return Ok(());
+    }
+    let coordinates = CFDictionary::from_CFType_pairs(&values);
+    let key = unsafe {
+        CFString::wrap_under_get_rule(core_text::font_descriptor::kCTFontVariationAttribute)
+    };
+    let attrs = CFDictionary::from_CFType_pairs(&[(key, coordinates.as_CFType())]);
+    let descriptor = core_text::font_descriptor::new_from_attributes(&attrs);
+    unsafe {
+        let generated_font = &*native
+            .as_concrete_TypeRef()
+            .cast::<objc2_core_text::CTFont>();
+        let descriptor = &*descriptor
+            .as_concrete_TypeRef()
+            .cast::<objc2_core_text::CTFontDescriptor>();
+        let varied = generated_font.copy_with_attributes(0., std::ptr::null(), Some(descriptor));
+        let varied = CTFont::wrap_under_create_rule(
+            objc2_core_foundation::CFRetained::into_raw(varied)
+                .as_ptr()
+                .cast(),
+        );
+        let generated = &*varied
+            .as_concrete_TypeRef()
+            .cast::<objc2_core_text::CTFont>();
+        let actual = generated
+            .variation()
+            .context("CoreText did not retain the requested variable font")?;
+        let actual: CFDictionary<CFNumber, CFNumber> = CFDictionary::wrap_under_get_rule(
+            (&*actual as *const objc2_core_foundation::CFDictionary).cast(),
+        );
+        for (tag, requested, default) in expected {
+            // CoreText omits coordinates equal to the declared axis default.
+            let applied = actual
+                .find(&CFNumber::from(tag))
+                .map(|number| {
+                    number
+                        .to_f64()
+                        .context("CoreText returned a non-numeric variation coordinate")
+                })
+                .transpose()?
+                .unwrap_or(default);
+            ensure!(
+                (requested - applied).abs() <= 0.0001 * (1. + requested.abs()),
+                "CoreText ignored axis {:#010x}: requested {}, applied {}",
+                tag,
+                requested,
+                applied
+            );
+        }
+        *font = FontKitFont::from_native_font(&varied);
+    }
+    Ok(())
 }

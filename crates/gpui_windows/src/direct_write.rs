@@ -243,6 +243,11 @@ impl PlatformTextSystem for DirectWriteTextSystem {
     }
 
     fn font_id(&self, font: &Font) -> Result<FontId> {
+        anyhow::ensure!(
+            font.variations.iter().next().is_none(),
+            "DirectWrite variable-font axes are not implemented: {:?}",
+            font.variations
+        );
         let lock = self.state.upgradable_read();
         if let Some(font_id) = lock.font_to_font_id.get(font) {
             Ok(*font_id)
@@ -469,6 +474,7 @@ impl DirectWriteState {
             ref fallbacks,
             weight,
             style,
+            ..
         }: &Font,
         collection: &IDWriteFontCollection1,
         factory: &IDWriteFactory5,
@@ -1786,6 +1792,7 @@ fn font_face_to_font(font_face: &IDWriteFontFace3, locale: &HSTRING) -> Option<F
     let style = unsafe { font_face.GetStyle() };
     Some(Font {
         family: family_name.into(),
+        variations: Default::default(),
         features: FontFeatures::default(),
         weight: font_weight_from_dwrite(weight),
         style: font_style_from_dwrite(style),

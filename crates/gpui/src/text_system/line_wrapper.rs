@@ -756,6 +756,7 @@ mod tests {
                 len: *run_len,
                 font: Font {
                     family: "Dummy".into(),
+                    variations: Default::default(),
                     features: FontFeatures::default(),
                     fallbacks: None,
                     weight: FontWeight::default(),

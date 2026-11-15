@@ -190,6 +190,21 @@ impl LineLayout {
         (left, right)
     }
 
+    /// Reuses glyph-aware wrapping for a composed inline layout. The returned
+    /// ranges remain in source-byte coordinates, including ligature clusters.
+    pub(crate) fn wrap_byte_ranges(&self, text: &str, width: Pixels) -> Vec<Range<usize>> {
+        let mut start = 0;
+        let mut ranges = Vec::new();
+        for boundary in self.compute_wrap_boundaries(text, width, None) {
+            let end = self.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index;
+            assert!(end >= start, "Inline wrap boundaries must preserve source order");
+            ranges.push(start..end);
+            start = end;
+        }
+        ranges.push(start..text.len());
+        ranges
+    }
+
     fn compute_wrap_boundaries(
         &self,
         text: &str,

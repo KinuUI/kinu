@@ -263,6 +263,11 @@ impl PlatformTextSystem for WebTextSystem {
     }
 
     fn font_id(&self, font: &Font) -> Result<FontId> {
+        anyhow::ensure!(
+            font.variations.iter().next().is_none(),
+            "Variable-font axes are not implemented by this text backend: {:?}",
+            font.variations
+        );
         let font_id = self.native.font_id(font)?;
         ensure!(
             font_id.0 & CANVAS_FONT_BIT == 0,

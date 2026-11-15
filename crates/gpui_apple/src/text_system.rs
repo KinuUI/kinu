@@ -54,7 +54,7 @@ use {
     std::sync::OnceLock,
 };
 
-use crate::open_type::apply_features_and_fallbacks;
+use crate::open_type::{apply_features_and_fallbacks, apply_variations};
 
 #[allow(non_upper_case_globals)]
 const kCGImageAlphaOnly: u32 = 7;
@@ -69,12 +69,27 @@ struct FontKey {
     font_fallbacks: Option<FontFallbacks>,
 }
 
+/// CoreText identity includes variation coordinates and descriptor attributes.
+/// Normalize only point size, since GPUI applies the actual size during shaping.
+#[derive(Clone, PartialEq, Eq)]
+struct NativeFontKey(CTFont);
+impl NativeFontKey {
+    fn new(font: &CTFont) -> Self {
+        Self(font.clone_with_font_size(1.))
+    }
+}
+impl std::hash::Hash for NativeFontKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        unsafe { core_foundation::base::CFHash(self.0.as_CFTypeRef()) }.hash(state);
+    }
+}
+
 struct AppleTextSystemState {
     memory_source: MemSource,
     system_source: SystemSource,
     fonts: Vec<FontKitFont>,
     font_selections: HashMap<Font, FontId>,
-    font_ids_by_postscript_name: HashMap<String, FontId>,
+    font_ids_by_native_font: HashMap<NativeFontKey, FontId>,
     font_ids_by_font_key: HashMap<FontKey, SmallVec<[FontId; 4]>>,
     postscript_names_by_font_id: HashMap<FontId, String>,
 }
@@ -87,7 +102,7 @@ impl AppleTextSystem {
             system_source: SystemSource::new(),
             fonts: Vec::new(),
             font_selections: HashMap::default(),
-            font_ids_by_postscript_name: HashMap::default(),
+            font_ids_by_native_font: HashMap::default(),
             font_ids_by_font_key: HashMap::default(),
             postscript_names_by_font_id: HashMap::default(),
         }))
@@ -173,7 +188,21 @@ impl PlatformTextSystem for AppleTextSystem {
                 },
             )?;
 
-            let font_id = candidates[ix];
+            let mut font_id = candidates[ix];
+            if !font.variations.is_empty() {
+                let mut varied = lock.fonts[font_id.0].clone();
+                apply_variations(&mut varied, &font.variations)?;
+                let key = NativeFontKey::new(&varied.native_font());
+                if let Some(existing) = lock.font_ids_by_native_font.get(&key) {
+                    font_id = *existing;
+                } else {
+                    font_id = FontId(lock.fonts.len());
+                    lock.postscript_names_by_font_id
+                        .insert(font_id, varied.native_font().postscript_name());
+                    lock.font_ids_by_native_font.insert(key, font_id);
+                    lock.fonts.push(varied);
+                }
+            }
             lock.font_selections.insert(font.clone(), font_id);
             Ok(font_id)
         }
@@ -367,7 +396,7 @@ impl AppleTextSystemState {
             // Dedup is scoped to this single `load_family` call (issue #55472).
             // The same family can be reloaded later under a different `FontKey`
             // (different features/fallbacks); a global check against
-            // `font_ids_by_postscript_name` would skip every already-registered
+            // the native-font identity map would skip every already-registered
             // font and leave the second call's `font_ids` empty.
             if !postscript_names_seen.insert(postscript_name.clone()) {
                 log::warn!(
@@ -381,8 +410,8 @@ impl AppleTextSystemState {
             }
             let font_id = FontId(self.fonts.len());
             font_ids.push(font_id);
-            self.font_ids_by_postscript_name
-                .insert(postscript_name.clone(), font_id);
+            self.font_ids_by_native_font
+                .insert(NativeFontKey::new(&font.native_font()), font_id);
             self.postscript_names_by_font_id
                 .insert(font_id, postscript_name);
             self.fonts.push(font);
@@ -401,19 +430,16 @@ impl AppleTextSystemState {
     }
 
     fn id_for_native_font(&mut self, requested_font: CTFont) -> FontId {
-        let postscript_name = requested_font.postscript_name();
-        if let Some(font_id) = self.font_ids_by_postscript_name.get(&postscript_name) {
+        let key = NativeFontKey::new(&requested_font);
+        if let Some(font_id) = self.font_ids_by_native_font.get(&key) {
             *font_id
         } else {
             let font_id = FontId(self.fonts.len());
-            self.font_ids_by_postscript_name
-                .insert(postscript_name.clone(), font_id);
+            self.font_ids_by_native_font.insert(key, font_id);
             self.postscript_names_by_font_id
-                .insert(font_id, postscript_name);
+                .insert(font_id, requested_font.postscript_name());
             self.fonts
-                .push(font_kit::font::Font::from_core_graphics_font(
-                    requested_font.copy_to_CGFont(),
-                ));
+                .push(unsafe { FontKitFont::from_native_font(&requested_font) });
             font_id
         }
     }
@@ -777,6 +803,192 @@ mod tests {
     use crate::AppleTextSystem;
     use gpui::{FontFallbacks, FontFeatures, FontRun, GlyphId, PlatformTextSystem, font, px};
     use std::sync::Arc;
+
+    fn inter_text_system() -> (AppleTextSystem, String) {
+        let bytes = include_bytes!("../tests/assets/InterVariable.ttf");
+        let face = font_kit::font::Font::from_bytes(Arc::new(bytes.to_vec()), 0).unwrap();
+        let family = face.family_name();
+        let system = AppleTextSystem::new();
+        system
+            .add_fonts(vec![std::borrow::Cow::Borrowed(bytes)])
+            .unwrap();
+        (system, family)
+    }
+
+    #[test]
+    fn baseline_offset_matches_native_line_paint_metrics() {
+        let (platform, family) = inter_text_system();
+        let text = Arc::new(gpui::TextSystem::new(Arc::new(platform)));
+        let window_text = gpui::WindowTextSystem::new(text.clone());
+        let mut descriptor = gpui::font(family);
+        descriptor.variations = gpui::FontVariations::new([
+            (gpui::FontAxis::WEIGHT, 400.),
+            (gpui::FontAxis::OPTICAL_SIZE, 14.),
+        ])
+        .unwrap();
+        let font_id = text.resolve_font(&descriptor);
+        let line = window_text.layout_line(
+            "M",
+            px(13.),
+            &[gpui::TextRun {
+                len: 1,
+                font: descriptor,
+                ..Default::default()
+            }],
+            None,
+        );
+        let painted = (px(20.) - line.ascent - line.descent) / 2. + line.ascent;
+        let measured = text.baseline_offset(font_id, px(13.), px(20.));
+        assert!(
+            (measured - painted).abs() < px(0.001),
+            "Baseline helper {measured:?} must match actual paint baseline {painted:?}"
+        );
+    }
+
+    #[test]
+    fn variable_axes_reach_shaping_metrics_and_rasterization_without_cache_aliasing() {
+        use gpui::{FontAxis, FontVariations, RenderGlyphParams};
+        let (system, family) = inter_text_system();
+        let mut normal = font(family.clone());
+        normal.variations =
+            FontVariations::new([(FontAxis::WEIGHT, 400.), (FontAxis::OPTICAL_SIZE, 14.)]).unwrap();
+        let mut heavy = font(family.clone());
+        heavy.variations =
+            FontVariations::new([(FontAxis::WEIGHT, 700.), (FontAxis::OPTICAL_SIZE, 32.)]).unwrap();
+        let normal_id = system.font_id(&normal).unwrap();
+        let heavy_id = system.font_id(&heavy).unwrap();
+        assert_ne!(normal_id, heavy_id);
+        assert_eq!(system.font_id(&normal).unwrap(), normal_id);
+        assert_eq!(system.font_id(&heavy).unwrap(), heavy_id);
+        let text = "Hamburgefontsiv";
+        let normal_line = system.layout_line(
+            text,
+            px(32.),
+            &[FontRun {
+                font_id: normal_id,
+                len: text.len(),
+            }],
+        );
+        let heavy_line = system.layout_line(
+            text,
+            px(32.),
+            &[FontRun {
+                font_id: heavy_id,
+                len: text.len(),
+            }],
+        );
+        assert_ne!(
+            normal_line.width, heavy_line.width,
+            "Design coordinates must affect shaping advances"
+        );
+        assert_ne!(
+            normal_line.runs[0].font_id, heavy_line.runs[0].font_id,
+            "Shaped CoreText fonts must retain variation identity"
+        );
+        let normal_glyph = system.glyph_for_char(normal_id, 'M').unwrap();
+        let heavy_glyph = system.glyph_for_char(heavy_id, 'M').unwrap();
+        assert_ne!(
+            system.advance(normal_id, normal_glyph).unwrap(),
+            system.advance(heavy_id, heavy_glyph).unwrap()
+        );
+        let raster = |font_id, glyph_id| {
+            let params = RenderGlyphParams {
+                font_id,
+                glyph_id,
+                font_size: px(32.),
+                subpixel_variant: gpui::point(0, 0),
+                scale_factor: 2.,
+                is_emoji: false,
+                subpixel_rendering: false,
+                dilation: 0,
+            };
+            let bounds = system.glyph_raster_bounds(&params).unwrap();
+            system.rasterize_glyph(&params, bounds).unwrap()
+        };
+        let normal_bitmap = raster(normal_line.runs[0].font_id, normal_glyph);
+        let heavy_bitmap = raster(heavy_line.runs[0].font_id, heavy_glyph);
+        assert!(!normal_bitmap.1.is_empty());
+        assert!(!heavy_bitmap.1.is_empty());
+        assert_ne!(
+            normal_bitmap, heavy_bitmap,
+            "Real glyph pixels must use the instantiated variable font"
+        );
+        let mut optical = normal.clone();
+        optical.variations =
+            FontVariations::new([(FontAxis::WEIGHT, 400.), (FontAxis::OPTICAL_SIZE, 32.)]).unwrap();
+        let optical_id = system.font_id(&optical).unwrap();
+        assert_ne!(
+            normal_id, optical_id,
+            "opsz alone must participate in font identity"
+        );
+        let optical_line = system.layout_line(
+            text,
+            px(32.),
+            &[FontRun {
+                font_id: optical_id,
+                len: text.len(),
+            }],
+        );
+        assert_ne!(
+            normal_line.width, optical_line.width,
+            "opsz alone must reach CoreText shaping"
+        );
+    }
+
+    #[test]
+    fn static_fonts_keep_their_face_when_variation_axes_are_unsupported() {
+        use gpui::{FontAxis, FontVariations};
+        let system = AppleTextSystem::new();
+        let normal = font("Helvetica");
+        let original_id = system.font_id(&normal).unwrap();
+        let mut requested = normal;
+        requested.variations =
+            FontVariations::new([(FontAxis::WEIGHT, 400.), (FontAxis::OPTICAL_SIZE, 14.)]).unwrap();
+        let selected_id = system.font_id(&requested).expect("Unsupported axes retain the static face");
+        assert_eq!(selected_id, original_id);
+        assert_eq!(system.font_id(&requested).unwrap(), original_id);
+    }
+
+    #[test]
+    fn variable_axes_ignore_unsupported_tags_without_dropping_supported_axes() {
+        use gpui::{FontAxis, FontVariations};
+        let (system, family) = inter_text_system();
+        let mut supported = font(family);
+        supported.variations = FontVariations::new([(FontAxis::WEIGHT, 650.)]).unwrap();
+        let expected_id = system.font_id(&supported).unwrap();
+        let mut mixed = supported.clone();
+        mixed.variations = FontVariations::new([
+            (FontAxis::WEIGHT, 650.),
+            (FontAxis::new(*b"XXXX").unwrap(), 1.),
+        ]).unwrap();
+        assert_eq!(system.font_id(&mixed).expect("Only unsupported coordinates are ignored"), expected_id);
+        let mut unvaried = supported.clone();
+        unvaried.variations = FontVariations::default();
+        assert_ne!(expected_id, system.font_id(&unvaried).unwrap());
+        unvaried.variations = FontVariations::new([(FontAxis::new(*b"XXXX").unwrap(), 1.)]).unwrap();
+        let unknown_only = system.font_id(&unvaried).expect("An unknown-only request retains the variable face");
+        unvaried.variations = FontVariations::default();
+        assert_eq!(unknown_only, system.font_id(&unvaried).unwrap());
+    }
+
+    #[test]
+    fn supported_variation_coordinates_clamp_to_the_font_axis_range() {
+        use gpui::{FontAxis, FontVariations};
+        let (system, family) = inter_text_system();
+        let shaped_width = |id| {
+            system.layout_line("Hamburgefontsiv", px(32.), &[FontRun { font_id: id, len: 15 }]).width
+        };
+        let mut request = font(family);
+        request.variations = FontVariations::new([(FontAxis::OPTICAL_SIZE, 500.)]).unwrap();
+        let high = system.font_id(&request).expect("A supported axis clamps to its maximum");
+        request.variations = FontVariations::new([(FontAxis::OPTICAL_SIZE, 32.)]).unwrap();
+        assert_eq!(shaped_width(high), shaped_width(system.font_id(&request).unwrap()));
+        request.variations = FontVariations::new([(FontAxis::OPTICAL_SIZE, -500.)]).unwrap();
+        let low = system.font_id(&request).expect("A supported axis clamps to its minimum");
+        request.variations = FontVariations::new([(FontAxis::OPTICAL_SIZE, 14.)]).unwrap();
+        assert_eq!(shaped_width(low), shaped_width(system.font_id(&request).unwrap()));
+        assert_ne!(shaped_width(high), shaped_width(low));
+    }
 
     #[test]
     fn test_reload_family_with_features_and_fallbacks() {
