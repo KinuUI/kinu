@@ -120,6 +120,12 @@ pub fn position_style_methods(input: TokenStream) -> TokenStream {
             self
         }
 
+        /// Keeps the element in normal flow and constrains its insets to its nearest scrollport.
+        #visibility fn sticky(mut self) -> Self {
+            self.style().position = Some(gpui::Position::Sticky);
+            self
+        }
+
         #(#methods)*
     };
 

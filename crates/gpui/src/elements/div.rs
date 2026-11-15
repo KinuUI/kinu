@@ -620,6 +620,14 @@ impl Interactivity {
         self.click_listeners.push(Rc::new(listener));
     }
 
+    /// Observes native press presentation without adding a click or accessibility action.
+    pub fn on_press_change(
+        &mut self,
+        listener: impl Fn(&PressState, &mut Window, &mut App) + 'static,
+    ) {
+        self.press_listener = Some(Rc::new(listener));
+    }
+
     /// Bind the given callback to non-primary click events of this element.
     /// The imperative API equivalent to [`StatefulInteractiveElement::on_aux_click`].
     ///
@@ -813,6 +821,14 @@ pub trait InteractiveElement: Sized {
     fn track_focus(mut self, focus_handle: &FocusHandle) -> Self {
         self.interactivity().focusable = true;
         self.interactivity().tracked_focus_handle = Some(focus_handle.clone());
+        self
+    }
+
+    /// Registers a logical focus ancestor without adding a pointer focus target,
+    /// a tab stop, or an accessibility Focus action. Descendants retain their own focus policy.
+    fn focus_scope(mut self, focus_handle: &FocusHandle) -> Self {
+        self.interactivity().tracked_focus_handle = Some(focus_handle.clone().tab_stop(false));
+        self.interactivity().focusable = false;
         self
     }
 
@@ -1292,6 +1308,23 @@ pub trait InteractiveElement: Sized {
         self
     }
 
+    /// Enables pointer targeting for this element's own hitbox without changing
+    /// keyboard focus, accessibility, children, or sibling hitboxes.
+    fn pointer_interactive(mut self, interactive: bool) -> Self {
+        self.interactivity().pointer_events_disabled = !interactive;
+        self
+    }
+
+    /// Enables pointer input for this element and all its descendants.
+    /// Unlike `pointer_interactive`, disabling this excludes the entire subtree,
+    /// including cached and deferred children, from targeting and pointer callbacks.
+    /// Drawing, keyboard actions, focus and accessibility remain available. A child
+    /// cannot re-enable pointer input disabled by an ancestor with this method.
+    fn pointer_events(mut self, enabled: bool) -> Self {
+        self.interactivity().pointer_subtree_disabled = !enabled;
+        self
+    }
+
     /// Block the mouse from all interactions with elements behind this element's hitbox. Typically
     /// `block_mouse_except_scroll` should be preferred.
     /// The fluent API equivalent to [`Interactivity::occlude_mouse`].
@@ -1352,6 +1385,27 @@ pub trait InteractiveElement: Sized {
 /// A trait for elements that want to use the standard GPUI interactivity features
 /// that require state.
 pub trait StatefulInteractiveElement: InteractiveElement {
+    /// Expands pointer targeting without changing layout, painting, or accessibility bounds.
+    fn hit_slop(mut self, insets: Edges<Pixels>) -> Self {
+        assert!(
+            [insets.top, insets.right, insets.bottom, insets.left]
+                .iter()
+                .all(|value| value.0.is_finite() && value.0 >= 0.),
+            "Hit slop must be finite and nonnegative"
+        );
+        self.interactivity().hit_slop = insets;
+        self
+    }
+    /// Composites the subtree before applying its opacity, preserving overlapping colors.
+    fn composite_opacity(mut self) -> Self {
+        self.interactivity().composite_opacity = true;
+        self
+    }
+    /// Interpolates computed visual styles, including hover, active, and focus styles.
+    fn transition(mut self, transition: crate::StyleTransition) -> Self {
+        self.interactivity().transition = Some(transition);
+        self
+    }
     /// Converts produced key text into an action owned by this exact focused node.
     /// Requires an explicit focus handle and key context on the same element.
     /// Focused-context bindings and existing chords take priority; accepted text
@@ -1432,6 +1486,11 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self.interactivity().aria.url = Some(url.into());
         self
     }
+    /// Identifies this element as the current item within a related set.
+    fn aria_current(mut self, current: accesskit::AriaCurrent) -> Self {
+        self.interactivity().aria.current = Some(current);
+        self
+    }
     /// Describes the popup opened by a control.
     fn aria_has_popup(mut self, popup: Option<accesskit::HasPopup>) -> Self {
         self.interactivity().aria.has_popup = popup;
@@ -1446,6 +1505,12 @@ pub trait StatefulInteractiveElement: InteractiveElement {
     /// Reports validation failure without changing the element's input behavior.
     fn aria_invalid(mut self, invalid: bool) -> Self {
         self.interactivity().aria.invalid = invalid;
+        self
+    }
+
+    /// Reports that the element is processing an operation for assistive technology.
+    fn aria_busy(mut self, busy: bool) -> Self {
+        self.interactivity().aria.busy = busy;
         self
     }
 
@@ -1497,6 +1562,14 @@ pub trait StatefulInteractiveElement: InteractiveElement {
     /// focused, the claim is ignored.
     fn aria_active_descendant(mut self) -> Self {
         self.interactivity().report_active_descendant_focus = true;
+        self
+    }
+    /// Associates this active item with a focused accessibility owner.
+    /// The item must be in the owner's logical subtree or a subtree referenced
+    /// by the owner's controls relation. Resolution happens after the frame's
+    /// accessibility tree has been assembled, including cached and deferred nodes.
+    fn aria_active_descendant_for(mut self, owner: impl Into<SharedString>) -> Self {
+        self.interactivity().active_descendant_owner = Some(owner.into());
         self
     }
 
@@ -1748,6 +1821,16 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// Observes accepted pointer/keyboard presses and effective disabled state.
+    /// Releases, blur, disabling, and removal clear presentation without changing click timing.
+    fn on_press_change(
+        mut self,
+        listener: impl Fn(&PressState, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.interactivity().on_press_change(listener);
+        self
+    }
+
     /// Bind the given callback to non-primary click events of this element.
     /// The fluent API equivalent to [`Interactivity::on_aux_click`].
     ///
@@ -1892,6 +1975,73 @@ pub(crate) type BackGestureListener =
 
 pub(crate) type ClickListener = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
+/// Presentation facts from the existing native click-recognition path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PressState {
+    /// Whether an accepted pointer or keyboard press is currently held.
+    pub pressed: bool,
+    /// Whether this element's accessibility-disabled state prevents press presentation.
+    pub disabled: bool,
+}
+
+type PressListener = Rc<dyn Fn(&PressState, &mut Window, &mut App)>;
+
+struct PressObserverData {
+    pointer: Cell<bool>,
+    keyboard: Cell<bool>,
+    disabled: Cell<bool>,
+    reported: Cell<Option<PressState>>,
+    listener: RefCell<PressListener>,
+}
+
+impl PressObserverData {
+    fn publish(&self, window: &mut Window, cx: &mut App) {
+        let state = PressState {
+            pressed: !self.disabled.get() && (self.pointer.get() || self.keyboard.get()),
+            disabled: self.disabled.get(),
+        };
+        if self.reported.replace(Some(state)) != Some(state) {
+            let listener = self.listener.borrow().clone();
+            listener(&state, window, cx);
+        }
+    }
+
+    fn cancel(&self, window: &mut Window, cx: &mut App) {
+        self.pointer.set(false);
+        self.keyboard.set(false);
+        self.publish(window, cx);
+    }
+}
+
+struct PressObserver {
+    data: Rc<PressObserverData>,
+    context: crate::AsyncWindowContext,
+    focus: Option<FocusHandle>,
+    focus_out: Option<crate::Subscription>,
+}
+
+impl Drop for PressObserver {
+    fn drop(&mut self) {
+        if !self.data.reported.get().is_some_and(|state| state.pressed) {
+            return;
+        }
+        let data = self.data.clone();
+        let handle = self.context.window_handle();
+        self.context
+            .spawn(async move |cx| {
+                crate::AsyncApp::update(cx, |cx| {
+                    if !cx.windows().contains(&handle) {
+                        return;
+                    }
+                    if let Err(error) = handle.update(cx, |_, window, cx| data.cancel(window, cx)) {
+                        log::error!("Cancel removed element's press presentation: {error:#}");
+                    }
+                });
+            })
+            .detach();
+    }
+}
+
 /// Controls how [`StatefulInteractiveElement::on_hover`] responds to key presses while the mouse
 /// is stationary.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -1949,7 +2099,7 @@ pub(crate) type ActionListener =
 #[track_caller]
 pub fn div() -> Div {
     Div {
-        scale: 1.0,
+        scale: point(1., 1.),
         interactivity: Interactivity::new(),
         children: SmallVec::default(),
         prepaint_listener: None,
@@ -1964,7 +2114,7 @@ type ChildOrderFn = Box<dyn Fn(&mut Window, &mut App) -> SmallVec<[usize; 8]>>;
 
 /// A [`Div`] element, the all-in-one element for building complex UIs in GPUI
 pub struct Div {
-    scale: f32,
+    scale: Point<f32>,
     interactivity: Interactivity,
     children: SmallVec<[StackSafe<AnyElement>; 2]>,
     prepaint_listener: Option<Box<dyn Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static>>,
@@ -1979,7 +2129,20 @@ impl Div {
     /// The factor must be finite and nonnegative.
     pub fn scale(mut self, factor: f32) -> Self {
         assert!(factor.is_finite() && factor >= 0.0, "invalid element scale");
-        self.scale = factor;
+        self.scale = point(factor, factor);
+        self
+    }
+
+    /// Scales only the horizontal visual axis, preserving vertical scale and layout.
+    pub fn scale_x(mut self, factor: f32) -> Self {
+        assert!(factor.is_finite() && factor >= 0., "invalid horizontal element scale");
+        self.scale.x = factor;
+        self
+    }
+    /// Scales only the vertical visual axis, preserving horizontal scale and layout.
+    pub fn scale_y(mut self, factor: f32) -> Self {
+        assert!(factor.is_finite() && factor >= 0., "invalid vertical element scale");
+        self.scale.y = factor;
         self
     }
 
@@ -2049,6 +2212,7 @@ impl Div {
 /// bounds of the children after the layout phase is complete.
 pub struct DivFrameState {
     child_layout_ids: SmallVec<[LayoutId; 2]>,
+    paint_order: SmallVec<[usize; 2]>,
 }
 
 /// Interactivity state displayed an manipulated in the inspector.
@@ -2154,7 +2318,7 @@ impl Element for Div {
             )
         });
 
-        (layout_id, DivFrameState { child_layout_ids })
+        (layout_id, DivFrameState { child_layout_ids, paint_order: SmallVec::new() })
     }
 
     #[cfg_attr(feature = "stacker", stacksafe::stacksafe)]
@@ -2173,6 +2337,12 @@ impl Element for Div {
             .map(|provider| provider.provide(window, cx));
 
         let has_prepaint_listener = self.prepaint_listener.is_some();
+        if request_layout.child_layout_ids.iter().any(|id| window.is_sticky_layout(*id)) {
+            request_layout.paint_order = (0..request_layout.child_layout_ids.len()).collect();
+            request_layout.paint_order.sort_by_key(|index| {
+                window.is_sticky_layout(request_layout.child_layout_ids[*index])
+            });
+        }
         let mut children_bounds = Vec::with_capacity(if has_prepaint_listener {
             request_layout.child_layout_ids.len()
         } else {
@@ -2209,7 +2379,7 @@ impl Element for Div {
             (child_max - child_min).into()
         };
 
-        window.with_element_scale(bounds.center(), self.scale, |window| {
+        window.with_element_scale_xy(bounds.center(), self.scale, |window| {
             self.interactivity.prepaint(
                 global_id,
                 inspector_id,
@@ -2233,8 +2403,12 @@ impl Element for Div {
                                     }
                                 }
                             } else {
-                                for child in &mut self.children {
-                                    child.prepaint(window, cx);
+                                if request_layout.paint_order.is_empty() {
+                                    for child in &mut self.children { child.prepaint(window, cx); }
+                                } else {
+                                    for index in &request_layout.paint_order {
+                                        self.children[*index].prepaint(window, cx);
+                                    }
                                 }
                             }
                         });
@@ -2259,7 +2433,7 @@ impl Element for Div {
         global_id: Option<&GlobalElementId>,
         inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
+        request_layout: &mut Self::RequestLayoutState,
         hitbox: &mut Option<Hitbox>,
         window: &mut Window,
         cx: &mut App,
@@ -2269,7 +2443,7 @@ impl Element for Div {
             .as_mut()
             .map(|provider| provider.provide(window, cx));
 
-        window.with_element_scale(bounds.center(), self.scale, |window| {
+        window.with_element_scale_xy(bounds.center(), self.scale, |window| {
             window.with_image_cache(image_cache, |window| {
                 self.interactivity.paint(
                     global_id,
@@ -2302,8 +2476,12 @@ impl Element for Div {
                                 self.children[index].paint(window, cx);
                             }
                         } else {
-                            for child in &mut self.children {
-                                child.paint(window, cx);
+                            if request_layout.paint_order.is_empty() {
+                                for child in &mut self.children { child.paint(window, cx); }
+                            } else {
+                                for index in &request_layout.paint_order {
+                                    self.children[*index].paint(window, cx);
+                                }
                             }
                         }
                     },
@@ -2332,10 +2510,12 @@ pub(crate) struct AriaProperties {
     pub(crate) label: Option<SharedString>,
     pub(crate) description: Option<SharedString>,
     pub(crate) url: Option<SharedString>,
+    pub(crate) current: Option<accesskit::AriaCurrent>,
     pub(crate) has_popup: Option<accesskit::HasPopup>,
     pub(crate) required: bool,
     pub(crate) read_only: bool,
     pub(crate) invalid: bool,
+    pub(crate) busy: bool,
     pub(crate) disabled: bool,
     pub(crate) keyshortcuts: Option<SharedString>,
     pub(crate) selected: Option<bool>,
@@ -2362,6 +2542,11 @@ pub(crate) struct AriaProperties {
 /// interactivity in the `Div` element.
 #[derive(Default)]
 pub struct Interactivity {
+    pub(crate) hit_slop: Edges<Pixels>,
+    pub(crate) pointer_events_disabled: bool,
+    pub(crate) pointer_subtree_disabled: bool,
+    pub(crate) composite_opacity: bool,
+    pub(crate) transition: Option<crate::StyleTransition>,
     /// The element ID of the element. In id is required to support a stateful subset of the interactivity such as on_click.
     pub element_id: Option<ElementId>,
     /// Whether the element was clicked. This will only be present after layout.
@@ -2413,6 +2598,7 @@ pub struct Interactivity {
     pub(crate) drop_listeners: Vec<(TypeId, DropListener)>,
     pub(crate) can_drop_predicate: Option<CanDropPredicate>,
     pub(crate) click_listeners: Vec<ClickListener>,
+    pub(crate) press_listener: Option<PressListener>,
     pub(crate) aux_click_listeners: Vec<ClickListener>,
     pub(crate) drag_listener: Option<DragListener>,
     pub(crate) hover_listener: Option<Box<dyn Fn(&bool, &mut Window, &mut App)>>,
@@ -2429,6 +2615,7 @@ pub struct Interactivity {
         Vec<(accesskit::Action, crate::window::a11y::A11yActionListener)>,
     pub(crate) a11y_synthetic_children: Option<Box<dyn FnOnce(&mut crate::A11ySubtreeBuilder)>>,
     pub(crate) report_active_descendant_focus: bool,
+    pub(crate) active_descendant_owner: Option<SharedString>,
     pub(crate) override_role: Option<accesskit::Role>,
     pub(crate) aria: AriaProperties,
 
@@ -2439,9 +2626,47 @@ pub struct Interactivity {
     pub(crate) debug_selector: Option<String>,
 }
 
+fn reset_pointer_tracking(state: &mut InteractiveElementState) {
+    if let Some(pending) = &state.pending_mouse_down {
+        pending.borrow_mut().take();
+    }
+    if let Some(observer) = &state.press_observer {
+        observer.data.pointer.set(false);
+    }
+    if let Some(hover) = &state.hover_state {
+        *hover.borrow_mut() = ElementHoverState::default();
+    }
+    let keyboard_pressed = state
+        .pending_keyboard_down
+        .as_ref()
+        .is_some_and(|pending| pending.borrow().is_some());
+    if !keyboard_pressed {
+        if let Some(clicked) = &state.clicked_state {
+            *clicked.borrow_mut() = ElementClickedState::default();
+        }
+    }
+}
+
 impl Interactivity {
     /// Layout this element according to this interactivity state's configured styles
     pub fn request_layout(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+        f: impl FnOnce(Style, &mut Window, &mut App) -> LayoutId,
+    ) -> LayoutId {
+        if self.pointer_subtree_disabled {
+            window.with_pointer_events_disabled(|window| {
+                self.request_layout_content(global_id, _inspector_id, window, cx, f)
+            })
+        } else {
+            self.request_layout_content(global_id, _inspector_id, window, cx, f)
+        }
+    }
+
+    fn request_layout_content(
         &mut self,
         global_id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
@@ -2522,6 +2747,11 @@ impl Interactivity {
                     self.ongoing_scroll = Some(state.ongoing_scroll.clone());
                 }
 
+                if window.are_pointer_events_disabled() {
+                    if let Some(state) = element_state.as_mut() {
+                        reset_pointer_tracking(state);
+                    }
+                }
                 let style = self.compute_style_internal(None, element_state.as_mut(), window, cx);
                 let layout_id = f(style, window, cx);
                 (layout_id, element_state)
@@ -2540,7 +2770,45 @@ impl Interactivity {
         cx: &mut App,
         f: impl FnOnce(&Style, Point<Pixels>, Option<Hitbox>, &mut Window, &mut App) -> R,
     ) -> R {
+        if self.pointer_subtree_disabled {
+            window.with_pointer_events_disabled(|window| {
+                self.prepaint_content(
+                    global_id,
+                    _inspector_id,
+                    bounds,
+                    content_size,
+                    window,
+                    cx,
+                    f,
+                )
+            })
+        } else {
+            self.prepaint_content(
+                global_id,
+                _inspector_id,
+                bounds,
+                content_size,
+                window,
+                cx,
+                f,
+            )
+        }
+    }
+
+    fn prepaint_content<R>(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        content_size: Size<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+        f: impl FnOnce(&Style, Point<Pixels>, Option<Hitbox>, &mut Window, &mut App) -> R,
+    ) -> R {
         self.content_size = content_size;
+        if window.are_pointer_events_disabled() {
+            self.tooltip_builder = None;
+        }
 
         #[cfg(any(feature = "inspector", debug_assertions))]
         window.with_inspector_state(
@@ -2580,7 +2848,7 @@ impl Interactivity {
                 scroll.reveal(bounds, window, cx);
             }
 
-            if window.a11y.is_active() {
+            if self.focusable && window.a11y.is_active() {
                 if let Some(global_id) = global_id {
                     let node_id = global_id.accesskit_node_id();
                     window.a11y.set_focusable(node_id, focus_handle.id);
@@ -2604,6 +2872,14 @@ impl Interactivity {
                     .a11y
                     .set_active_descendant(global_id.accesskit_node_id());
             }
+        }
+        if let Some(owner) = &self.active_descendant_owner
+            && window.a11y.is_active()
+            && let Some(global_id) = global_id
+        {
+            window
+                .a11y
+                .set_active_descendant_for(global_id.accesskit_node_id(), owner.clone());
         }
         window.with_optional_element_state::<InteractiveElementState, _>(
             global_id,
@@ -2659,14 +2935,26 @@ impl Interactivity {
                 }
 
                 window.with_element_translation(
-                    style.translation.map(|v| v.to_pixels(window.rem_size())),
+                    point(
+                        style.translation.x.resolve(bounds.size.width, window.rem_size()),
+                        style.translation.y.resolve(bounds.size.height, window.rem_size()),
+                    ),
                     |window| {
                         window.with_text_style(style.text_style().cloned(), |window| {
                             window.with_content_mask(
                                 style.overflow_mask(bounds, window.rem_size()),
                                 |window| {
                                     let hitbox = if self.should_insert_hitbox(&style, window, cx) {
-                                        Some(window.insert_hitbox(bounds, self.hitbox_behavior))
+                                        let target = Bounds::from_corners(
+                                            bounds.origin - point(self.hit_slop.left, self.hit_slop.top),
+                                            bounds.bottom_right() + point(self.hit_slop.right, self.hit_slop.bottom),
+                                        );
+                                        Some(window.insert_hitbox(target, if self.pointer_events_disabled {
+                                            HitboxBehavior::IgnorePointer
+                                        } else if style.position == crate::Position::Sticky
+                                            && self.hitbox_behavior == HitboxBehavior::Normal {
+                                            HitboxBehavior::BlockMouseExceptScroll
+                                        } else { self.hitbox_behavior }))
                                     } else {
                                         None
                                     };
@@ -2688,8 +2976,14 @@ impl Interactivity {
                                         };
                                     let rounded =
                                         style.rounded_overflow_mask(bounds, window.rem_size());
+                                    let border = style.border_widths.to_pixels(window.rem_size());
+                                    let scrollport = Bounds::from_corners(
+                                        bounds.origin + point(border.left, border.top),
+                                        bounds.bottom_right() - point(border.right, border.bottom),
+                                    );
                                     let result =
                                         window.with_rounded_content_mask(rounded, |window| {
+                                            window.with_sticky_scrollport(scrollport, style.overflow, |window| {
                                             f(
                                                 &style,
                                                 scroll_offset + elastic_offset,
@@ -2697,6 +2991,7 @@ impl Interactivity {
                                                 window,
                                                 cx,
                                             )
+                                            })
                                         });
                                     (result, element_state)
                                 },
@@ -2710,6 +3005,7 @@ impl Interactivity {
 
     fn should_insert_hitbox(&self, style: &Style, window: &Window, cx: &App) -> bool {
         self.hitbox_behavior != HitboxBehavior::Normal
+            || style.position == crate::Position::Sticky
             || self.window_control.is_some()
             || style.mouse_cursor.is_some()
             || self.group.is_some()
@@ -2725,6 +3021,7 @@ impl Interactivity {
             || !self.mouse_exit_listeners.is_empty()
             || !self.file_drop_exit_listeners.is_empty()
             || !self.click_listeners.is_empty()
+            || self.press_listener.is_some()
             || !self.aux_click_listeners.is_empty()
             || !self.scroll_listeners.is_empty()
             || self.has_pinch_listeners()
@@ -2802,6 +3099,25 @@ impl Interactivity {
         cx: &mut App,
         f: impl FnOnce(&Style, &mut Window, &mut App),
     ) {
+        if self.pointer_subtree_disabled {
+            window.with_pointer_events_disabled(|window| {
+                self.paint_content(global_id, _inspector_id, bounds, hitbox, window, cx, f)
+            });
+        } else {
+            self.paint_content(global_id, _inspector_id, bounds, hitbox, window, cx, f);
+        }
+    }
+
+    fn paint_content(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        hitbox: Option<&Hitbox>,
+        window: &mut Window,
+        cx: &mut App,
+        f: impl FnOnce(&Style, &mut Window, &mut App),
+    ) {
         self.hovered = hitbox.map(|hitbox| hitbox.is_hovered(window));
         window.with_optional_element_state::<InteractiveElementState, _>(
             global_id,
@@ -2830,9 +3146,19 @@ impl Interactivity {
                 }
 
                 window.with_element_translation(
-                    style.translation.map(|v| v.to_pixels(window.rem_size())),
+                    point(
+                        style
+                            .translation
+                            .x
+                            .resolve(bounds.size.width, window.rem_size()),
+                        style
+                            .translation
+                            .y
+                            .resolve(bounds.size.height, window.rem_size()),
+                    ),
                     |window| {
-                        window.with_element_opacity(style.opacity, |window| {
+                        let composite_opacity = self.composite_opacity;
+                        let draw = |window: &mut Window| {
                             style.paint(bounds, window, cx, |window: &mut Window, cx: &mut App| {
                                 window.with_text_style(style.text_style().cloned(), |window| {
                                     window.with_content_mask(
@@ -2849,6 +3175,7 @@ impl Interactivity {
                                                 // to the first item in the whole window instead of its own.
                                                 if let Some(focus_handle) =
                                                     &self.tracked_focus_handle
+                                                    && self.focusable
                                                     && !window.is_content_inert()
                                                 {
                                                     window
@@ -2952,7 +3279,12 @@ impl Interactivity {
                                     );
                                 });
                             });
-                        });
+                        };
+                        if composite_opacity {
+                            window.with_group_opacity(style.opacity, draw);
+                        } else {
+                            window.with_element_opacity(style.opacity, draw);
+                        }
                     },
                 );
                 ((), element_state)
@@ -3080,10 +3412,74 @@ impl Interactivity {
     fn paint_mouse_listeners(
         &mut self,
         hitbox: &Hitbox,
-        element_state: Option<&mut InteractiveElementState>,
+        mut element_state: Option<&mut InteractiveElementState>,
         window: &mut Window,
         cx: &mut App,
     ) {
+        if self.pointer_events_disabled || window.are_pointer_events_disabled() {
+            self.mouse_down_listeners.clear();
+            self.mouse_up_listeners.clear();
+            self.mouse_pressure_listeners.clear();
+            self.mouse_move_listeners.clear();
+            self.mouse_exit_listeners.clear();
+            self.file_drop_exit_listeners.clear();
+            self.scroll_listeners.clear();
+            self.pinch_listeners.clear();
+            self.back_gesture_listeners.clear();
+            self.drag_listener = None;
+            self.drop_listeners.clear();
+            if let Some(state) = element_state.as_deref_mut() {
+                reset_pointer_tracking(state);
+            }
+        }
+        let press = if let Some(state) = element_state.as_deref_mut() {
+            if let Some(listener) = self.press_listener.take() {
+                let observer = state.press_observer.get_or_insert_with(|| PressObserver {
+                    data: Rc::new(PressObserverData {
+                        pointer: Cell::new(false),
+                        keyboard: Cell::new(false),
+                        disabled: Cell::new(self.aria.disabled),
+                        reported: Cell::new(None),
+                        listener: RefCell::new(listener.clone()),
+                    }),
+                    context: window.to_async(cx),
+                    focus: None,
+                    focus_out: None,
+                });
+                *observer.data.listener.borrow_mut() = listener;
+                observer.data.disabled.set(self.aria.disabled);
+                if self.aria.disabled {
+                    observer.data.pointer.set(false);
+                    observer.data.keyboard.set(false);
+                    if self.click_listeners.is_empty()
+                        && self.aux_click_listeners.is_empty()
+                        && self.drag_listener.is_none()
+                    {
+                        if let Some(pending) = &state.pending_mouse_down {
+                            pending.borrow_mut().take();
+                        }
+                        if let Some(pending) = &state.pending_keyboard_down {
+                            pending.borrow_mut().take();
+                        }
+                    }
+                }
+                if observer.focus != self.tracked_focus_handle {
+                    observer.focus = self.tracked_focus_handle.clone();
+                    observer.focus_out = self.tracked_focus_handle.as_ref().map(|focus| {
+                        let data = observer.data.clone();
+                        window.on_focus_out(focus, cx, move |_, window, cx| data.cancel(window, cx))
+                    });
+                }
+                let data = observer.data.clone();
+                window.defer(cx, move |window, cx| data.publish(window, cx));
+                Some(observer.data.clone())
+            } else {
+                state.press_observer = None;
+                None
+            }
+        } else {
+            None
+        };
         let is_focused = self
             .tracked_focus_handle
             .as_ref()
@@ -3093,7 +3489,9 @@ impl Interactivity {
         // If this element can be focused, register a mouse down listener
         // that will automatically transfer focus when hitting the element.
         // This behavior can be suppressed by using `cx.prevent_default()`.
-        if let Some(focus_handle) = self.tracked_focus_handle.clone() {
+        if let Some(focus_handle) = self.tracked_focus_handle.clone()
+            && self.focusable
+        {
             let hitbox = hitbox.clone();
             window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble
@@ -3259,6 +3657,7 @@ impl Interactivity {
             if !click_listeners.is_empty()
                 || !aux_click_listeners.is_empty()
                 || drag_listener.is_some()
+                || press.as_ref().is_some_and(|press| !press.disabled.get())
             {
                 let pending_mouse_down = element_state
                     .pending_mouse_down
@@ -3278,13 +3677,20 @@ impl Interactivity {
                 window.on_mouse_event({
                     let pending_mouse_down = pending_mouse_down.clone();
                     let hitbox = hitbox.clone();
+                    let press = press.clone();
                     let has_aux_click_listeners = !aux_click_listeners.is_empty();
-                    move |event: &MouseDownEvent, phase, window, _cx| {
+                    move |event: &MouseDownEvent, phase, window, cx| {
                         if phase == DispatchPhase::Bubble
                             && (event.button == MouseButton::Left || has_aux_click_listeners)
                             && hitbox.is_hovered(window)
                         {
                             *pending_mouse_down.borrow_mut() = Some(event.clone());
+                            if event.button == MouseButton::Left
+                                && let Some(press) = &press
+                            {
+                                press.pointer.set(true);
+                                press.publish(window, cx);
+                            }
                             window.refresh();
                         }
                     }
@@ -3293,6 +3699,7 @@ impl Interactivity {
                 window.on_mouse_event({
                     let pending_mouse_down = pending_mouse_down.clone();
                     let hitbox = hitbox.clone();
+                    let press = press.clone();
                     move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase == DispatchPhase::Capture {
                             return;
@@ -3306,6 +3713,10 @@ impl Interactivity {
                             && mouse_down.button == MouseButton::Left
                         {
                             *clicked_state.borrow_mut() = ElementClickedState::default();
+                            if let Some(press) = &press {
+                                press.pointer.set(false);
+                                press.publish(window, cx);
+                            }
                             let cursor_offset = event.position - hitbox.origin;
                             let drag = (listener.render)(
                                 listener.value.as_ref(),
@@ -3348,7 +3759,8 @@ impl Interactivity {
                     // store the focus handle that registered the keypress.
                     window.on_key_event({
                         let pending_keyboard_down = pending_keyboard_down.clone();
-                        move |event: &KeyDownEvent, phase, window, _cx| {
+                        let press = press.clone();
+                        move |event: &KeyDownEvent, phase, window, cx| {
                             if phase.bubble() && !window.default_prevented() {
                                 let stroke = &event.keystroke;
                                 let is_activation_key = (stroke.key.eq("enter")
@@ -3356,6 +3768,10 @@ impl Interactivity {
                                     && !stroke.modifiers.modified();
                                 *pending_keyboard_down.borrow_mut() =
                                     is_activation_key.then_some(window.focus_generation);
+                                if let Some(press) = &press {
+                                    press.keyboard.set(is_activation_key);
+                                    press.publish(window, cx);
+                                }
                             }
                         }
                     });
@@ -3364,7 +3780,14 @@ impl Interactivity {
                     window.on_key_event({
                         let click_listeners = click_listeners.clone();
                         let hitbox = hitbox.clone();
+                        let press = press.clone();
                         move |event: &KeyUpEvent, phase, window, cx| {
+                            if phase.capture()
+                                && let Some(press) = &press
+                            {
+                                press.keyboard.set(false);
+                                press.publish(window, cx);
+                            }
                             if phase.bubble() && !window.default_prevented() {
                                 let stroke = &event.keystroke;
                                 let keyboard_button = if stroke.key.eq("enter") {
@@ -3406,11 +3829,16 @@ impl Interactivity {
                 window.on_mouse_event({
                     let mut captured_mouse_down = None;
                     let hitbox = hitbox.clone();
+                    let press = press.clone();
                     move |event: &MouseUpEvent, phase, window, cx| match phase {
                         // Clear the pending mouse down during the capture phase,
                         // so that it happens even if another event handler stops
                         // propagation.
                         DispatchPhase::Capture => {
+                            if let Some(press) = &press {
+                                press.pointer.set(false);
+                                press.publish(window, cx);
+                            }
                             let mut pending_mouse_down = pending_mouse_down.borrow_mut();
                             if pending_mouse_down.is_some() && hitbox.is_hovered(window) {
                                 captured_mouse_down = pending_mouse_down.take();
@@ -3701,7 +4129,7 @@ impl Interactivity {
                     let mut delta = event.delta.pixel_delta(line_height);
                     if hitbox.should_handle_scroll(window)
                         && restrict_scroll_to_axis
-                        && event.delta.precise()
+                        && event.is_continuous()
                         && let Some(ongoing_scroll) = &ongoing_scroll
                     {
                         delta = ongoing_scroll.borrow_mut().filter_event(event, line_height);
@@ -3720,6 +4148,9 @@ impl Interactivity {
                         );
                     }
                 } else {
+                    if handle.as_ref().is_some_and(|handle| !window.accepts_scroll_gesture(handle)) {
+                        return;
+                    }
                     let mut consumed = false;
                     if hitbox.should_handle_scroll(window)
                         && let Some(scroll_offset) = &scroll_offset
@@ -3765,6 +4196,11 @@ impl Interactivity {
                             consumed = true;
                         }
                     }
+                    if consumed && event.is_continuous() {
+                        if let Some(handle) = &handle {
+                            window.claim_scroll_gesture(handle);
+                        }
+                    }
                     // Observers see the applied offset before propagation stops at this viewport.
                     for listener in listeners.iter().rev() {
                         listener(event, phase, &hitbox, window, cx);
@@ -3772,7 +4208,7 @@ impl Interactivity {
                             return;
                         }
                     }
-                    if consumed {
+                    if consumed || (event.is_continuous() && handle.as_ref().is_some_and(|handle| window.owns_scroll_gesture(handle))) {
                         cx.stop_propagation();
                     }
                 }
@@ -3828,7 +4264,7 @@ impl Interactivity {
             }
         }
 
-        if !cx.has_active_drag() {
+        if !cx.has_active_drag() && !window.are_pointer_events_disabled() {
             if let Some(group_hover) = self.group_hover_style.as_ref() {
                 let is_group_hovered =
                     if let Some(group_hitbox_id) = GroupHitboxes::get(&group_hover.group, cx) {
@@ -3869,7 +4305,7 @@ impl Interactivity {
             }
         }
 
-        if let Some(hitbox) = hitbox {
+        if let Some(hitbox) = hitbox.filter(|_| !window.are_pointer_events_disabled()) {
             if let Some(drag) = cx.active_drag.take() {
                 let mut can_drop = true;
                 if let Some(can_drop_predicate) = &self.can_drop_predicate {
@@ -3916,6 +4352,23 @@ impl Interactivity {
             {
                 style.refine(active_style)
             }
+            drop(clicked_state);
+            if let Some(transition) = &self.transition {
+                let transition = transition.for_motion_preference(cx.reduce_motion());
+                if transition.animates_text_color() && style.text.color.is_none() {
+                    // Text inherits a computed color; absence is not transparency.
+                    style.text.color = Some(window.text_style().color);
+                }
+                let now = cx.background_executor().now();
+                let state = element_state.transition.get_or_insert_with(|| {
+                    Box::new(super::animation::StyleTransitionState::new(&style, now))
+                });
+                let (animated, running) = state.update(style, &transition, now, window.rem_size());
+                if running {
+                    window.request_animation_frame();
+                }
+                style = animated;
+            }
         }
 
         style
@@ -3927,6 +4380,9 @@ impl Interactivity {
         }
         if self.aria.required {
             node.set_required();
+        }
+        if self.aria.busy {
+            node.set_busy();
         }
         if self.aria.invalid {
             node.set_invalid(accesskit::Invalid::True);
@@ -3947,6 +4403,9 @@ impl Interactivity {
         }
         if let Some(description) = &self.aria.description {
             node.set_description(description.to_string());
+        }
+        if let Some(current) = self.aria.current {
+            node.set_aria_current(current);
         }
         if let Some(url) = &self.aria.url {
             node.set_url(url.to_string());
@@ -4011,7 +4470,7 @@ impl Interactivity {
         if !self.click_listeners.is_empty() {
             node.add_action(accesskit::Action::Click);
         }
-        if self.tracked_focus_handle.is_some() || self.focusable {
+        if self.focusable {
             node.add_action(accesskit::Action::Focus);
         }
         for (action, _) in &self.a11y_action_listeners {
@@ -4024,6 +4483,8 @@ impl Interactivity {
 /// and scroll offsets.
 #[derive(Default)]
 pub struct InteractiveElementState {
+    press_observer: Option<PressObserver>,
+    transition: Option<Box<super::animation::StyleTransitionState>>,
     pub(crate) focus_handle: Option<FocusHandle>,
     pub(crate) clicked_state: Option<Rc<RefCell<ElementClickedState>>>,
     pub(crate) hover_state: Option<Rc<RefCell<ElementHoverState>>>,
@@ -4485,9 +4946,39 @@ pub struct Stateful<E> {
 }
 
 impl Stateful<Div> {
+    /// Orders immediate child painting without changing layout, focus or hitboxes.
+    /// See `Div::with_dynamic_paint_order` for the child index contract.
+    pub fn with_dynamic_paint_order(
+        mut self,
+        order_fn: impl Fn(&mut Window, &mut App) -> SmallVec<[usize; 8]> + 'static,
+    ) -> Self {
+        self.element = self.element.with_dynamic_paint_order(order_fn);
+        self
+    }
+
     /// Visually scales this element and its children about the center without changing layout.
     pub fn scale(mut self, factor: f32) -> Self {
         self.element = self.element.scale(factor);
+        self
+    }
+    /// Scales only the horizontal visual axis without changing layout.
+    pub fn scale_x(mut self, factor: f32) -> Self {
+        self.element = self.element.scale_x(factor);
+        self
+    }
+    /// Scales only the vertical visual axis without changing layout.
+    pub fn scale_y(mut self, factor: f32) -> Self {
+        self.element = self.element.scale_y(factor);
+        self
+    }
+
+
+    /// Observes the children after prepaint, preserving the underlying Div contract.
+    pub fn on_children_prepainted(
+        mut self,
+        listener: impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.element = self.element.on_children_prepainted(listener);
         self
     }
 
@@ -4688,6 +5179,25 @@ enum ScrollStrategy {
     #[default]
     FirstVisible,
     Top,
+}
+
+pub(crate) fn scroll_strategy_offset(
+    strategy: crate::ScrollStrategy,
+    start: Pixels,
+    end: Pixels,
+    low: Pixels,
+    high: Pixels,
+    old: Pixels,
+) -> Pixels {
+    match strategy {
+        crate::ScrollStrategy::Top => low - start,
+        crate::ScrollStrategy::Center => (low + high - start - end) / 2.,
+        crate::ScrollStrategy::Bottom => high - end,
+        crate::ScrollStrategy::Nearest => {
+            if start + old < low || end - start > high - low { low - start }
+            else if end + old > high { high - end } else { old }
+        }
+    }
 }
 
 /// A handle to the scrollable aspects of an element.
@@ -4947,28 +5457,9 @@ impl ScrollHandle {
             let viewport = state.bounds;
             let padding = state.padding;
             let mut offset = state.offset.borrow_mut();
-            let align = |start: Pixels,
-                         end: Pixels,
-                         low: Pixels,
-                         high: Pixels,
-                         old: Pixels,
-                         origin: Pixels,
-                         requested: Pixels| match request.placement {
+            let align = |start: Pixels, end: Pixels, low: Pixels, high: Pixels, old: Pixels, origin: Pixels, requested: Pixels| match request.placement {
                 LayoutScrollPlacement::Offset(_) => origin + requested - start,
-                LayoutScrollPlacement::Strategy(strategy) => match strategy {
-                    crate::ScrollStrategy::Top => low - start,
-                    crate::ScrollStrategy::Center => (low + high - start - end) / 2.,
-                    crate::ScrollStrategy::Bottom => high - end,
-                    crate::ScrollStrategy::Nearest => {
-                        if start + old < low || end - start > high - low {
-                            low - start
-                        } else if end + old > high {
-                            high - end
-                        } else {
-                            old
-                        }
-                    }
-                },
+                LayoutScrollPlacement::Strategy(strategy) => scroll_strategy_offset(strategy, start, end, low, high, old),
             };
             let requested = match request.placement {
                 LayoutScrollPlacement::Offset(offset) => offset,
@@ -5055,7 +5546,62 @@ impl ScrollHandle {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn aria_busy_tracks_explicit_accessibility_state() {
+        use crate::InteractiveElement;
+        let mut control = crate::div().id("busy-control").aria_busy(true);
+        let mut busy = accesskit::Node::new(accesskit::Role::Button);
+        control.interactivity().write_a11y_info(&mut busy);
+        assert!(busy.is_busy());
+        let mut idle = accesskit::Node::new(accesskit::Role::Button);
+        control = control.aria_busy(false);
+        control.interactivity().write_a11y_info(&mut idle);
+        assert!(!idle.is_busy());
+    }
+
     use super::*;
+
+    #[test]
+    fn interaction_state_keeps_optional_animation_storage_indirect() {
+        assert!(
+            std::mem::size_of::<InteractiveElementState>() < 512,
+            "InteractiveElementState grew to {} bytes",
+            std::mem::size_of::<InteractiveElementState>()
+        );
+    }
+    #[crate::test]
+    fn hit_slop_expands_pointer_target_without_changing_layout(cx: &mut TestAppContext) {
+        struct Probe {
+            clicks: usize,
+        }
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().size(px(100.)).p(px(20.)).child(
+                    div()
+                        .id("target")
+                        .debug_selector(|| "target".into())
+                        .size(px(16.))
+                        .hit_slop(Edges {
+                            top: px(8.),
+                            right: px(12.),
+                            bottom: px(8.),
+                            left: px(12.),
+                        })
+                        .on_click(cx.listener(|this, _, _, _| this.clicks += 1)),
+                )
+            }
+        }
+        let (view, cx) = cx.add_window_view(|_, _| Probe { clicks: 0 });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            cx.debug_bounds("target").unwrap(),
+            Bounds::new(point(px(20.), px(20.)), size(px(16.), px(16.)))
+        );
+        cx.simulate_click(point(px(9.), px(24.)), crate::Modifiers::default());
+        cx.update(|_, cx| assert_eq!(view.read(cx).clicks, 1));
+        cx.simulate_click(point(px(7.), px(24.)), crate::Modifiers::default());
+        cx.update(|_, cx| assert_eq!(view.read(cx).clicks, 1));
+    }
     use crate::{
         AnyWindowHandle, AppContext as _, Context, GestureTuning, InputEvent, Keystroke,
         MouseMoveEvent, TestAppContext, TouchEvent, TouchId, canvas, util::FluentBuilder as _,
@@ -5340,6 +5886,31 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[test]
+    fn current_item_semantics_are_typed_and_local_to_the_element() {
+        for current in [
+            accesskit::AriaCurrent::Page,
+            accesskit::AriaCurrent::Step,
+            accesskit::AriaCurrent::False,
+        ] {
+            let element = div()
+                .id("current")
+                .role(crate::Role::Link)
+                .aria_current(current)
+                .aria_disabled(true);
+            let mut node = accesskit::Node::new(crate::Role::Link);
+            element.write_a11y_info(&mut node);
+            assert_eq!(node.aria_current(), Some(current));
+            assert!(node.is_disabled());
+            assert!(!node.supports_action(accesskit::Action::Focus));
+            assert!(node.url().is_none());
+        }
+        let unrelated = div().id("other").role(crate::Role::Link);
+        let mut node = accesskit::Node::new(crate::Role::Link);
+        unrelated.write_a11y_info(&mut node);
+        assert_eq!(node.aria_current(), None);
     }
 
     #[test]
@@ -6317,6 +6888,316 @@ mod tests {
         assert_eq!(node.numeric_value_step(), Some(1.0));
     }
 
+    struct PressObserverTest {
+        focus: FocusHandle,
+        other: FocusHandle,
+        states: Rc<RefCell<Vec<PressState>>>,
+        clicks: Rc<Cell<usize>>,
+        show: bool,
+        disabled: bool,
+        clickable: bool,
+        link: bool,
+        prevent_down: bool,
+    }
+
+    impl Render for PressObserverTest {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let states = self.states.clone();
+            let clicks = self.clicks.clone();
+            let prevent_down = self.prevent_down;
+            let observed = div()
+                .id("observed-press")
+                .size(px(50.))
+                .track_focus(&self.focus)
+                .role(accesskit::Role::Button)
+                .aria_disabled(self.disabled)
+                .on_press_change(move |state, _, _| states.borrow_mut().push(*state))
+                .when(self.clickable, |element| {
+                    element.on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                })
+                .when(self.link, |element| element.role(accesskit::Role::Link))
+                .capture_key_down(move |_, window, _| {
+                    if prevent_down {
+                        window.prevent_default();
+                    }
+                });
+            div()
+                .size_full()
+                .when(self.show, |root| root.child(observed))
+                .child(
+                    div()
+                        .id("other-press-focus")
+                        .size(px(50.))
+                        .track_focus(&self.other),
+                )
+        }
+    }
+
+    fn setup_press_observer() -> (
+        TestAppContext,
+        crate::WindowHandle<PressObserverTest>,
+        Rc<RefCell<Vec<PressState>>>,
+        Rc<Cell<usize>>,
+        FocusHandle,
+        FocusHandle,
+    ) {
+        let mut cx = TestAppContext::single();
+        let (focus, other) = cx.update(|cx| (cx.focus_handle(), cx.focus_handle()));
+        let states = Rc::new(RefCell::new(Vec::new()));
+        let clicks = Rc::new(Cell::new(0));
+        let window = cx.add_window({
+            let focus = focus.clone();
+            let other = other.clone();
+            let states = states.clone();
+            let clicks = clicks.clone();
+            move |_, _| PressObserverTest {
+                focus,
+                other,
+                states,
+                clicks,
+                show: true,
+                disabled: false,
+                clickable: true,
+                link: false,
+                prevent_down: false,
+            }
+        });
+        cx.update_window(window.into(), |_, window, _| window.activate_window())
+            .unwrap();
+        focus_and_draw(&mut cx, window.into(), &focus);
+        states.borrow_mut().clear();
+        (cx, window, states, clicks, focus, other)
+    }
+
+    fn press_observer_mouse_down(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        position: Point<Pixels>,
+    ) {
+        cx.update_window(window, |_, window, cx| {
+            window.simulate_mouse_move(position, cx);
+            window.dispatch_event(
+                MouseDownEvent {
+                    position,
+                    button: MouseButton::Left,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+    }
+
+    fn press_observer_mouse_up(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        position: Point<Pixels>,
+    ) {
+        cx.update_window(window, |_, window, cx| {
+            window.simulate_mouse_move(position, cx);
+            window.dispatch_event(
+                MouseUpEvent {
+                    position,
+                    button: MouseButton::Left,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn press_observer_reports_keyboard_hold_release_and_repeat_without_extra_clicks() {
+        let (mut cx, window, states, clicks, _, _) = setup_press_observer();
+        key_down(&mut cx, window.into(), "space");
+        key_down(&mut cx, window.into(), "space");
+        assert_eq!(
+            *states.borrow(),
+            [PressState {
+                pressed: true,
+                disabled: false
+            }]
+        );
+        assert_eq!(clicks.get(), 0);
+        key_up(&mut cx, window.into(), "space");
+        assert_eq!(
+            *states.borrow(),
+            [
+                PressState {
+                    pressed: true,
+                    disabled: false
+                },
+                PressState {
+                    pressed: false,
+                    disabled: false
+                }
+            ]
+        );
+        assert_eq!(clicks.get(), 1);
+    }
+
+    #[test]
+    fn press_observer_clears_pointer_release_outside_without_firing_a_click() {
+        let (mut cx, window, states, clicks, _, _) = setup_press_observer();
+        press_observer_mouse_down(&mut cx, window.into(), point(px(10.), px(10.)));
+        assert_eq!(states.borrow().last().unwrap().pressed, true);
+        press_observer_mouse_up(&mut cx, window.into(), point(px(200.), px(200.)));
+        assert_eq!(states.borrow().last().unwrap().pressed, false);
+        assert_eq!(clicks.get(), 0);
+        press_observer_mouse_down(&mut cx, window.into(), point(px(10.), px(10.)));
+        press_observer_mouse_up(&mut cx, window.into(), point(px(10.), px(10.)));
+        assert_eq!(clicks.get(), 1);
+    }
+
+    #[test]
+    fn press_observer_preserves_prevented_keys_links_and_aria_only_disabled_clicks() {
+        let (mut cx, window, states, clicks, focus, _) = setup_press_observer();
+        window
+            .update(&mut cx, |view, _, cx| {
+                view.prevent_down = true;
+                cx.notify();
+            })
+            .unwrap();
+        focus_and_draw(&mut cx, window.into(), &focus);
+        key_down(&mut cx, window.into(), "enter");
+        key_up(&mut cx, window.into(), "enter");
+        assert!(states.borrow().is_empty());
+        assert_eq!(clicks.get(), 0);
+        window
+            .update(&mut cx, |view, _, cx| {
+                view.prevent_down = false;
+                view.link = true;
+                cx.notify();
+            })
+            .unwrap();
+        focus_and_draw(&mut cx, window.into(), &focus);
+        key_down(&mut cx, window.into(), "space");
+        key_up(&mut cx, window.into(), "space");
+        assert_eq!(clicks.get(), 0);
+        assert!(states.borrow().is_empty());
+        window
+            .update(&mut cx, |view, _, cx| {
+                view.disabled = true;
+                cx.notify();
+            })
+            .unwrap();
+        focus_and_draw(&mut cx, window.into(), &focus);
+        assert_eq!(
+            states.borrow().last(),
+            Some(&PressState {
+                pressed: false,
+                disabled: true
+            })
+        );
+        key_down(&mut cx, window.into(), "enter");
+        key_up(&mut cx, window.into(), "enter");
+        assert_eq!(
+            clicks.get(),
+            1,
+            "ARIA metadata must not change native on_click semantics"
+        );
+        assert!(!states.borrow().last().unwrap().pressed);
+    }
+
+    #[test]
+    fn press_observer_works_without_click_handler_or_extra_accessibility_action() {
+        let mut element = div()
+            .id("press-only")
+            .role(accesskit::Role::Button)
+            .on_press_change(|_, _, _| {});
+        let mut node = accesskit::Node::new(accesskit::Role::Button);
+        element.interactivity().write_a11y_info(&mut node);
+        assert!(!node.supports_action(accesskit::Action::Click));
+        let (mut cx, window, states, clicks, focus, _) = setup_press_observer();
+        window
+            .update(&mut cx, |view, _, cx| {
+                view.clickable = false;
+                cx.notify();
+            })
+            .unwrap();
+        focus_and_draw(&mut cx, window.into(), &focus);
+        key_down(&mut cx, window.into(), "enter");
+        assert!(states.borrow().last().unwrap().pressed);
+        key_up(&mut cx, window.into(), "enter");
+        assert!(!states.borrow().last().unwrap().pressed);
+        assert_eq!(clicks.get(), 0);
+    }
+
+    #[test]
+    fn press_observer_clears_on_blur_and_dynamic_removal() {
+        let (mut cx, window, states, clicks, focus, other) = setup_press_observer();
+        key_down(&mut cx, window.into(), "enter");
+        focus_and_draw(&mut cx, window.into(), &other);
+        assert!(!states.borrow().last().unwrap().pressed);
+        focus_and_draw(&mut cx, window.into(), &focus);
+        key_up(&mut cx, window.into(), "enter");
+        assert_eq!(clicks.get(), 0);
+        key_down(&mut cx, window.into(), "space");
+        assert!(states.borrow().last().unwrap().pressed);
+        window
+            .update(&mut cx, |view, _, cx| {
+                view.show = false;
+                cx.notify();
+            })
+            .unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(!states.borrow().last().unwrap().pressed);
+        assert_eq!(clicks.get(), 0);
+    }
+
+    struct PointerOnlyPressTest {
+        show: bool,
+        states: Rc<RefCell<Vec<PressState>>>,
+    }
+
+    impl Render for PointerOnlyPressTest {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let states = self.states.clone();
+            div().size_full().when(self.show, |root| {
+                root.child(
+                    div()
+                        .id("pointer-only-press")
+                        .size(px(50.))
+                        .on_press_change(move |state, _, _| states.borrow_mut().push(*state)),
+                )
+            })
+        }
+    }
+
+    #[test]
+    fn press_observer_clears_removed_pointer_only_elements_without_focus_listeners() {
+        let mut cx = TestAppContext::single();
+        let states = Rc::new(RefCell::new(Vec::new()));
+        let window = cx.add_window({
+            let states = states.clone();
+            move |_, _| PointerOnlyPressTest { show: true, states }
+        });
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        press_observer_mouse_down(&mut cx, window.into(), point(px(10.), px(10.)));
+        assert!(states.borrow().last().unwrap().pressed);
+        window
+            .update(&mut cx, |view, _, cx| {
+                view.show = false;
+                cx.notify();
+            })
+            .unwrap();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(!states.borrow().last().unwrap().pressed);
+    }
+
     /// Two focusable, clickable elements ("a" and "b") used to exercise the
     /// Enter/Space -> synthesized click press/release pairing.
     struct KeyboardActivationTest {
@@ -6674,6 +7555,7 @@ mod tests {
 pub struct Link {
     element: Stateful<Div>,
     url: SharedString,
+    disabled: bool,
 }
 impl Link {
     /// Creates a focusable link whose default activation opens its URL.
@@ -6688,7 +7570,26 @@ impl Link {
                 .tab_stop(true)
                 .cursor_pointer(),
             url,
+            disabled: false,
         }
+    }
+    /// Suppresses native pointer, keyboard and accessibility activation without changing the URL.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+    /// Returns whether native activation is disabled for this link.
+    pub fn is_disabled(&self) -> bool {
+        self.disabled
+    }
+    /// Returns the declared Tab navigation policy for an otherwise untracked link.
+    /// An explicitly tracked focus handle retains its own Tab policy.
+    pub fn is_tab_stop(&self) -> bool {
+        self.element.element.interactivity.tab_stop
+    }
+    /// Returns an explicitly tracked focus handle without changing focus ownership.
+    pub fn tracked_focus_handle(&self) -> Option<&FocusHandle> {
+        self.element.element.interactivity.tracked_focus_handle.as_ref()
     }
 }
 impl Styled for Link {
@@ -6708,7 +7609,17 @@ impl InteractiveElement for Link {
 }
 impl StatefulInteractiveElement for Link {}
 impl crate::RenderOnce for Link {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(mut self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        if self.disabled {
+            self.element.interactivity().click_listeners.clear();
+            self.element.interactivity().aux_click_listeners.clear();
+            self.element.interactivity().focusable = false;
+            return self
+                .element
+                .aria_disabled(true)
+                .tab_stop(false)
+                .pointer_interactive(false);
+        }
         self.element.on_click(move |_, window, cx| {
             if !window.default_prevented() {
                 cx.open_url(&self.url);

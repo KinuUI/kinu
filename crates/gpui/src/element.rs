@@ -423,6 +423,8 @@ impl<E: Element> Drawable<E> {
                     debug_assert_eq!(&**global_id.as_ref().unwrap(), &*window.element_id_stack);
                 }
 
+                let sticky_offset = window.sticky_layout_offset(layout_id);
+                window.with_element_offset(sticky_offset, |window| {
                 let bounds = window.layout_bounds(layout_id);
                 let mut pushed_a11y_node = false;
                 if window.a11y.is_active()
@@ -433,6 +435,7 @@ impl<E: Element> Drawable<E> {
                         if let Some(role) = self.element.a11y_role() {
                             let node_id = global_id.accesskit_node_id();
                             let mut node = accesskit::Node::new(role);
+                            let bounds = window.element_to_window(bounds);
                             let scale = window.scale_factor();
                             node.set_bounds(accesskit::Rect {
                                 x0: (bounds.origin.x.0 * scale) as f64,
@@ -441,7 +444,7 @@ impl<E: Element> Drawable<E> {
                                 y1: ((bounds.origin.y.0 + bounds.size.height.0) * scale) as f64,
                             });
                             self.element.write_a11y_info(&mut node);
-                            window.a11y.node_bounds.insert(node_id, bounds);
+                            window.a11y.set_node_bounds(node_id, bounds);
                             pushed_a11y_node = window.a11y.nodes.push(node_id, node);
                             #[cfg(debug_assertions)]
                             if pushed_a11y_node {
@@ -514,6 +517,7 @@ impl<E: Element> Drawable<E> {
                     request_layout,
                     prepaint,
                 };
+                });
             }
             _ => panic!("must call request_layout before prepaint"),
         }
@@ -1070,5 +1074,137 @@ impl<T: Clone + PartialEq + 'static> Element for ElementContextScope<T> {
         cx: &mut App,
     ) {
         window.with_element_context(self.value.clone(), |window| self.child.paint(window, cx));
+    }
+}
+
+#[cfg(test)]
+mod visual_accessibility_bounds_tests {
+    use crate::{
+        AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+        Pixels, Render, Role, ScrollHandle, StatefulInteractiveElement, StyleRefinement, Styled,
+        TestAppContext, VisualTestContext, Window, deferred, div, point, px,
+    };
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
+
+    struct ButtonView {
+        expected: Rc<RefCell<Bounds<Pixels>>>,
+        clicks: Rc<Cell<usize>>,
+    }
+    impl Render for ButtonView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let expected = self.expected.clone();
+            let clicks = self.clicks.clone();
+            div()
+                .id("target")
+                .role(Role::Button)
+                .aria_label("Transformed button")
+                .w(px(100.))
+                .h(px(40.))
+                .on_prepainted(move |bounds, window, _| {
+                    *expected.borrow_mut() = window.element_to_window(bounds)
+                })
+                .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+        }
+    }
+    struct Host {
+        child: Entity<ButtonView>,
+        scale: f32,
+        scroll: ScrollHandle,
+        deferred: bool,
+    }
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let child = self
+                .child
+                .clone()
+                .cached(StyleRefinement::default().w(px(100.)).h(px(40.)));
+            let child = if self.deferred {
+                deferred(child).into_any_element()
+            } else {
+                child.into_any_element()
+            };
+            div()
+                .id("viewport")
+                .w(px(400.))
+                .h(px(200.))
+                .flex()
+                .flex_col()
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .child(div().h(px(80.)).flex_none())
+                .child(
+                    div()
+                        .w(px(200.))
+                        .h(px(80.))
+                        .flex_none()
+                        .scale(self.scale)
+                        .child(child),
+                )
+                .child(div().h(px(400.)).flex_none())
+        }
+    }
+    fn assert_bounds_and_activate(cx: &mut VisualTestContext, expected: Bounds<Pixels>) {
+        cx.update(|window, cx| {
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let node = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|node| node["aria"]["label"] == "Transformed button")
+                .unwrap_or_else(|| panic!("Transformed button missing from AX: {tree}"));
+            let id = accesskit::NodeId(node["accesskit_id"].as_str().unwrap().parse().unwrap());
+            assert_eq!(window.a11y.node_bounds[&id], expected);
+            window.simulate_a11y_action(
+                accesskit::ActionRequest {
+                    action: accesskit::Action::Click,
+                    target_tree: accesskit::TreeId::ROOT,
+                    target_node: id,
+                    data: None,
+                },
+                cx,
+            );
+        });
+    }
+    #[crate::test]
+    fn accessibility_click_bounds_follow_scale_scroll_deferred_and_cached_frames(
+        cx: &mut TestAppContext,
+    ) {
+        for deferred in [false, true] {
+            let expected = Rc::new(RefCell::new(Bounds::default()));
+            let clicks = Rc::new(Cell::new(0));
+            let expected_child = expected.clone();
+            let clicks_child = clicks.clone();
+            let (view, cx) = cx.add_window_view(|_, cx| Host {
+                child: cx.new(|_| ButtonView {
+                    expected: expected_child,
+                    clicks: clicks_child,
+                }),
+                scale: 0.5,
+                scroll: ScrollHandle::new(),
+                deferred,
+            });
+            cx.update(|window, _| {
+                window.activate_window();
+                window.simulate_a11y_activation().unwrap();
+            });
+            cx.run_until_parked();
+            for iteration in 0..3 {
+                if iteration == 2 {
+                    view.update(cx, |view, cx| {
+                        view.scale = 1.25;
+                        view.scroll.set_offset(point(px(0.), px(-40.)));
+                        cx.notify();
+                    });
+                }
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let expected_bounds = *expected.borrow();
+                assert_bounds_and_activate(cx, expected_bounds);
+                assert_eq!(clicks.get(), iteration + 1);
+            }
+        }
     }
 }

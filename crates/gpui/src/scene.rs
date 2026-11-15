@@ -37,16 +37,52 @@ impl From<bool> for PaddedBool32 {
     }
 }
 
-/// A pass in paint order when a scene contains isolated alpha masks.
+/// A separable blend operation applied to an isolated source group and its backdrop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlendMode {
+    /// Selects the darker source/backdrop channel before alpha compositing.
+    Darken,
+    /// Selects the lighter source/backdrop channel before alpha compositing.
+    Lighten,
+}
+
+/// A pass in paint order when a scene contains isolated compositing effects.
 #[doc(hidden)]
 pub enum ScenePass<'a> {
     Paint(Scene),
     AlphaMask { content: &'a Scene, mask: &'a Scene },
+    Blend { content: &'a Scene, mode: BlendMode },
+}
+
+const AXIS_IDENTITY: Point<f32> = Point { x: 1., y: 1. };
+
+#[derive(Default)]
+struct PrimitiveAxes {
+    quads: Vec<Point<f32>>,
+    shadows: Vec<Point<f32>>,
+    underlines: Vec<Point<f32>>,
+    polychrome_sprites: Vec<Point<f32>>,
+    backdrop_blurs: Vec<Point<f32>>,
+}
+fn record_axis(axes: &mut Vec<Point<f32>>, index: usize, scale: Point<f32>) {
+    if scale != AXIS_IDENTITY || !axes.is_empty() {
+        if axes.is_empty() { axes.resize(index, AXIS_IDENTITY); }
+        assert_eq!(axes.len(), index, "Primitive axis metadata lost index alignment");
+        axes.push(scale);
+    }
+}
+fn sort_with_axes<T, K: Ord>(items: &mut Vec<T>, axes: &mut Vec<Point<f32>>, key: impl Fn(&T) -> K) {
+    if axes.is_empty() { items.sort_by_key(key); return; }
+    assert_eq!(items.len(), axes.len(), "Primitive axis metadata lost sort alignment");
+    let mut pairs = items.drain(..).zip(axes.drain(..)).collect::<Vec<_>>();
+    pairs.sort_by_key(|(item, _)| key(item));
+    for (item, axis) in pairs { items.push(item); axes.push(axis); }
 }
 
 #[derive(Default)]
 #[expect(missing_docs)]
 pub struct Scene {
+    axes: PrimitiveAxes,
     pub(crate) paint_operations: Vec<PaintOperation>,
     primitive_bounds: BoundsTree<ScaledPixels>,
     layer_stack: Vec<DrawOrder>,
@@ -62,7 +98,8 @@ pub struct Scene {
     /// stream: the renderer breaks its render pass at each blur's order to
     /// snapshot the framebuffer (macOS Metal; other renderers ignore them).
     pub backdrop_blurs: Vec<BackdropBlur>,
-    has_alpha_masks: bool,
+    has_compositing_effects: bool,
+    has_blends: bool,
 }
 
 #[expect(missing_docs)]
@@ -75,7 +112,8 @@ impl Scene {
                 self.paint_operations
                     .iter()
                     .filter_map(|operation| match operation {
-                        PaintOperation::AlphaMask { content, .. } => Some(content.as_ref()),
+                        PaintOperation::AlphaMask { content, .. }
+                        | PaintOperation::Blend { content, .. } => Some(content.as_ref()),
                         _ => None,
                     })
                     .flat_map(Self::painted_contents),
@@ -83,7 +121,19 @@ impl Scene {
             .collect()
     }
 
+    #[doc(hidden)]
+    pub fn quads_axis_scales(&self) -> &[Point<f32>] { &self.axes.quads }
+    #[doc(hidden)]
+    pub fn shadows_axis_scales(&self) -> &[Point<f32>] { &self.axes.shadows }
+    #[doc(hidden)]
+    pub fn underlines_axis_scales(&self) -> &[Point<f32>] { &self.axes.underlines }
+    #[doc(hidden)]
+    pub fn polychrome_sprites_axis_scales(&self) -> &[Point<f32>] { &self.axes.polychrome_sprites }
+    #[doc(hidden)]
+    pub fn backdrop_blurs_axis_scales(&self) -> &[Point<f32>] { &self.axes.backdrop_blurs }
     pub fn clear(&mut self) {
+        self.axes.quads.clear(); self.axes.shadows.clear(); self.axes.underlines.clear();
+        self.axes.polychrome_sprites.clear(); self.axes.backdrop_blurs.clear();
         self.paint_operations.clear();
         self.primitive_bounds.clear();
         self.layer_stack.clear();
@@ -96,7 +146,8 @@ impl Scene {
         self.polychrome_sprites.clear();
         self.surfaces.clear();
         self.backdrop_blurs.clear();
-        self.has_alpha_masks = false;
+        self.has_compositing_effects = false;
+        self.has_blends = false;
     }
 
     pub fn len(&self) -> usize {
@@ -131,7 +182,10 @@ impl Scene {
         self.paint_operations.push(PaintOperation::EndLayer);
     }
 
-    pub fn insert_backdrop_blur(&mut self, mut blur: BackdropBlur) {
+    pub fn insert_backdrop_blur(&mut self, blur: BackdropBlur) {
+        self.insert_backdrop_blur_with_axis(blur, AXIS_IDENTITY);
+    }
+    pub(crate) fn insert_backdrop_blur_with_axis(&mut self, mut blur: BackdropBlur, axis: Point<f32>) {
         let clipped_bounds = blur.bounds.intersect(&blur.content_mask.bounds);
         if clipped_bounds.is_empty() {
             return;
@@ -141,13 +195,17 @@ impl Scene {
             .last()
             .copied()
             .unwrap_or_else(|| self.primitive_bounds.insert(clipped_bounds));
+        record_axis(&mut self.axes.backdrop_blurs, self.backdrop_blurs.len(), axis);
         self.backdrop_blurs.push(blur);
         self.paint_operations
-            .push(PaintOperation::BackdropBlur(blur));
+            .push(if axis == AXIS_IDENTITY { PaintOperation::BackdropBlur(blur) }
+                else { PaintOperation::AxisBackdropBlur(blur, axis) });
     }
 
     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
-        let mut primitive = primitive.into();
+        self.insert_primitive_with_axis(primitive.into(), AXIS_IDENTITY);
+    }
+    pub(crate) fn insert_primitive_with_axis(&mut self, mut primitive: Primitive, axis: Point<f32>) {
         let clipped_bounds = primitive
             .bounds()
             .intersect(&primitive.content_mask().bounds);
@@ -164,10 +222,12 @@ impl Scene {
         match &mut primitive {
             Primitive::Shadow(shadow) => {
                 shadow.order = order;
+                record_axis(&mut self.axes.shadows, self.shadows.len(), axis);
                 self.shadows.push(*shadow);
             }
             Primitive::Quad(quad) => {
                 quad.order = order;
+                record_axis(&mut self.axes.quads, self.quads.len(), axis);
                 self.quads.push(*quad);
             }
             Primitive::Path(path) => {
@@ -177,6 +237,7 @@ impl Scene {
             }
             Primitive::Underline(underline) => {
                 underline.order = order;
+                record_axis(&mut self.axes.underlines, self.underlines.len(), axis);
                 self.underlines.push(*underline);
             }
             Primitive::MonochromeSprite(sprite) => {
@@ -189,6 +250,7 @@ impl Scene {
             }
             Primitive::PolychromeSprite(sprite) => {
                 sprite.order = order;
+                record_axis(&mut self.axes.polychrome_sprites, self.polychrome_sprites.len(), axis);
                 self.polychrome_sprites.push(*sprite);
             }
             Primitive::Surface(surface) => {
@@ -197,7 +259,8 @@ impl Scene {
             }
         }
         self.paint_operations
-            .push(PaintOperation::Primitive(primitive));
+            .push(if axis == AXIS_IDENTITY { PaintOperation::Primitive(primitive) }
+                else { PaintOperation::AxisPrimitive(primitive, axis) });
     }
 
     #[doc(hidden)]
@@ -208,18 +271,34 @@ impl Scene {
     }
 
     fn push_alpha_mask(&mut self, content: Arc<Scene>, mask: Arc<Scene>) {
-        self.has_alpha_masks = true;
+        self.has_compositing_effects = true;
         self.paint_operations
             .push(PaintOperation::AlphaMask { content, mask });
+    }
+
+    /// Inserts an isolated source group blended against everything painted before it.
+    pub fn insert_blend(&mut self, mut content: Scene, mode: BlendMode) {
+        content.finish();
+        self.push_blend(Arc::new(content), mode);
+    }
+
+    fn push_blend(&mut self, content: Arc<Scene>, mode: BlendMode) {
+        self.has_compositing_effects = true;
+        self.has_blends = true;
+        self.paint_operations
+            .push(PaintOperation::Blend { content, mode });
     }
 
     fn replay_operation(&mut self, operation: &PaintOperation) {
         match operation {
             PaintOperation::Primitive(primitive) => self.insert_primitive(primitive.clone()),
             PaintOperation::BackdropBlur(blur) => self.insert_backdrop_blur(*blur),
+            PaintOperation::AxisPrimitive(primitive, axis) => self.insert_primitive_with_axis(primitive.clone(), *axis),
+            PaintOperation::AxisBackdropBlur(blur, axis) => self.insert_backdrop_blur_with_axis(*blur, *axis),
             PaintOperation::AlphaMask { content, mask } => {
                 self.push_alpha_mask(content.clone(), mask.clone());
             }
+            PaintOperation::Blend { content, mode } => self.push_blend(content.clone(), *mode),
             PaintOperation::StartLayer(bounds) => self.push_layer(*bounds),
             PaintOperation::EndLayer => self.pop_layer(),
         }
@@ -232,8 +311,13 @@ impl Scene {
     }
 
     #[doc(hidden)]
+    pub fn has_blends(&self) -> bool {
+        self.has_blends
+    }
+
+    #[doc(hidden)]
     pub fn compositing_passes(&self) -> Option<Vec<ScenePass<'_>>> {
-        if !self.has_alpha_masks {
+        if !self.has_compositing_effects {
             return None;
         }
         Some(
@@ -241,6 +325,10 @@ impl Scene {
                 PaintOperation::AlphaMask { content, mask } => {
                     Some(ScenePass::AlphaMask { content, mask })
                 }
+                PaintOperation::Blend { content, mode } => Some(ScenePass::Blend {
+                    content,
+                    mode: *mode,
+                }),
                 _ => None,
             })
             .into_iter()
@@ -252,11 +340,17 @@ impl Scene {
 
     #[doc(hidden)]
     pub fn backdrop_passes(&self) -> Option<Vec<(Scene, Option<BackdropBlur>)>> {
-        if self.backdrop_blurs.is_empty() {
-            return None;
-        }
+        self.map_backdrop_passes(|blur, _| blur)
+    }
+    #[doc(hidden)]
+    pub fn backdrop_passes_with_axes(&self) -> Option<Vec<(Scene, Option<(BackdropBlur, Point<f32>)>)>> {
+        self.map_backdrop_passes(|blur, axes| (blur, axes))
+    }
+    fn map_backdrop_passes<T>(&self, map: impl Fn(BackdropBlur, Point<f32>) -> T) -> Option<Vec<(Scene, Option<T>)>> {
+        if self.backdrop_blurs.is_empty() { return None; }
         Some(self.split_passes(|operation| match operation {
-            PaintOperation::BackdropBlur(blur) => Some(*blur),
+            PaintOperation::BackdropBlur(blur) => Some(map(*blur, AXIS_IDENTITY)),
+            PaintOperation::AxisBackdropBlur(blur, axes) => Some(map(*blur, *axes)),
             _ => None,
         }))
     }
@@ -334,8 +428,11 @@ impl Scene {
         for operation in operations {
             match operation {
                 PaintOperation::Primitive(_)
+                | PaintOperation::AxisPrimitive(..)
+                | PaintOperation::AxisBackdropBlur(..)
                 | PaintOperation::BackdropBlur(_)
-                | PaintOperation::AlphaMask { .. } => self.replay_operation(operation),
+                | PaintOperation::AlphaMask { .. }
+                | PaintOperation::Blend { .. } => self.replay_operation(operation),
                 PaintOperation::StartLayer(bounds) => {
                     active_layers.push(*bounds);
                     self.push_layer(*bounds);
@@ -356,18 +453,18 @@ impl Scene {
     }
 
     pub fn finish(&mut self) {
-        self.shadows.sort_by_key(|shadow| shadow.order);
-        self.quads.sort_by_key(|quad| quad.order);
+        sort_with_axes(&mut self.shadows, &mut self.axes.shadows, |shadow| shadow.order);
+        sort_with_axes(&mut self.quads, &mut self.axes.quads, |quad| quad.order);
         self.paths.sort_by_key(|path| path.order);
-        self.underlines.sort_by_key(|underline| underline.order);
+        sort_with_axes(&mut self.underlines, &mut self.axes.underlines, |underline| underline.order);
         self.monochrome_sprites
             .sort_by_key(|sprite| (sprite.order, sprite.tile.texture_id.index));
         self.subpixel_sprites
             .sort_by_key(|sprite| (sprite.order, sprite.tile.texture_id.index));
-        self.polychrome_sprites
-            .sort_by_key(|sprite| (sprite.order, sprite.tile.texture_id.index));
+        sort_with_axes(&mut self.polychrome_sprites, &mut self.axes.polychrome_sprites,
+            |sprite| (sprite.order, sprite.tile.texture_id.index));
         self.surfaces.sort_by_key(|surface| surface.order);
-        self.backdrop_blurs.sort_by_key(|blur| blur.order);
+        sort_with_axes(&mut self.backdrop_blurs, &mut self.axes.backdrop_blurs, |blur| blur.order);
     }
 
     #[cfg_attr(
@@ -402,6 +499,52 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blend_groups_survive_replay_and_clear_without_losing_order() {
+        let mut source = Scene::default();
+        source.insert_blend(Scene::default(), BlendMode::Darken);
+        let mut nested = Scene::default();
+        nested.insert_blend(Scene::default(), BlendMode::Lighten);
+        source.insert_alpha_mask(nested, Scene::default());
+        let mut replayed = Scene::default();
+        replayed.replay_balanced(0..source.len(), &source).unwrap();
+        assert!(replayed.has_blends());
+        let passes = replayed.compositing_passes().unwrap();
+        let modes: Vec<_> = passes
+            .iter()
+            .filter_map(|pass| match pass {
+                ScenePass::Blend { mode, .. } => Some(*mode),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(modes, [BlendMode::Darken]);
+        let content = passes
+            .iter()
+            .find_map(|pass| match pass {
+                ScenePass::AlphaMask { content, .. } => Some(*content),
+                _ => None,
+            })
+            .unwrap();
+        assert!(content.has_blends());
+        assert!(
+            content
+                .compositing_passes()
+                .unwrap()
+                .iter()
+                .any(|pass| matches!(
+                    pass,
+                    ScenePass::Blend {
+                        mode: BlendMode::Lighten,
+                        ..
+                    }
+                ))
+        );
+        drop(passes);
+        replayed.clear();
+        assert!(!replayed.has_blends());
+        assert!(replayed.compositing_passes().is_none());
+    }
 
     #[test]
     fn painted_contents_include_nested_content_and_exclude_masks() {
@@ -572,10 +715,16 @@ pub(crate) enum PrimitiveKind {
 
 pub(crate) enum PaintOperation {
     Primitive(Primitive),
+    AxisPrimitive(Primitive, Point<f32>),
     BackdropBlur(BackdropBlur),
+    AxisBackdropBlur(BackdropBlur, Point<f32>),
     AlphaMask {
         content: Arc<Scene>,
         mask: Arc<Scene>,
+    },
+    Blend {
+        content: Arc<Scene>,
+        mode: BlendMode,
     },
     StartLayer(Bounds<ScaledPixels>),
     EndLayer,
@@ -596,45 +745,57 @@ pub enum Primitive {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ElementScale {
-    pub(crate) factor: f32,
+    pub(crate) factor: Point<f32>,
     pub(crate) offset: Point<Pixels>,
 }
 
 impl ElementScale {
     pub(crate) const IDENTITY: Self = Self {
-        factor: 1.0,
+        factor: AXIS_IDENTITY,
         offset: Point {
             x: Pixels::ZERO,
             y: Pixels::ZERO,
         },
     };
 
+    pub(crate) fn uniform_factor(self) -> Option<f32> {
+        (self.factor.x == self.factor.y).then_some(self.factor.x)
+    }
+    // Anisotropic shape lengths stay local; renderers consume their separate axes.
+    pub(crate) fn shape_length_factor(self) -> f32 {
+        match self.uniform_factor() { Some(factor) => factor, None => 1. }
+    }
+    pub(crate) fn shape_axes(self) -> Point<f32> {
+        if self.uniform_factor().is_some() { AXIS_IDENTITY } else { self.factor }
+    }
     pub(crate) fn bounds(self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
         Bounds::new(
-            bounds.origin.map(|value| value * self.factor) + self.offset,
-            bounds.size.map(|value| value * self.factor),
+            point(bounds.origin.x * self.factor.x, bounds.origin.y * self.factor.y) + self.offset,
+            crate::size(bounds.size.width * self.factor.x, bounds.size.height * self.factor.y),
         )
     }
 
     fn scaled_point(self, point: Point<ScaledPixels>, device_scale: f32) -> Point<ScaledPixels> {
-        point.map(|value| ScaledPixels(value.0 * self.factor)) + self.offset.scale(device_scale)
+        Point { x: ScaledPixels(point.x.0 * self.factor.x), y: ScaledPixels(point.y.0 * self.factor.y) } + self.offset.scale(device_scale)
     }
 
     pub(crate) fn blur(self, blur: &mut BackdropBlur, device_scale: f32) {
         self.scale_bounds(&mut blur.bounds, device_scale);
-        blur.blur_radius.0 *= self.factor;
+        let length_factor = self.shape_length_factor();
+        blur.blur_radius.0 *= length_factor;
         blur.corner_radii = blur
             .corner_radii
-            .map(|value| ScaledPixels(value.0 * self.factor));
+            .map(|value| ScaledPixels(value.0 * length_factor));
     }
 
-    fn scale_bounds(self, bounds: &mut Bounds<ScaledPixels>, device_scale: f32) {
+    pub(crate) fn scale_bounds(self, bounds: &mut Bounds<ScaledPixels>, device_scale: f32) {
         bounds.origin = self.scaled_point(bounds.origin, device_scale);
-        bounds.size = bounds.size.map(|value| ScaledPixels(value.0 * self.factor));
+        bounds.size = crate::size(ScaledPixels(bounds.size.width.0 * self.factor.x), ScaledPixels(bounds.size.height.0 * self.factor.y));
     }
 
     pub(crate) fn primitive(self, primitive: &mut Primitive, device_scale: f32) {
-        let length = |value: &ScaledPixels| ScaledPixels(value.0 * self.factor);
+        let length_factor = self.shape_length_factor();
+        let length = |value: &ScaledPixels| ScaledPixels(value.0 * length_factor);
         match primitive {
             Primitive::Quad(quad) => {
                 self.scale_bounds(&mut quad.bounds, device_scale);
@@ -678,10 +839,14 @@ impl ElementScale {
         let offset = self.offset.scale(device_scale);
         let x = offset.x.0;
         let y = offset.y.0;
-        let rotation = matrix.rotation_scale;
+        if self.factor.x == 0. || self.factor.y == 0. { return; }
+        let mut rotation = matrix.rotation_scale;
+        rotation[0][1] *= self.factor.x / self.factor.y;
+        rotation[1][0] *= self.factor.y / self.factor.x;
+        matrix.rotation_scale = rotation;
         matrix.translation = [
-            matrix.translation[0] * self.factor + x - rotation[0][0] * x - rotation[0][1] * y,
-            matrix.translation[1] * self.factor + y - rotation[1][0] * x - rotation[1][1] * y,
+            matrix.translation[0] * self.factor.x + x - rotation[0][0] * x - rotation[0][1] * y,
+            matrix.translation[1] * self.factor.y + y - rotation[1][0] * x - rotation[1][1] * y,
         ];
     }
 }
@@ -1429,5 +1594,31 @@ impl PathVertex<Pixels> {
             st_position: self.st_position,
             content_mask: self.content_mask.scale(factor),
         }
+    }
+}
+
+#[cfg(test)]
+mod axis_metadata_tests {
+    use super::*;
+    #[test]
+    fn axis_metadata_follows_stable_sort_retained_replay_and_clear() {
+        let bounds = Bounds::new(point(ScaledPixels(0.), ScaledPixels(0.)), crate::size(ScaledPixels(40.), ScaledPixels(40.)));
+        let quad = Quad { bounds, content_mask: ContentMask { bounds }, ..Default::default() };
+        let mut source = Scene::default();
+        source.insert_primitive(quad);
+        assert!(source.quads_axis_scales().is_empty(), "Uniform scenes allocate no axis metadata");
+        source.insert_primitive_with_axis(Primitive::Quad(quad), point(2., 0.5));
+        source.insert_primitive(quad);
+        assert_eq!(source.quads_axis_scales(), &[point(1., 1.), point(2., 0.5), point(1., 1.)]);
+        source.finish();
+        let mut replay = Scene::default();
+        replay.replay_balanced(0..source.len(), &source).unwrap();
+        replay.finish();
+        assert_eq!(replay.quads_axis_scales(), source.quads_axis_scales());
+        assert_eq!(replay.quads.iter().map(|quad| quad.order).collect::<Vec<_>>(),
+            source.quads.iter().map(|quad| quad.order).collect::<Vec<_>>());
+        replay.clear();
+        replay.insert_primitive(quad);
+        assert!(replay.quads_axis_scales().is_empty());
     }
 }

@@ -80,11 +80,33 @@ fn select_emoji_font(
 /// When rendering SVGs, we render them at twice the size to get a higher-quality result.
 pub const SMOOTH_SVG_SCALE_FACTOR: f32 = 2.;
 
+/// A finite, nonnegative stroke width in SVG viewBox units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SvgStrokeWidth(f32);
+
+impl SvgStrokeWidth {
+    /// Validates a width and canonicalizes zero for stable cache hashing.
+    pub fn new(width: f32) -> Self {
+        assert!(
+            width.is_finite() && width >= 0.,
+            "SVG stroke width must be finite and nonnegative: {width}"
+        );
+        Self(if width == 0. { 0. } else { width })
+    }
+}
+impl Eq for SvgStrokeWidth {}
+impl Hash for SvgStrokeWidth {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.to_bits().hash(state);
+    }
+}
+
 #[derive(Clone, PartialEq, Hash, Eq)]
 #[expect(missing_docs)]
 pub struct RenderSvgParams {
     pub path: SharedString,
     pub size: Size<DevicePixels>,
+    pub stroke_width: Option<SvgStrokeWidth>,
 }
 
 #[derive(Clone)]
@@ -92,6 +114,7 @@ pub struct RenderSvgParams {
 pub struct SvgRenderer {
     asset_source: Arc<dyn AssetSource>,
     usvg_options: Arc<usvg::Options<'static>>,
+    stroke_documents: Arc<parking_lot::Mutex<Vec<(SharedString, Arc<StrokeSvg>)>>>,
 }
 
 /// A parsed SVG document that can be rasterized at any scale.
@@ -183,6 +206,7 @@ impl SvgRenderer {
         Self {
             asset_source,
             usvg_options: Arc::new(options),
+            stroke_documents: Arc::new(parking_lot::Mutex::new(Vec::new())),
         }
     }
 
@@ -236,7 +260,14 @@ impl SvgRenderer {
         anyhow::ensure!(!params.size.is_zero(), "can't render at a zero size");
 
         let render_pixmap = |bytes| {
-            let pixmap = self.render_pixmap(bytes, SvgSize::Size(params.size))?;
+            let pixmap = match params.stroke_width {
+                Some(width) => {
+                    let options = self.stroke_options(width.0);
+                    let tree = usvg::Tree::from_data(bytes, &options)?;
+                    rasterize_tree(&tree, SvgSize::Size(params.size))?
+                }
+                None => self.render_pixmap(bytes, SvgSize::Size(params.size))?,
+            };
 
             // Convert the pixmap's pixels into an alpha mask.
             let size = Size::new(
@@ -258,6 +289,82 @@ impl SvgRenderer {
             render_pixmap(&bytes)
         } else {
             Ok(None)
+        }
+    }
+
+    pub(crate) fn stroke_document(
+        &self,
+        path: &SharedString,
+        bytes: Option<&[u8]>,
+    ) -> Result<Arc<StrokeSvg>> {
+        if let Some((_, document)) = self
+            .stroke_documents
+            .lock()
+            .iter()
+            .find(|(key, _)| key == path)
+        {
+            return Ok(document.clone());
+        }
+        let loaded;
+        let bytes = match bytes {
+            Some(bytes) => bytes,
+            None => {
+                loaded = self.asset_source.load(path)?.ok_or_else(|| {
+                    anyhow::anyhow!("SVG stroke_progress asset not found: {path}")
+                })?;
+                loaded.as_ref()
+            }
+        };
+        let parsed = self.parse_svg(bytes).map_err(|error| {
+            anyhow::anyhow!("SVG stroke_progress parse failed for {path}: {error}")
+        })?;
+        let document = Arc::new(StrokeSvg::from_tree(&parsed.0).map_err(|error| {
+            anyhow::anyhow!("SVG stroke_progress unsupported asset {path}: {error}")
+        })?);
+        let mut cache = self.stroke_documents.lock();
+        if let Some((_, existing)) = cache.iter().find(|(key, _)| key == path) {
+            return Ok(existing.clone());
+        }
+        if cache.len() == 64 {
+            cache.remove(0);
+        }
+        cache.push((path.clone(), document.clone()));
+        Ok(document)
+    }
+
+    fn stroke_options(&self, width: f32) -> usvg::Options<'_> {
+        let options = &*self.usvg_options;
+        usvg::Options {
+            resources_dir: options.resources_dir.clone(),
+            dpi: options.dpi,
+            font_family: options.font_family.clone(),
+            font_size: options.font_size,
+            languages: options.languages.clone(),
+            shape_rendering: options.shape_rendering,
+            text_rendering: options.text_rendering,
+            image_rendering: options.image_rendering,
+            default_size: options.default_size,
+            image_href_resolver: usvg::ImageHrefResolver {
+                resolve_data: Box::new(move |mime, data, opts| {
+                    (options.image_href_resolver.resolve_data)(mime, data, opts)
+                }),
+                resolve_string: Box::new(move |href, opts| {
+                    (options.image_href_resolver.resolve_string)(href, opts)
+                }),
+            },
+            font_resolver: usvg::FontResolver {
+                select_font: Box::new(move |font, db| {
+                    (options.font_resolver.select_font)(font, db)
+                }),
+                select_fallback: Box::new(move |ch, fonts, db| {
+                    (options.font_resolver.select_fallback)(ch, fonts, db)
+                }),
+            },
+            fontdb: options.fontdb.clone(),
+            style_sheet: Some(format!(
+                "* {{ stroke-width: {width} !important; }}\n{}",
+                options.style_sheet.as_deref().unwrap_or("")
+            )),
         }
     }
 
@@ -361,6 +468,63 @@ mod tests {
     const IBM_PLEX_REGULAR: &[u8] =
         include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf");
     const LILEX_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/lilex/Lilex-Regular.ttf");
+
+    #[test]
+    fn svg_stroke_width_rejects_invalid_values_and_hashes_zero_consistently() {
+        for width in [-1., f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(std::panic::catch_unwind(|| SvgStrokeWidth::new(width)).is_err());
+        }
+        let hash = |width: f32| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            SvgStrokeWidth::new(width).hash(&mut hasher);
+            std::hash::Hasher::finish(&hasher)
+        };
+        assert_eq!(SvgStrokeWidth::new(0.), SvgStrokeWidth::new(-0.));
+        assert_eq!(hash(0.), hash(-0.));
+    }
+
+    #[test]
+    fn svg_stroke_width_changes_the_alpha_mask_and_cache_identity() -> Result<()> {
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let bytes = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2"><path d="M4 12h16" style="stroke-width: 2 !important"/></svg>"#;
+        let base = RenderSvgParams {
+            path: "stroke-test".into(),
+            size: Size::new(DevicePixels(48), DevicePixels(48)),
+            stroke_width: None,
+        };
+        let thin = RenderSvgParams {
+            stroke_width: Some(SvgStrokeWidth::new(1.)),
+            ..base.clone()
+        };
+        let thick = RenderSvgParams {
+            stroke_width: Some(SvgStrokeWidth::new(4.)),
+            ..base.clone()
+        };
+        assert!(thin != thick && thin != base);
+        let alpha = |params: &RenderSvgParams| -> Result<u64> {
+            Ok(renderer
+                .render_alpha_mask(params, Some(bytes))?
+                .expect("nonempty SVG mask")
+                .1
+                .iter()
+                .map(|value| u64::from(*value))
+                .sum())
+        };
+        let original = alpha(&base)?;
+        assert!(alpha(&thin)? < original);
+        assert!(alpha(&thick)? > original);
+        assert_eq!(
+            alpha(&base)?,
+            original,
+            "An override must not mutate the shared renderer or source asset"
+        );
+        let zero = RenderSvgParams {
+            stroke_width: Some(SvgStrokeWidth::new(0.)),
+            ..base
+        };
+        assert_eq!(alpha(&zero)?, 0);
+        Ok(())
+    }
 
     #[test]
     fn renders_parsed_svg_at_requested_size() -> Result<()> {
@@ -521,5 +685,454 @@ mod tests {
             "Monospace should map to Lilex, got {:?}",
             face.families
         );
+    }
+}
+
+/// Chooses the end from which each SVG path's stroke is revealed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SvgStrokeDirection {
+    /// Reveal from the path's first point toward its last point.
+    #[default]
+    Forward,
+    /// Reveal from the path's last point toward its first point.
+    Reverse,
+}
+
+#[derive(Clone)]
+enum StrokeSegment {
+    Line(lyon::geom::LineSegment<f32>),
+    Quadratic(lyon::geom::QuadraticBezierSegment<f32>),
+    Cubic(lyon::geom::CubicBezierSegment<f32>),
+}
+impl StrokeSegment {
+    fn length(&self) -> f32 {
+        match self {
+            Self::Line(line) => line.length(),
+            Self::Quadratic(curve) => curve.length(),
+            Self::Cubic(curve) => curve.approximate_length(0.001),
+        }
+    }
+    fn range(&self, range: std::ops::Range<f32>) -> Self {
+        match self {
+            Self::Line(line) => Self::Line(line.split_range(range)),
+            Self::Quadratic(curve) => Self::Quadratic(curve.split_range(range)),
+            Self::Cubic(curve) => Self::Cubic(curve.split_range(range)),
+        }
+    }
+    fn parameter(&self, distance: f32) -> f32 {
+        let length = self.length();
+        if distance <= 0. {
+            return 0.;
+        }
+        if distance >= length {
+            return 1.;
+        }
+        if matches!(self, Self::Line(_)) {
+            return distance / length;
+        }
+        let (mut low, mut high) = (0., 1.);
+        for _ in 0..20 {
+            let middle = (low + high) * 0.5;
+            if self.range(0. ..middle).length() < distance {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        (low + high) * 0.5
+    }
+    fn start(&self) -> lyon::math::Point {
+        match self {
+            Self::Line(line) => line.from,
+            Self::Quadratic(curve) => curve.from,
+            Self::Cubic(curve) => curve.from,
+        }
+    }
+    fn append(&self, builder: &mut crate::PathBuilder) {
+        match self {
+            Self::Line(line) => builder.line_to(line.to.into()),
+            Self::Quadratic(curve) => builder.curve_to(curve.to.into(), curve.ctrl.into()),
+            Self::Cubic(curve) => {
+                builder.cubic_bezier_to(curve.to.into(), curve.ctrl1.into(), curve.ctrl2.into())
+            }
+        }
+    }
+}
+struct StrokeContour {
+    segments: Vec<StrokeSegment>,
+    closed: bool,
+}
+struct StrokePath {
+    contours: Vec<StrokeContour>,
+    length: f32,
+    stroke: usvg::Stroke,
+    transform: usvg::Transform,
+    opacity: f32,
+}
+pub(crate) struct StrokeSvg {
+    width: f32,
+    height: f32,
+    paths: Vec<StrokePath>,
+}
+impl StrokeSvg {
+    fn from_tree(tree: &usvg::Tree) -> Result<Self> {
+        let mut result = Self {
+            width: tree.size().width(),
+            height: tree.size().height(),
+            paths: Vec::new(),
+        };
+        result.collect(tree.root(), 1.)?;
+        anyhow::ensure!(!result.paths.is_empty(), "no visible stroked paths");
+        Ok(result)
+    }
+    fn collect(&mut self, group: &usvg::Group, opacity: f32) -> Result<()> {
+        anyhow::ensure!(
+            group.clip_path().is_none() && group.mask().is_none() && group.filters().is_empty(),
+            "group clipping, masks and filters are not supported"
+        );
+        let opacity = opacity * group.opacity().get();
+        for node in group.children() {
+            match node {
+                usvg::Node::Group(group) => self.collect(group, opacity)?,
+                usvg::Node::Path(path) => {
+                    if !path.is_visible() {
+                        continue;
+                    }
+                    anyhow::ensure!(path.fill().is_none(), "filled path {}", node.id());
+                    let stroke = path
+                        .stroke()
+                        .ok_or_else(|| anyhow::anyhow!("path {} has no stroke", node.id()))?;
+                    anyhow::ensure!(
+                        matches!(stroke.paint(), usvg::Paint::Color(_)),
+                        "gradient/pattern stroke on path {}",
+                        node.id()
+                    );
+                    anyhow::ensure!(
+                        stroke.dasharray().is_none(),
+                        "existing dashed stroke on path {}",
+                        node.id()
+                    );
+                    let mut contours = Vec::new();
+                    let mut segments = Vec::new();
+                    let mut current = lyon::math::point(0., 0.);
+                    let mut start = current;
+                    let point = |p: usvg::tiny_skia_path::Point| lyon::math::point(p.x, p.y);
+                    for segment in path.data().segments() {
+                        use usvg::tiny_skia_path::PathSegment;
+                        match segment {
+                            PathSegment::MoveTo(to) => {
+                                if !segments.is_empty() {
+                                    contours.push(StrokeContour {
+                                        segments: std::mem::take(&mut segments),
+                                        closed: false,
+                                    });
+                                }
+                                current = point(to);
+                                start = current;
+                            }
+                            PathSegment::LineTo(to) => {
+                                let to = point(to);
+                                segments.push(StrokeSegment::Line(lyon::geom::LineSegment {
+                                    from: current,
+                                    to,
+                                }));
+                                current = to;
+                            }
+                            PathSegment::QuadTo(ctrl, to) => {
+                                let to = point(to);
+                                segments.push(StrokeSegment::Quadratic(
+                                    lyon::geom::QuadraticBezierSegment {
+                                        from: current,
+                                        ctrl: point(ctrl),
+                                        to,
+                                    },
+                                ));
+                                current = to;
+                            }
+                            PathSegment::CubicTo(a, b, to) => {
+                                let to = point(to);
+                                segments.push(StrokeSegment::Cubic(
+                                    lyon::geom::CubicBezierSegment {
+                                        from: current,
+                                        ctrl1: point(a),
+                                        ctrl2: point(b),
+                                        to,
+                                    },
+                                ));
+                                current = to;
+                            }
+                            PathSegment::Close => {
+                                if current != start {
+                                    segments.push(StrokeSegment::Line(lyon::geom::LineSegment {
+                                        from: current,
+                                        to: start,
+                                    }));
+                                }
+                                contours.push(StrokeContour {
+                                    segments: std::mem::take(&mut segments),
+                                    closed: true,
+                                });
+                                current = start;
+                            }
+                        }
+                    }
+                    if !segments.is_empty() {
+                        contours.push(StrokeContour {
+                            segments,
+                            closed: false,
+                        });
+                    }
+                    let length = contours
+                        .iter()
+                        .flat_map(|contour| &contour.segments)
+                        .map(StrokeSegment::length)
+                        .sum();
+                    self.paths.push(StrokePath {
+                        contours,
+                        length,
+                        stroke: stroke.clone(),
+                        transform: path.abs_transform(),
+                        opacity: opacity * stroke.opacity().get(),
+                    });
+                }
+                usvg::Node::Image(_) | usvg::Node::Text(_) => {
+                    anyhow::bail!("images and text are not supported: {}", node.id())
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn paths(
+        &self,
+        bounds: crate::Bounds<crate::Pixels>,
+        progress: f32,
+        direction: SvgStrokeDirection,
+        width: Option<f32>,
+        transformation: crate::TransformationMatrix,
+        device_scale: f32,
+    ) -> Result<Vec<(crate::Path<crate::Pixels>, f32)>> {
+        if progress == 0.
+            || bounds.size.width <= crate::px(0.)
+            || bounds.size.height <= crate::px(0.)
+        {
+            return Ok(Vec::new());
+        }
+        let scale = (f32::from(bounds.size.width) / self.width)
+            .min(f32::from(bounds.size.height) / self.height);
+        let origin = bounds.center()
+            - crate::point(
+                crate::px(self.width * scale / 2.),
+                crate::px(self.height * scale / 2.),
+            );
+        let mut result = Vec::new();
+        for path in &self.paths {
+            let width = width.unwrap_or_else(|| path.stroke.width().get());
+            if width == 0. || path.length == 0. {
+                continue;
+            }
+            use lyon::tessellation::{LineCap, LineJoin, StrokeOptions};
+            let cap = match path.stroke.linecap() {
+                usvg::LineCap::Butt => LineCap::Butt,
+                usvg::LineCap::Round => LineCap::Round,
+                usvg::LineCap::Square => LineCap::Square,
+            };
+            let join = match path.stroke.linejoin() {
+                usvg::LineJoin::Miter => LineJoin::Miter,
+                usvg::LineJoin::MiterClip => LineJoin::MiterClip,
+                usvg::LineJoin::Round => LineJoin::Round,
+                usvg::LineJoin::Bevel => LineJoin::Bevel,
+            };
+            let options = StrokeOptions::default()
+                .with_line_width(width)
+                .with_line_cap(cap)
+                .with_line_join(join)
+                .with_miter_limit(path.stroke.miterlimit().get())
+                .with_tolerance(0.01);
+            let mut builder = crate::PathBuilder::stroke(crate::px(width))
+                .with_style(crate::PathStyle::Stroke(options));
+            let reveal = match direction {
+                SvgStrokeDirection::Forward => 0. ..path.length * progress,
+                SvgStrokeDirection::Reverse => path.length * (1. - progress)..path.length,
+            };
+            let mut traversed = 0.;
+            for contour in &path.contours {
+                let contour_start = traversed;
+                let contour_length: f32 = contour.segments.iter().map(StrokeSegment::length).sum();
+                let mut began = false;
+                for segment in &contour.segments {
+                    let length = segment.length();
+                    let begin = reveal.start.max(traversed);
+                    let end = reveal.end.min(traversed + length);
+                    if end > begin && length > 0. {
+                        let trimmed = segment.range(
+                            segment.parameter(begin - traversed)
+                                ..segment.parameter(end - traversed),
+                        );
+                        if !began {
+                            builder.move_to(trimmed.start().into());
+                            began = true;
+                        }
+                        trimmed.append(&mut builder);
+                    }
+                    traversed += length;
+                }
+                if began
+                    && contour.closed
+                    && reveal.start <= contour_start
+                    && reveal.end >= contour_start + contour_length
+                {
+                    builder.close();
+                }
+            }
+            let mut geometry = builder.build()?;
+            if geometry.vertices.is_empty() {
+                continue;
+            }
+            let mut minimum = crate::point(crate::px(f32::INFINITY), crate::px(f32::INFINITY));
+            let mut maximum =
+                crate::point(crate::px(f32::NEG_INFINITY), crate::px(f32::NEG_INFINITY));
+            for vertex in &mut geometry.vertices {
+                let p = vertex.xy_position;
+                let x = p.x.0 * path.transform.sx + p.y.0 * path.transform.kx + path.transform.tx;
+                let y = p.x.0 * path.transform.ky + p.y.0 * path.transform.sy + path.transform.ty;
+                let local = origin + crate::point(crate::px(x * scale), crate::px(y * scale));
+                let device = local.map(|value| value * device_scale);
+                vertex.xy_position = transformation
+                    .apply(device)
+                    .map(|value| value / device_scale);
+                minimum.x = minimum.x.min(vertex.xy_position.x);
+                minimum.y = minimum.y.min(vertex.xy_position.y);
+                maximum.x = maximum.x.max(vertex.xy_position.x);
+                maximum.y = maximum.y.max(vertex.xy_position.y);
+            }
+            geometry.bounds = crate::Bounds::from_corners(minimum, maximum);
+            result.push((geometry, path.opacity));
+        }
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod stroke_progress_tests {
+    use super::*;
+    use crate::{Bounds, Point, TransformationMatrix, px};
+
+    const CHECK: &[u8] = include_bytes!("../../../registry/assets/icons/check-stroke.svg");
+    fn bounds() -> Bounds<crate::Pixels> {
+        Bounds::new(Point::default(), crate::size(px(24.), px(24.)))
+    }
+    fn geometry(
+        document: &StrokeSvg,
+        progress: f32,
+        direction: SvgStrokeDirection,
+        width: Option<f32>,
+    ) -> Vec<(crate::Path<crate::Pixels>, f32)> {
+        document
+            .paths(
+                bounds(),
+                progress,
+                direction,
+                width,
+                TransformationMatrix::unit(),
+                1.,
+            )
+            .unwrap()
+    }
+    #[test]
+    fn named_check_reveals_the_path_in_both_directions_and_retracts_without_mutation() -> Result<()>
+    {
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let document = renderer.stroke_document(&"check".into(), Some(CHECK))?;
+        assert!(geometry(&document, 0., SvgStrokeDirection::Forward, None).is_empty());
+        let full = geometry(&document, 1., SvgStrokeDirection::Forward, None);
+        let forward = geometry(&document, 0.25, SvgStrokeDirection::Forward, None);
+        let reverse = geometry(&document, 0.25, SvgStrokeDirection::Reverse, None);
+        assert_eq!(full.len(), 1);
+        assert!(forward[0].0.bounds.origin.x > reverse[0].0.bounds.origin.x);
+        assert!(forward[0].0.bounds.size.width < full[0].0.bounds.size.width);
+        assert!(reverse[0].0.bounds.size.width < full[0].0.bounds.size.width);
+        for progress in [0.8, 0.5, 0.2, 0.] {
+            let _ = geometry(&document, progress, SvgStrokeDirection::Reverse, None);
+        }
+        assert_eq!(
+            geometry(&document, 1., SvgStrokeDirection::Forward, None)[0]
+                .0
+                .bounds,
+            full[0].0.bounds
+        );
+        Ok(())
+    }
+    #[test]
+    fn curve_subpaths_and_stroke_width_are_preserved_before_affine_transform() -> Result<()> {
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let bytes = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" fill="none" stroke="black" stroke-width="2" stroke-linecap="round"><g transform="translate(2 3) scale(2 1)"><path d="M1 2Q4 10 8 2M2 12C4 4 8 20 12 12"/><path d="M1 20h8"/></g></svg>"#;
+        let document = renderer.stroke_document(&"curves".into(), Some(bytes))?;
+        let full = geometry(&document, 1., SvgStrokeDirection::Forward, Some(2.));
+        let middle = geometry(&document, 0.5, SvgStrokeDirection::Forward, Some(2.));
+        assert_eq!(full.len(), 2);
+        assert_eq!(middle.len(), 2);
+        assert!(full[0].0.vertices.len() > 6);
+        let thin = geometry(&document, 1., SvgStrokeDirection::Forward, Some(1.));
+        let thick = geometry(&document, 1., SvgStrokeDirection::Forward, Some(4.));
+        assert!(thick[1].0.bounds.size.height > thin[1].0.bounds.size.height);
+        assert!(
+            (full[1].0.bounds.size.width.0 - 12.).abs() < 0.1,
+            "round caps must stretch with the x2 SVG transform: {:?}",
+            full[1].0.bounds
+        );
+        let transformed = document.paths(
+            bounds(),
+            1.,
+            SvgStrokeDirection::Forward,
+            Some(2.),
+            TransformationMatrix::unit().scale(crate::size(1.5, 0.5)),
+            2.,
+        )?;
+        assert!(
+            (transformed[1].0.bounds.size.width.0 - full[1].0.bounds.size.width.0 * 1.5).abs()
+                < 0.01
+        );
+        assert!(
+            (transformed[1].0.bounds.size.height.0 - full[1].0.bounds.size.height.0 * 0.5).abs()
+                < 0.01
+        );
+        Ok(())
+    }
+    #[test]
+    fn progress_and_width_do_not_create_parsed_document_entries_and_cache_is_bounded() -> Result<()>
+    {
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let key: SharedString = "named-check".into();
+        let document = renderer.stroke_document(&key, Some(CHECK))?;
+        for frame in 0..200 {
+            let cached = renderer.stroke_document(&key, Some(CHECK))?;
+            assert!(Arc::ptr_eq(&document, &cached));
+            let _ = geometry(
+                &cached,
+                frame as f32 / 199.,
+                SvgStrokeDirection::Forward,
+                Some(1.5 + frame as f32 / 200.),
+            );
+        }
+        assert_eq!(renderer.stroke_documents.lock().len(), 1);
+        for index in 0..80 {
+            renderer.stroke_document(&format!("source-{index}").into(), Some(CHECK))?;
+        }
+        assert_eq!(renderer.stroke_documents.lock().len(), 64);
+        Ok(())
+    }
+    #[test]
+    fn unsupported_assets_report_the_source_and_never_fall_back() {
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let bytes = br#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0L10 0L10 10Z" fill="black"/></svg>"#;
+        let error = renderer
+            .stroke_document(&"filled-logo.svg".into(), Some(bytes))
+            .err()
+            .expect("filled SVG rejected")
+            .to_string();
+        assert!(error.contains("filled-logo.svg"));
+        assert!(error.contains("filled path"));
+        assert!(renderer.stroke_documents.lock().is_empty());
     }
 }

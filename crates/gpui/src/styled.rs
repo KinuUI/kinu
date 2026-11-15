@@ -1,9 +1,9 @@
 use crate::{
     self as gpui, AbsoluteLength, AlignContent, AlignItems, AlignSelf, BorderStyle, CursorStyle,
     DefiniteLength, Display, Fill, FlexDirection, FlexWrap, Font, FontFeatures, FontStyle,
-    FontWeight, GridPlacement, GridTemplate, GridTemplateMinSize, Hsla, JustifyContent, Length,
-    SharedString, StrikethroughStyle, StyleRefinement, TextAlign, TextOverflow,
-    TextStyleRefinement, UnderlineStyle, WhiteSpace, px, relative, rems,
+    FontVariations, FontWeight, GridPlacement, GridTemplate, GridTemplateMinSize, Hsla,
+    JustifyContent, Length, SharedString, StrikethroughStyle, StyleRefinement, TextAlign,
+    TextOverflow, TextStyleRefinement, UnderlineStyle, WhiteSpace, px, relative, rems,
 };
 pub use gpui_macros::{
     border_style_methods, box_shadow_style_methods, cursor_style_methods, margin_style_methods,
@@ -63,14 +63,14 @@ pub trait Styled: Sized {
         self
     }
 
-    /// Translates this element and its descendants horizontally without changing layout.
-    fn translate_x(mut self, offset: impl Into<AbsoluteLength>) -> Self {
+    /// Translates horizontally; fractions refer to this element's own width.
+    fn translate_x(mut self, offset: impl Into<gpui::TranslationLength>) -> Self {
         self.style().translation.x = Some(offset.into());
         self
     }
 
-    /// Translates this element and its descendants vertically without changing layout.
-    fn translate_y(mut self, offset: impl Into<AbsoluteLength>) -> Self {
+    /// Translates vertically; fractions refer to this element's own height.
+    fn translate_y(mut self, offset: impl Into<gpui::TranslationLength>) -> Self {
         self.style().translation.y = Some(offset.into());
         self
     }
@@ -786,11 +786,18 @@ pub trait Styled: Sized {
         self
     }
 
+    /// Sets explicit variable-font axes for this element and its text descendants.
+    fn font_variations(mut self, variations: FontVariations) -> Self {
+        self.text_style().font_variations = Some(variations);
+        self
+    }
+
     /// Sets the font of this element and its children.
     fn font(mut self, font: Font) -> Self {
         let Font {
             family,
             features,
+            variations,
             fallbacks,
             weight,
             style,
@@ -799,6 +806,7 @@ pub trait Styled: Sized {
         let text_style = self.text_style();
         text_style.font_family = Some(family);
         text_style.font_features = Some(features);
+        text_style.font_variations = Some(variations);
         text_style.font_weight = Some(weight);
         text_style.font_style = Some(style);
         text_style.font_fallbacks = fallbacks;
@@ -848,6 +856,7 @@ pub trait Styled: Sized {
 
     /// Sets the grid rows of this element.
     fn grid_rows(mut self, rows: u16) -> Self {
+        self.style().grid_row_fraction = Some(1.);
         self.style().grid_rows = Some(GridTemplate {
             repeat: rows,
             min_size: GridTemplateMinSize::Zero,
@@ -855,9 +864,24 @@ pub trait Styled: Sized {
         self
     }
 
+    /// Repeats `minmax(0, fraction * 1fr)` rows, including intrinsic fractional collapse.
+    fn grid_rows_fraction(mut self, rows: u16, fraction: f32) -> Self {
+        assert!(
+            fraction.is_finite() && fraction >= 0.,
+            "grid row fraction must be finite and nonnegative: {fraction}"
+        );
+        self.style().grid_rows = Some(GridTemplate {
+            repeat: rows,
+            min_size: GridTemplateMinSize::Zero,
+        });
+        self.style().grid_row_fraction = Some(fraction);
+        self
+    }
+
     /// Sets the grid rows with min-content minimum sizing.
     /// Unlike grid_rows, it won't shrink to height 0 in AvailableSpace::MinContent constraints.
     fn grid_rows_min_content(mut self, rows: u16) -> Self {
+        self.style().grid_row_fraction = Some(1.);
         self.style().grid_rows = Some(GridTemplate {
             repeat: rows,
             min_size: GridTemplateMinSize::MinContent,
@@ -867,6 +891,7 @@ pub trait Styled: Sized {
 
     /// Sets the grid rows with max-content maximum sizing for content-based row heights.
     fn grid_rows_max_content(mut self, rows: u16) -> Self {
+        self.style().grid_row_fraction = Some(1.);
         self.style().grid_rows = Some(GridTemplate {
             repeat: rows,
             min_size: GridTemplateMinSize::MaxContent,

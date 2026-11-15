@@ -33,6 +33,8 @@ mod shader_compilation {
         // Define all modules
         let modules = [
             "alpha_mask",
+            "blend_darken",
+            "blend_lighten",
             "backdrop_horizontal",
             "backdrop_vertical",
             "backdrop_apply",

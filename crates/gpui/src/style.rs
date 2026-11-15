@@ -8,9 +8,9 @@ use std::{
 use crate::{
     AbsoluteLength, App, Background, BackgroundTag, BorderStyle, Bounds, ContentMask, Corners,
     CornersRefinement, CursorStyle, DefiniteLength, DevicePixels, Edges, EdgesRefinement, Font,
-    FontFallbacks, FontFeatures, FontStyle, FontWeight, GridLocation, Hsla, Length, Pixels, Point,
-    PointRefinement, Rgba, SharedString, Size, SizeRefinement, Styled, TextRun, Window, black, phi,
-    point, px, quad, rems, size,
+    FontFallbacks, FontFeatures, FontStyle, FontVariations, FontWeight, GridLocation, Hsla, Length,
+    Pixels, Point, PointRefinement, Rgba, SharedString, Size, SizeRefinement, Styled, TextRun,
+    Window, black, phi, point, px, quad, rems, size,
 };
 use collections::HashSet;
 use refineable::Refineable;
@@ -175,6 +175,58 @@ pub struct GridTemplate {
     pub min_size: GridTemplateMinSize,
 }
 
+/// An element-local translation preserving absolute and fractional terms during interpolation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TranslationLength {
+    /// Pixel or rem contribution.
+    pub absolute: AbsoluteLength,
+    /// Fraction of the element's own width or height.
+    pub fraction: f32,
+}
+impl TranslationLength {
+    /// Resolves against the element's border-box dimension, before visual scaling.
+    pub fn resolve(self, own_size: Pixels, rem_size: Pixels) -> Pixels {
+        self.absolute.to_pixels(rem_size) + own_size * self.fraction
+    }
+    pub(crate) fn interpolate(self, target: Self, delta: f32, rem_size: Pixels) -> Self {
+        let from = self.absolute.to_pixels(rem_size);
+        let to = target.absolute.to_pixels(rem_size);
+        Self {
+            absolute: (from + (to - from) * delta).into(),
+            fraction: self.fraction + (target.fraction - self.fraction) * delta,
+        }
+    }
+}
+impl From<AbsoluteLength> for TranslationLength {
+    fn from(absolute: AbsoluteLength) -> Self {
+        Self {
+            absolute,
+            fraction: 0.,
+        }
+    }
+}
+impl From<Pixels> for TranslationLength {
+    fn from(value: Pixels) -> Self {
+        AbsoluteLength::from(value).into()
+    }
+}
+impl From<crate::Rems> for TranslationLength {
+    fn from(value: crate::Rems) -> Self {
+        AbsoluteLength::from(value).into()
+    }
+}
+impl From<DefiniteLength> for TranslationLength {
+    fn from(value: DefiniteLength) -> Self {
+        match value {
+            DefiniteLength::Absolute(value) => value.into(),
+            DefiniteLength::Fraction(fraction) => Self {
+                absolute: px(0.).into(),
+                fraction,
+            },
+        }
+    }
+}
+
 /// The CSS styling that can be applied to an element via the `Styled` trait
 #[derive(Clone, Refineable, Debug)]
 #[refineable(Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -212,7 +264,7 @@ pub struct Style {
 
     /// Visual translation, applied to painting, clipping, and hit testing without changing layout.
     #[refineable]
-    pub translation: Point<AbsoluteLength>,
+    pub translation: Point<TranslationLength>,
 
     // Size properties
     /// Sets the initial size of the item
@@ -306,6 +358,9 @@ pub struct Style {
     /// The row span of this element
     /// Equivalent to the Tailwind `grid-rows-<number>`
     pub grid_rows: Option<GridTemplate>,
+
+    /// Flexible row track fraction; omitted rows retain the standard `1fr` maximum.
+    pub grid_row_fraction: Option<f32>,
 
     /// The grid location of this element
     pub grid_location: Option<GridLocation>,
@@ -453,6 +508,9 @@ pub struct TextStyle {
     /// The font features to use
     pub font_features: FontFeatures,
 
+    /// Explicit variable-font axis coordinates.
+    pub font_variations: FontVariations,
+
     /// The fallback fonts to use
     pub font_fallbacks: Option<FontFallbacks>,
 
@@ -503,6 +561,7 @@ impl Default for TextStyle {
             // todo(linux) make this configurable or choose better default
             font_family: ".SystemUIFont".into(),
             font_features: FontFeatures::default(),
+            font_variations: FontVariations::default(),
             font_fallbacks: None,
             font_size: rems(1.).into(),
             line_height: phi(),
@@ -560,6 +619,7 @@ impl TextStyle {
         Font {
             family: self.font_family.clone(),
             features: self.font_features.clone(),
+            variations: self.font_variations.clone(),
             fallbacks: self.font_fallbacks.clone(),
             weight: self.font_weight,
             style: self.font_style,
@@ -578,6 +638,7 @@ impl TextStyle {
             font: Font {
                 family: self.font_family.clone(),
                 features: self.font_features.clone(),
+                variations: self.font_variations.clone(),
                 fallbacks: self.font_fallbacks.clone(),
                 weight: self.font_weight,
                 style: self.font_style,
@@ -728,6 +789,7 @@ impl Style {
         let top = clip.bounds.top() - bounds.top();
         let bottom = bounds.bottom() - clip.bounds.bottom();
         Some(crate::RoundedContentMask {
+            shape_axes: crate::point(1., 1.),
             bounds: clip.bounds,
             radii: crate::Corners {
                 top_left: (radii.top_left - left.max(top)).max(px(0.)),
@@ -898,6 +960,7 @@ impl Default for Style {
             mouse_cursor: None,
             opacity: None,
             grid_rows: None,
+            grid_row_fraction: None,
             grid_cols: None,
             grid_location: None,
 
@@ -1326,6 +1389,8 @@ pub enum Position {
     /// Offsets do not affect the position of any other items; they are effectively a correction factor applied at the end.
     #[default]
     Relative,
+    /// Participates in normal flow while its insets constrain it to the nearest scrollport.
+    Sticky,
     /// The offset is computed relative to this item's closest positioned ancestor, if any.
     /// Otherwise, it is placed relative to the origin.
     /// No space is created for the item in the page layout, and its size will not be altered.
@@ -1411,6 +1476,7 @@ impl From<Position> for taffy::style::Position {
     fn from(value: Position) -> Self {
         match value {
             Position::Relative => Self::Relative,
+            Position::Sticky => Self::Relative,
             Position::Absolute => Self::Absolute,
         }
     }
@@ -1418,11 +1484,120 @@ impl From<Position> for taffy::style::Position {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn font_variations_flow_through_style_refinement_and_font_builder() {
+        use crate::{FontAxis, FontVariations, Styled};
+        use refineable::Refineable;
+        let axes =
+            FontVariations::new([(FontAxis::WEIGHT, 550.), (FontAxis::OPTICAL_SIZE, 18.)]).unwrap();
+        let mut parent = super::TextStyle::default();
+        let mut element = crate::div().font_variations(axes.clone());
+        parent.refine(&element.style().text);
+        assert_eq!(parent.font().variations, axes);
+        assert_eq!(parent.to_run(5).font.variations, axes);
+        let mut descriptor = crate::font("Inter Variable");
+        descriptor.variations = axes.clone();
+        let mut element = crate::div().font(descriptor);
+        let mut style = super::TextStyle::default();
+        style.refine(&element.style().text);
+        assert_eq!(style.font_variations, axes);
+        let mut child = crate::div().font_variations(FontVariations::default());
+        style.refine(&child.style().text);
+        assert!(style.font().variations.is_empty());
+    }
+
     use crate::{blue, green, px, red, yellow};
 
     use super::*;
 
     use util_macros::perf;
+
+    #[test]
+    fn relative_translation_interpolates_mixed_units_and_resolves_after_resize() {
+        let from: TranslationLength = px(20.).into();
+        let to: TranslationLength = crate::relative(0.75).into();
+        let middle = from.interpolate(to, 0.5, px(16.));
+        assert_eq!(middle.resolve(px(40.), px(16.)), px(25.));
+        assert_eq!(middle.resolve(px(80.), px(16.)), px(40.));
+        let negative: TranslationLength = crate::relative(-0.75).into();
+        assert_eq!(negative.resolve(px(80.), px(16.)), px(-60.));
+        let rem: TranslationLength = rems(2.).into();
+        assert_eq!(rem.resolve(px(80.), px(18.)), px(36.));
+    }
+
+    #[crate::test]
+    fn relative_translation_tracks_own_size_paint_and_clicks(cx: &mut crate::TestAppContext) {
+        use crate::prelude::*;
+        let clicks = std::rc::Rc::new(std::cell::Cell::new(0));
+        struct Probe {
+            height: f32,
+            clicks: std::rc::Rc<std::cell::Cell<usize>>,
+        }
+        impl crate::Render for Probe {
+            fn render(
+                &mut self,
+                _: &mut Window,
+                _: &mut crate::Context<Self>,
+            ) -> impl crate::IntoElement {
+                let clicks = self.clicks.clone();
+                crate::div()
+                    .w(px(200.))
+                    .h(px(100.))
+                    .overflow_hidden()
+                    .child(
+                        crate::div()
+                            .id("relative")
+                            .debug_selector(|| "relative".into())
+                            .w(px(100.))
+                            .h(px(self.height))
+                            .bg(red())
+                            .translate_x(crate::relative(0.5))
+                            .translate_y(crate::relative(0.75))
+                            .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+                    )
+            }
+        }
+        let (view, cx) = cx.add_window_view(|_, _| Probe {
+            height: 40.,
+            clicks: clicks.clone(),
+        });
+        for height in [40., 80.] {
+            view.update(cx, |view, cx| {
+                view.height = height;
+                cx.notify();
+            });
+            cx.update(|w, cx| w.draw(cx).clear(cx));
+            let layout = cx.debug_bounds("relative").unwrap();
+            assert_eq!(layout.origin, point(px(0.), px(0.)));
+            cx.update(|w, _| {
+                let quad = w
+                    .painted_quads()
+                    .into_iter()
+                    .find(|q| q.background.as_solid() == Some(red()))
+                    .unwrap();
+                let origin = point(px(50.), px(height * 0.75));
+                assert_eq!(
+                    quad.bounds,
+                    Bounds::new(origin, layout.size)
+                        .map(|p| crate::ScaledPixels::from(p.0 * w.scale_factor()))
+                );
+            });
+            let before = clicks.get();
+            cx.simulate_click(point(px(5.), px(5.)), crate::Modifiers::default());
+            assert_eq!(clicks.get(), before);
+            cx.simulate_click(
+                point(px(55.), px(height * 0.75 + 5.)),
+                crate::Modifiers::default(),
+            );
+            assert_eq!(clicks.get(), before + 1);
+            cx.simulate_click(point(px(55.), px(120.)), crate::Modifiers::default());
+            assert_eq!(
+                clicks.get(),
+                before + 1,
+                "translated child must respect its ancestor clip"
+            );
+        }
+    }
 
     #[crate::test]
     fn translation_moves_paint_and_hitboxes_without_moving_layout(cx: &mut crate::TestAppContext) {
@@ -1474,7 +1649,7 @@ mod tests {
     }
 
     #[crate::test]
-    fn deferred_children_inherit_translation_and_scale(cx: &mut crate::TestAppContext) {
+    fn deferred_children_inherit_relative_translation_and_scale(cx: &mut crate::TestAppContext) {
         use crate::prelude::*;
         struct Probe;
         impl crate::Render for Probe {
@@ -1487,8 +1662,8 @@ mod tests {
                     .w(px(200.))
                     .h(px(200.))
                     .scale(2.)
-                    .translate_x(px(12.))
-                    .translate_y(px(5.))
+                    .translate_x(crate::relative(0.06))
+                    .translate_y(crate::relative(0.025))
                     .child(crate::deferred(
                         crate::div()
                             .absolute()
@@ -1496,8 +1671,8 @@ mod tests {
                             .top(px(80.))
                             .w(px(40.))
                             .h(px(20.))
-                            .translate_x(px(10.))
-                            .translate_y(px(15.))
+                            .translate_x(crate::relative(0.25))
+                            .translate_y(crate::relative(0.75))
                             .bg(green()),
                     ))
             }
@@ -1518,6 +1693,41 @@ mod tests {
                 assert_eq!(quad.bounds.size.height.0 / scale, 40.);
             });
         }
+    }
+
+    #[crate::test]
+    fn translated_border_keeps_its_bottom_edge_visible(cx: &mut crate::TestAppContext) {
+        use crate::prelude::*;
+        struct Probe;
+        impl crate::Render for Probe {
+            fn render(
+                &mut self,
+                _: &mut Window,
+                _: &mut crate::Context<Self>,
+            ) -> impl crate::IntoElement {
+                crate::div().size(px(100.)).child(
+                    crate::div()
+                        .w(px(60.))
+                        .h(px(32.))
+                        .border_1()
+                        .border_color(red())
+                        .rounded(px(8.))
+                        .translate_y(px(1.)),
+                )
+            }
+        }
+        let (_, cx) = cx.add_window_view(|_, _| Probe);
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        cx.update(|w, _| {
+            let quads = w.painted_quads();
+            let borders: Vec<_> = quads.iter().filter(|q| q.border_color == red()).collect();
+            assert!(!borders.is_empty());
+            let visible_bottom = borders
+                .iter()
+                .map(|q| q.bounds.bottom().0.min(q.content_mask.bounds.bottom().0))
+                .fold(f32::NEG_INFINITY, f32::max);
+            assert_eq!(visible_bottom, 33. * w.scale_factor());
+        });
     }
 
     #[crate::test]

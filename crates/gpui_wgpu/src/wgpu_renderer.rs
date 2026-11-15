@@ -125,6 +125,8 @@ pub struct WgpuSurfaceConfig {
 
 struct WgpuPipelines {
     alpha_mask: wgpu::RenderPipeline,
+    blend_darken: wgpu::RenderPipeline,
+    blend_lighten: wgpu::RenderPipeline,
     backdrop_horizontal: wgpu::RenderPipeline,
     backdrop_vertical: wgpu::RenderPipeline,
     backdrop_apply: wgpu::RenderPipeline,
@@ -937,6 +939,10 @@ impl WgpuRendererCore {
             label: Some("backdrop blur"),
             source: wgpu::ShaderSource::Wgsl(include_str!("backdrop_blur.wgsl").into()),
         });
+        let blend_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("isolated blend"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("blend.wgsl").into()),
+        });
         let fullscreen_pipeline = |shader: &wgpu::ShaderModule, fragment, blend| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(fragment),
@@ -973,9 +979,13 @@ impl WgpuRendererCore {
         let backdrop_vertical = fullscreen_pipeline(&backdrop_shader, "blur_vertical", None);
         let backdrop_apply = fullscreen_pipeline(&backdrop_shader, "apply_blur", None);
         let backdrop_copy = fullscreen_pipeline(&backdrop_shader, "copy_texture", None);
+        let blend_darken = fullscreen_pipeline(&blend_shader, "darken", None);
+        let blend_lighten = fullscreen_pipeline(&blend_shader, "lighten", None);
 
         WgpuPipelines {
             alpha_mask,
+            blend_darken,
+            blend_lighten,
             backdrop_horizontal,
             backdrop_vertical,
             backdrop_apply,
@@ -1482,7 +1492,7 @@ impl WgpuRendererCore {
             self.max_texture_size
         );
 
-        if !scene.backdrop_blurs.is_empty() {
+        if !scene.backdrop_blurs.is_empty() || scene.has_blends() {
             let intermediate = self.create_mask_target(size);
             self.render_scene(
                 scene,
@@ -1539,9 +1549,26 @@ impl WgpuRendererCore {
                         }
                         self.composite_alpha_mask(target_view, &content_view, &mask_view)
                     }
+                    gpui::ScenePass::Blend { content, mode } => {
+                        let backdrop_view = self.create_mask_target(size);
+                        self.draw_fullscreen(
+                            &self.resources.pipelines.backdrop_copy,
+                            &backdrop_view,
+                            &[wgpu::BindingResource::TextureView(target_view)],
+                        );
+                        let content_view = self.create_mask_target(size);
+                        self.render_scene(
+                            content,
+                            &content_view,
+                            size,
+                            premultiplied_alpha,
+                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        )?;
+                        self.composite_blend(target_view, &content_view, &backdrop_view, mode)
+                    }
                 });
             }
-            return submission.context("alpha mask scene has no passes");
+            return submission.context("compositing scene has no passes");
         }
 
         if let Some(passes) = scene.backdrop_passes() {
@@ -1639,6 +1666,27 @@ impl WgpuRendererCore {
             &[
                 wgpu::BindingResource::TextureView(content),
                 wgpu::BindingResource::TextureView(mask),
+            ],
+        )
+    }
+
+    fn composite_blend(
+        &self,
+        target: &wgpu::TextureView,
+        content: &wgpu::TextureView,
+        backdrop: &wgpu::TextureView,
+        mode: gpui::BlendMode,
+    ) -> wgpu::SubmissionIndex {
+        let pipeline = match mode {
+            gpui::BlendMode::Darken => &self.resources.pipelines.blend_darken,
+            gpui::BlendMode::Lighten => &self.resources.pipelines.blend_lighten,
+        };
+        self.draw_fullscreen(
+            pipeline,
+            target,
+            &[
+                wgpu::BindingResource::TextureView(content),
+                wgpu::BindingResource::TextureView(backdrop),
             ],
         )
     }
@@ -3030,6 +3078,106 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn headless_blend_modes_preserve_backdrop_and_foreground_order() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        for (mode, expected) in [
+            (gpui::BlendMode::Darken, [51, 102, 26, 255]),
+            (gpui::BlendMode::Lighten, [179, 153, 204, 255]),
+        ] {
+            let mut content = Scene::default();
+            content.insert_primitive(solid_quad(8., 0., 16., 24., gpui::rgb(0xb3661a)));
+            let mut scene = Scene::default();
+            scene.insert_primitive(solid_quad(0., 0., 32., 24., gpui::rgb(0x3399cc)));
+            scene.insert_blend(content, mode);
+            scene.insert_primitive(solid_quad(12., 0., 4., 8., gpui::rgb(0x00ff00)));
+            scene.finish();
+            let image = renderer.render_scene_to_image(&scene, device_size(32, 24))?;
+            assert_pixel(&image, 4, 12, [51, 153, 204, 255]);
+            assert_pixel(&image, 16, 12, expected);
+            assert_pixel(&image, 14, 4, [0, 255, 0, 255]);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn headless_blend_modes_compose_partial_alpha_once() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let size = device_size(16, 16);
+        for (mode, expected) in [
+            (gpui::BlendMode::Darken, [128, 32, 32, 191]),
+            (gpui::BlendMode::Lighten, [159, 64, 64, 191]),
+        ] {
+            let mut content = Scene::default();
+            content.insert_primitive(solid_quad(0., 0., 16., 16., gpui::red().opacity(0.5)));
+            let mut scene = Scene::default();
+            scene.insert_primitive(solid_quad(
+                0.,
+                0.,
+                16.,
+                16.,
+                gpui::rgb(0x808080).opacity(0.5),
+            ));
+            scene.insert_blend(content, mode);
+            scene.finish();
+            renderer.ensure_render_target(size)?;
+            let target = renderer
+                .render_target
+                .as_ref()
+                .expect("headless target")
+                .view
+                .clone();
+            renderer
+                .core
+                .render_frame(&scene, &target, size, false, wgpu::Color::TRANSPARENT)?;
+            let image = renderer.read_image()?;
+            renderer.check_gpu_errors()?;
+            assert_pixel(&image, 8, 8, expected);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn headless_blend_modes_keep_nested_alpha_masks_isolated() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let source = || {
+            let mut scene = Scene::default();
+            scene.insert_primitive(solid_quad(0., 0., 16., 16., gpui::red()));
+            scene
+        };
+        let mask = || {
+            let mut scene = Scene::default();
+            scene.insert_primitive(solid_quad(0., 0., 16., 16., gpui::black().opacity(0.5)));
+            scene
+        };
+        let mut blended_content = Scene::default();
+        blended_content.insert_blend(source(), gpui::BlendMode::Darken);
+        let mut masked = Scene::default();
+        masked.insert_primitive(solid_quad(0., 0., 16., 16., gpui::blue()));
+        masked.insert_alpha_mask(blended_content, mask());
+        masked.finish();
+        let image = renderer.render_scene_to_image(&masked, device_size(16, 16))?;
+        assert_pixel(&image, 8, 8, [128, 0, 128, 255]);
+
+        for (mode, expected) in [
+            (gpui::BlendMode::Darken, [0, 0, 128, 255]),
+            (gpui::BlendMode::Lighten, [128, 0, 255, 255]),
+        ] {
+            let mut masked_content = Scene::default();
+            masked_content.insert_alpha_mask(source(), mask());
+            let mut blended = Scene::default();
+            blended.insert_primitive(solid_quad(0., 0., 16., 16., gpui::blue()));
+            blended.insert_blend(masked_content, mode);
+            blended.finish();
+            let image = renderer.render_scene_to_image(&blended, device_size(16, 16))?;
+            assert_pixel(&image, 8, 8, expected);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn headless_renderer_draws_quads_with_distinct_colors() -> anyhow::Result<()> {
         let mut renderer = WgpuHeadlessRenderer::new()?;
         let mut scene = Scene::default();
@@ -3134,6 +3282,14 @@ mod tests {
     #[test]
     fn storage_buffer_shader_is_valid_wgsl() {
         validate_wgsl(STORAGE_BUFFER_SHADERS, naga::valid::Capabilities::empty());
+    }
+
+    #[test]
+    fn blend_shader_is_valid_wgsl() {
+        validate_wgsl(
+            include_str!("blend.wgsl"),
+            naga::valid::Capabilities::empty(),
+        );
     }
 
     #[test]

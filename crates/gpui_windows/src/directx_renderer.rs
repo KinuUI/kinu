@@ -86,6 +86,8 @@ struct DirectXResources {
 struct DirectXRenderPipelines {
     alpha_mask_vertex: ID3D11VertexShader,
     alpha_mask_fragment: ID3D11PixelShader,
+    blend_darken: ID3D11PixelShader,
+    blend_lighten: ID3D11PixelShader,
     alpha_mask_blend: ID3D11BlendState,
     backdrop_horizontal: ID3D11PixelShader,
     backdrop_vertical: ID3D11PixelShader,
@@ -379,6 +381,9 @@ impl DirectXRenderer {
             for pass in passes {
                 match pass {
                     ScenePass::Paint(segment) => self.render_scene(&segment, target)?,
+                    ScenePass::Blend { content, mode } => {
+                        self.render_blend(content, mode, target)?;
+                    }
                     ScenePass::AlphaMask { content, mask } => {
                         self.render_alpha_mask(content, mask, target)?;
                     }
@@ -471,6 +476,42 @@ impl DirectXRenderer {
             context.VSSetShader(&self.pipelines.alpha_mask_vertex, None);
             context.PSSetShader(&self.pipelines.alpha_mask_fragment, None);
             context.OMSetBlendState(&self.pipelines.alpha_mask_blend, None, u32::MAX);
+            context.PSSetShaderResources(2, Some(&sources));
+            context.Draw(3, 0);
+            context.PSSetShaderResources(2, Some(&[None, None]));
+        }
+        Ok(())
+    }
+
+    fn render_blend(
+        &mut self,
+        content: &Scene,
+        mode: BlendMode,
+        target: &Option<ID3D11RenderTargetView>,
+    ) -> Result<()> {
+        let devices = self.devices.as_ref().context("devices missing")?;
+        let context = devices.device_context.clone();
+        let (snapshot, backdrop_source) =
+            create_intermediate_texture(&devices.device, self.width, self.height)?;
+        unsafe {
+            let resource = target
+                .as_ref()
+                .context("blend render target missing")?
+                .GetResource()?;
+            context.OMSetRenderTargets(None, None);
+            context.CopyResource(&snapshot, &resource);
+        }
+        let sources = [self.render_mask_source(content)?, backdrop_source];
+        let fragment = match mode {
+            BlendMode::Darken => &self.pipelines.blend_darken,
+            BlendMode::Lighten => &self.pipelines.blend_lighten,
+        };
+        unsafe {
+            context.OMSetRenderTargets(Some(slice::from_ref(target)), None);
+            context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            context.VSSetShader(&self.pipelines.alpha_mask_vertex, None);
+            context.PSSetShader(fragment, None);
+            context.OMSetBlendState(None, None, u32::MAX);
             context.PSSetShaderResources(2, Some(&sources));
             context.Draw(3, 0);
             context.PSSetShaderResources(2, Some(&[None, None]));
@@ -1133,6 +1174,8 @@ impl DirectXRenderPipelines {
                 RawShaderBytes::new(module, ShaderTarget::Fragment)?.as_bytes(),
             )
         };
+        let blend_darken = backdrop_fragment(ShaderModule::BlendDarken)?;
+        let blend_lighten = backdrop_fragment(ShaderModule::BlendLighten)?;
         let backdrop_horizontal = backdrop_fragment(ShaderModule::BackdropHorizontal)?;
         let backdrop_vertical = backdrop_fragment(ShaderModule::BackdropVertical)?;
         let backdrop_apply = backdrop_fragment(ShaderModule::BackdropApply)?;
@@ -1194,6 +1237,8 @@ impl DirectXRenderPipelines {
         )?;
 
         Ok(Self {
+            blend_darken,
+            blend_lighten,
             alpha_mask_vertex,
             alpha_mask_fragment,
             alpha_mask_blend,
@@ -1910,6 +1955,8 @@ pub(crate) mod shader_resources {
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
     pub(crate) enum ShaderModule {
         AlphaMask,
+        BlendDarken,
+        BlendLighten,
         BackdropHorizontal,
         BackdropVertical,
         BackdropApply,
@@ -1966,6 +2013,14 @@ pub(crate) mod shader_resources {
                 ShaderModule::AlphaMask => match target {
                     ShaderTarget::Vertex => ALPHA_MASK_VERTEX_BYTES,
                     ShaderTarget::Fragment => ALPHA_MASK_FRAGMENT_BYTES,
+                },
+                ShaderModule::BlendDarken => match target {
+                    ShaderTarget::Vertex => BLEND_DARKEN_VERTEX_BYTES,
+                    ShaderTarget::Fragment => BLEND_DARKEN_FRAGMENT_BYTES,
+                },
+                ShaderModule::BlendLighten => match target {
+                    ShaderTarget::Vertex => BLEND_LIGHTEN_VERTEX_BYTES,
+                    ShaderTarget::Fragment => BLEND_LIGHTEN_FRAGMENT_BYTES,
                 },
                 ShaderModule::BackdropHorizontal => match target {
                     ShaderTarget::Vertex => BACKDROP_HORIZONTAL_VERTEX_BYTES,
@@ -2094,6 +2149,8 @@ pub(crate) mod shader_resources {
         pub fn as_str(self) -> &'static str {
             match self {
                 ShaderModule::AlphaMask => "alpha_mask",
+                ShaderModule::BlendDarken => "blend_darken",
+                ShaderModule::BlendLighten => "blend_lighten",
                 ShaderModule::BackdropHorizontal => "backdrop_horizontal",
                 ShaderModule::BackdropVertical => "backdrop_vertical",
                 ShaderModule::BackdropApply => "backdrop_apply",

@@ -20,6 +20,9 @@ pub struct Svg {
     external_path: Option<SharedString>,
     data: Option<Arc<[u8]>>,
     data_path: Option<SharedString>,
+    stroke_width: Option<f32>,
+    stroke_progress: Option<f32>,
+    stroke_direction: crate::SvgStrokeDirection,
 }
 
 /// Create a new SVG element.
@@ -32,10 +35,40 @@ pub fn svg() -> Svg {
         external_path: None,
         data: None,
         data_path: None,
+        stroke_width: None,
+        stroke_progress: None,
+        stroke_direction: crate::SvgStrokeDirection::Forward,
     }
 }
 
 impl Svg {
+    /// Overrides stroke width in the SVG's viewBox units without rewriting its asset.
+    pub fn stroke_width(mut self, width: f32) -> Self {
+        assert!(
+            width.is_finite() && width >= 0.,
+            "SVG stroke width must be finite and nonnegative: {width}"
+        );
+        self.stroke_width = Some(width);
+        self
+    }
+    /// Reveals this fraction of each visible stroked path, without raster-cache entries per frame.
+    /// Stroke-only SVGs with solid strokes are supported. Unsupported fills, gradients,
+    /// images, text, clipping, filters and dashed strokes report the asset path as an error.
+    pub fn stroke_progress(mut self, progress: f32) -> Self {
+        assert!(
+            progress.is_finite() && (0. ..=1.).contains(&progress),
+            "SVG stroke progress must be finite and between zero and one: {progress}"
+        );
+        self.stroke_progress = Some(progress);
+        self
+    }
+
+    /// Chooses which end of a path is revealed by `stroke_progress`.
+    pub fn stroke_direction(mut self, direction: crate::SvgStrokeDirection) -> Self {
+        self.stroke_direction = direction;
+        self
+    }
+
     /// Set the path to the SVG file for this element.
     pub fn path(mut self, path: impl Into<SharedString>) -> Self {
         self.path = Some(path.into());
@@ -149,12 +182,15 @@ impl Element for Svg {
                 let color = window.text_style().color;
                 if let Some((data, path)) = self.data.as_ref().zip(self.data_path.as_ref()) {
                     window
-                        .paint_svg(
+                        .paint_svg_with_stroke_progress(
                             bounds,
                             path.clone(),
                             Some(&**data),
                             transformation,
                             color,
+                            self.stroke_width,
+                            self.stroke_progress,
+                            self.stroke_direction,
                             cx,
                         )
                         .log_err();
@@ -166,18 +202,31 @@ impl Element for Svg {
                         return;
                     };
                     window
-                        .paint_svg(
+                        .paint_svg_with_stroke_progress(
                             bounds,
                             path.clone(),
                             Some(&bytes),
                             transformation,
                             color,
+                            self.stroke_width,
+                            self.stroke_progress,
+                            self.stroke_direction,
                             cx,
                         )
                         .log_err();
                 } else if let Some(path) = &self.path {
                     window
-                        .paint_svg(bounds, path.clone(), None, transformation, color, cx)
+                        .paint_svg_with_stroke_progress(
+                            bounds,
+                            path.clone(),
+                            None,
+                            transformation,
+                            color,
+                            self.stroke_width,
+                            self.stroke_progress,
+                            self.stroke_direction,
+                            cx,
+                        )
                         .log_err();
                 }
             },

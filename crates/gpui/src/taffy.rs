@@ -7,7 +7,7 @@ use crate::{
     },
 };
 use collections::{FxHashMap, FxHashSet};
-use std::{fmt::Debug, ops::Range};
+use std::{cell::Cell, fmt::Debug, ops::Range, rc::Rc};
 use taffy::{
     TaffyTree, TraversePartialTree as _,
     geometry::{Point as TaffyPoint, Rect as TaffyRect, Size as TaffySize},
@@ -28,10 +28,19 @@ type NodeMeasureFn = StackSafe<Box<MeasureFn>>;
 struct NodeContext {
     measure: NodeMeasureFn,
 }
+
+struct IntrinsicContainerQuery {
+    breakpoint: Pixels,
+    narrow: LayoutId,
+    wide: LayoutId,
+    selected_narrow: Rc<Cell<bool>>,
+}
 struct LayoutMaximumBaseline {
     style: taffy::Style,
     additional_maximum: Option<Size<Pixels>>,
     minimum: Size<Option<Pixels>>,
+    maximum: Size<Option<Pixels>>,
+    preferred: Size<Option<Pixels>>,
 }
 
 pub(crate) struct ScrollLayoutGeometry {
@@ -49,6 +58,8 @@ pub struct TaffyLayoutEngine {
     computed_layouts: FxHashSet<LayoutId>,
     maximum_baselines: FxHashMap<LayoutId, LayoutMaximumBaseline>,
     layout_bounds_scratch_space: Vec<LayoutId>,
+    intrinsic_queries: FxHashMap<LayoutId, IntrinsicContainerQuery>,
+    sticky_insets: FxHashMap<LayoutId, Edges<Length>>,
 }
 
 pub(crate) fn scroll_max_offset(
@@ -66,14 +77,13 @@ fn constrained_layout_style(
     additional_maximum: Option<Size<Pixels>>,
     scale_factor: f32,
 ) -> taffy::Style {
-    use taffy::style::{CompactLength, Dimension};
-    fn resolved(value: Dimension, containing: f32) -> Option<f32> {
-        match value.tag() {
-            CompactLength::AUTO_TAG => None,
-            CompactLength::LENGTH_TAG => Some(value.value().max(0.)),
-            CompactLength::PERCENT_TAG => Some((value.value() * containing).max(0.)),
-            tag => panic!("unsupported layout constraint tag {tag}"),
-        }
+    use taffy::style::LengthPercentageAuto;
+    fn resolved(value: LengthPercentageAuto, containing: f32) -> Option<f32> {
+        value
+            .resolve_to_option(containing, |_, _| {
+                panic!("GPUI does not emit calc() layout constraints")
+            })
+            .map(|value| value.max(0.))
     }
     fn smallest(left: Option<f32>, right: Option<f32>) -> Option<f32> {
         match (left, right) {
@@ -82,14 +92,14 @@ fn constrained_layout_style(
         }
     }
     fn axis(
-        user_min: Dimension,
-        user_max: Dimension,
+        user_min: LengthPercentageAuto,
+        user_max: LengthPercentageAuto,
         minimum: Option<Pixels>,
         maximum: Option<Pixels>,
         additional: Option<Pixels>,
         containing: Pixels,
         scale: f32,
-    ) -> (Dimension, Dimension) {
+    ) -> (LengthPercentageAuto, LengthPercentageAuto) {
         let containing = containing.0 * scale;
         let maximum = smallest(
             resolved(user_max, containing),
@@ -104,8 +114,8 @@ fn constrained_layout_style(
         }
         .map(|minimum| maximum.map_or(minimum, |maximum| minimum.min(maximum)));
         (
-            minimum.map_or(Dimension::auto(), Dimension::length),
-            maximum.map_or(Dimension::auto(), Dimension::length),
+            minimum.map_or(LengthPercentageAuto::auto(), LengthPercentageAuto::length),
+            maximum.map_or(LengthPercentageAuto::auto(), LengthPercentageAuto::length),
         )
     }
     let containing = constraints.containing_block;
@@ -151,6 +161,25 @@ fn constrained_layout_style(
     style
 }
 
+fn preferred_layout_style(
+    mut style: taffy::Style,
+    preferred: Size<Option<Pixels>>,
+    scale_factor: f32,
+) -> taffy::Style {
+    use taffy::style::{CompactLength, Dimension};
+    for (dimension, preferred) in [
+        (&mut style.size.width, preferred.width),
+        (&mut style.size.height, preferred.height),
+    ] {
+        if dimension.tag() == CompactLength::AUTO_TAG {
+            if let Some(preferred) = preferred {
+                *dimension = Dimension::length(round_to_device_pixel(preferred.0, scale_factor));
+            }
+        }
+    }
+    style
+}
+
 fn nonnegative_layout_maximum(maximum: Size<Pixels>) -> Size<Pixels> {
     assert!(
         maximum.width.0.is_finite() && maximum.height.0.is_finite(),
@@ -190,6 +219,8 @@ impl TaffyLayoutEngine {
             computed_layouts: FxHashSet::default(),
             maximum_baselines: FxHashMap::default(),
             layout_bounds_scratch_space: Vec::new(),
+            intrinsic_queries: FxHashMap::default(),
+            sticky_insets: FxHashMap::default(),
         }
     }
 
@@ -199,6 +230,31 @@ impl TaffyLayoutEngine {
         self.absolute_outer_origins.clear();
         self.computed_layouts.clear();
         self.maximum_baselines.clear();
+        self.intrinsic_queries.clear();
+        self.sticky_insets.clear();
+    }
+
+    pub(crate) fn register_intrinsic_container_query(
+        &mut self,
+        layout: LayoutId,
+        breakpoint: Pixels,
+        narrow: LayoutId,
+        wide: LayoutId,
+        selected_narrow: Rc<Cell<bool>>,
+    ) {
+        assert!(
+            breakpoint.0.is_finite() && breakpoint >= Pixels::ZERO,
+            "intrinsic container query breakpoint must be finite and nonnegative: {breakpoint:?}"
+        );
+        self.intrinsic_queries.insert(
+            layout,
+            IntrinsicContainerQuery {
+                breakpoint,
+                narrow,
+                wide,
+                selected_narrow,
+            },
+        );
     }
 
     pub fn request_layout(
@@ -210,7 +266,7 @@ impl TaffyLayoutEngine {
     ) -> LayoutId {
         let taffy_style = style.to_taffy(rem_size, scale_factor);
 
-        if children.is_empty() {
+        let layout: LayoutId = if children.is_empty() {
             self.taffy
                 .new_leaf(taffy_style)
                 .expect(EXPECT_MESSAGE)
@@ -221,7 +277,16 @@ impl TaffyLayoutEngine {
                 .new_with_children(taffy_style, LayoutId::to_taffy_slice(children))
                 .expect(EXPECT_MESSAGE)
                 .into()
+        };
+        for child in children {
+            if self.absolute_layout_bounds.contains_key(child) {
+                self.invalidate_bounds(*child);
+            }
         }
+        if style.position == crate::Position::Sticky {
+            self.sticky_insets.insert(layout, style.inset);
+        }
+        layout
     }
 
     pub fn request_measured_layout(
@@ -242,10 +307,87 @@ impl TaffyLayoutEngine {
         #[cfg(feature = "stacker")]
         let measure = StackSafe::new(measure);
 
-        self.taffy
+        let layout: LayoutId = self
+            .taffy
             .new_leaf_with_context(taffy_style, NodeContext { measure })
             .expect(EXPECT_MESSAGE)
-            .into()
+            .into();
+        if style.position == crate::Position::Sticky {
+            self.sticky_insets.insert(layout, style.inset);
+        }
+        layout
+    }
+
+    pub(crate) fn is_sticky(&self, id: LayoutId) -> bool {
+        self.sticky_insets.contains_key(&id)
+    }
+
+    pub(crate) fn sticky_geometry(
+        &mut self,
+        id: LayoutId,
+        scale_factor: f32,
+    ) -> Option<(Edges<Length>, Bounds<Pixels>)> {
+        let insets = self.sticky_insets.get(&id)?.clone();
+        let parent = LayoutId(self.taffy.parent(id.0)?);
+        let geometry = self.scroll_layout_geometry(parent, scale_factor);
+        let layout = self.taffy.layout(parent.0).expect(EXPECT_MESSAGE);
+        let overflow = self.taffy.style(parent.0).expect(EXPECT_MESSAGE).overflow;
+        let mut bounds = geometry.bounds;
+        let leading = point(
+            Pixels((layout.border.left + layout.padding.left) / scale_factor),
+            Pixels((layout.border.top + layout.padding.top) / scale_factor),
+        );
+        bounds.origin += leading;
+        bounds.size = size(
+            Pixels((layout.content_box_width() / scale_factor).max(0.)),
+            Pixels((layout.content_box_height() / scale_factor).max(0.)),
+        );
+        let end = geometry
+            .children
+            .iter()
+            .fold(bounds.bottom_right(), |end, child| {
+                end.max(&child.bottom_right())
+            });
+        if matches!(
+            overflow.x,
+            taffy::Overflow::Scroll | taffy::Overflow::Hidden
+        ) {
+            bounds.size.width = end.x - bounds.origin.x;
+        }
+        if matches!(
+            overflow.y,
+            taffy::Overflow::Scroll | taffy::Overflow::Hidden
+        ) {
+            bounds.size.height = end.y - bounds.origin.y;
+        }
+        let own_bounds = self.layout_bounds(id, scale_factor);
+        let margins = self.taffy.layout(id.0).expect(EXPECT_MESSAGE).margin;
+        let margin = Edges {
+            top: Pixels(margins.top / scale_factor),
+            right: Pixels(margins.right / scale_factor),
+            bottom: Pixels(margins.bottom / scale_factor),
+            left: Pixels(margins.left / scale_factor),
+        };
+        // CSS Position 3's position box uses margins reduced at a containing-block edge.
+        // Return border-box limits so the visual sticky solver need not reconstruct margins.
+        let effective = Edges {
+            top: margin.top.min(own_bounds.top() - margin.top - bounds.top()),
+            right: margin
+                .right
+                .min(bounds.right() - own_bounds.right() - margin.right),
+            bottom: margin
+                .bottom
+                .min(bounds.bottom() - own_bounds.bottom() - margin.bottom),
+            left: margin
+                .left
+                .min(own_bounds.left() - margin.left - bounds.left()),
+        };
+        bounds.origin += point(effective.left, effective.top);
+        bounds.size.width =
+            (bounds.size.width - effective.left - effective.right).max(Pixels::ZERO);
+        bounds.size.height =
+            (bounds.size.height - effective.top - effective.bottom).max(Pixels::ZERO);
+        Some((insets, bounds))
     }
 
     /// Treats any `auto` dimension of the given node's style as filling `size`.
@@ -278,6 +420,18 @@ impl TaffyLayoutEngine {
         self.taffy.set_style(id.0, style).expect(EXPECT_MESSAGE);
     }
 
+    fn layout_maximum_baseline(&mut self, id: LayoutId) -> &mut LayoutMaximumBaseline {
+        self.maximum_baselines
+            .entry(id)
+            .or_insert_with(|| LayoutMaximumBaseline {
+                style: self.taffy.style(id.0).expect(EXPECT_MESSAGE).clone(),
+                additional_maximum: None,
+                minimum: size(None, None),
+                maximum: size(None, None),
+                preferred: size(None, None),
+            })
+    }
+
     /// Adds a hard border-box limit without relaxing an existing maximum.
     /// Percentage constraints resolve against this definite containing block.
     /// Minimum dimensions are capped too, so the hard limit wins conflicts.
@@ -285,14 +439,7 @@ impl TaffyLayoutEngine {
         let style = self.taffy.style(id.0).expect(EXPECT_MESSAGE).clone();
         let style = limited_layout_style(style, maximum, maximum, scale_factor);
         // Capture the original relative style before any hard cap resolves it.
-        let baseline = self
-            .maximum_baselines
-            .entry(id)
-            .or_insert_with(|| LayoutMaximumBaseline {
-                style: self.taffy.style(id.0).expect(EXPECT_MESSAGE).clone(),
-                additional_maximum: None,
-                minimum: size(None, None),
-            });
+        let baseline = self.layout_maximum_baseline(id);
         let maximum = nonnegative_layout_maximum(maximum);
         baseline.additional_maximum = Some(match baseline.additional_maximum {
             Some(previous) => size(
@@ -335,23 +482,41 @@ impl TaffyLayoutEngine {
         constraints: LayoutConstraints,
         scale_factor: f32,
     ) {
-        let baseline = self
-            .maximum_baselines
-            .entry(id)
-            .or_insert_with(|| LayoutMaximumBaseline {
-                style: self.taffy.style(id.0).expect(EXPECT_MESSAGE).clone(),
-                additional_maximum: None,
-                minimum: size(None, None),
-            });
+        let baseline = self.layout_maximum_baseline(id);
         let style = constrained_layout_style(
-            baseline.style.clone(),
+            preferred_layout_style(baseline.style.clone(), baseline.preferred, scale_factor),
             constraints,
             baseline.additional_maximum,
             scale_factor,
         );
         baseline.minimum = constraints.minimum;
+        baseline.maximum = constraints.maximum;
         self.taffy.set_style(id.0, style).expect(EXPECT_MESSAGE);
         self.invalidate_bounds(id);
+    }
+
+    /// Replaces preferred dimensions for user-auto axes while retaining all bounds.
+    pub fn set_layout_preferred_size(
+        &mut self,
+        id: LayoutId,
+        preferred: Size<Option<Pixels>>,
+        containing_block: Size<Pixels>,
+        scale_factor: f32,
+    ) {
+        for value in [preferred.width, preferred.height].into_iter().flatten() {
+            assert!(
+                value.0.is_finite() && value.0 >= 0.,
+                "layout preferred size must be finite and nonnegative: {preferred:?}"
+            );
+        }
+        let baseline = self.layout_maximum_baseline(id);
+        baseline.preferred = preferred;
+        let constraints = LayoutConstraints {
+            minimum: baseline.minimum,
+            maximum: baseline.maximum,
+            containing_block,
+        };
+        self.set_layout_constraints(id, constraints, scale_factor);
     }
 
     /// Computes the same scroll range as an ordinary Div, before prepaint.
@@ -502,39 +667,101 @@ impl TaffyLayoutEngine {
             transform(available_space.height),
         );
 
-        self.taffy
-            .compute_layout_with_measure(
-                id.into(),
-                available_space.into(),
-                |known_dimensions, available_space, _id, node_context, _style| {
-                    let Some(node_context) = node_context else {
-                        return taffy::geometry::Size::default();
-                    };
+        let query_pass_limit = self.intrinsic_queries.len() + 1;
+        for pass in 0..=query_pass_limit {
+            self.taffy
+                .compute_layout_with_measure(
+                    id.into(),
+                    available_space.into(),
+                    |inputs, _id, node_context, style| {
+                        taffy::compute_leaf_layout(
+                            inputs,
+                            style,
+                            |_, _| panic!("GPUI does not emit calc() layout lengths"),
+                            |known_dimensions, available_space| {
+                                let Some(node_context) = node_context else {
+                                    return taffy::geometry::Size::default();
+                                };
 
-                    let known_dimensions = Size {
-                        width: known_dimensions.width.map(|e| Pixels(e / scale_factor)),
-                        height: known_dimensions.height.map(|e| Pixels(e / scale_factor)),
-                    };
+                                let known_dimensions = Size {
+                                    width: known_dimensions.width.map(|e| Pixels(e / scale_factor)),
+                                    height: known_dimensions
+                                        .height
+                                        .map(|e| Pixels(e / scale_factor)),
+                                };
 
-                    let available_space: Size<AvailableSpace> = available_space.into();
-                    let untransform = |ev: AvailableSpace| match ev {
-                        AvailableSpace::Definite(pixels) => {
-                            AvailableSpace::Definite(Pixels(pixels.0 / scale_factor))
-                        }
-                        AvailableSpace::MinContent => AvailableSpace::MinContent,
-                        AvailableSpace::MaxContent => AvailableSpace::MaxContent,
-                    };
-                    let available_space = size(
-                        untransform(available_space.width),
-                        untransform(available_space.height),
-                    );
+                                let available_space: Size<AvailableSpace> = available_space.into();
+                                let untransform = |ev: AvailableSpace| match ev {
+                                    AvailableSpace::Definite(pixels) => {
+                                        AvailableSpace::Definite(Pixels(pixels.0 / scale_factor))
+                                    }
+                                    AvailableSpace::MinContent => AvailableSpace::MinContent,
+                                    AvailableSpace::MaxContent => AvailableSpace::MaxContent,
+                                };
+                                let available_space = size(
+                                    untransform(available_space.width),
+                                    untransform(available_space.height),
+                                );
 
-                    let measured_size: Size<Pixels> =
-                        (node_context.measure)(known_dimensions, available_space, window, cx);
-                    snap_measured_size_to_device_pixels(measured_size, scale_factor).into()
-                },
-            )
-            .expect(EXPECT_MESSAGE);
+                                let measured_size: Size<Pixels> = (node_context.measure)(
+                                    known_dimensions,
+                                    available_space,
+                                    window,
+                                    cx,
+                                );
+                                snap_measured_size_to_device_pixels(measured_size, scale_factor)
+                                    .into()
+                            },
+                        )
+                    },
+                )
+                .expect(EXPECT_MESSAGE);
+
+            if !self.resolve_intrinsic_queries(id, scale_factor) {
+                return;
+            }
+            self.invalidate_bounds(id);
+            assert!(
+                pass < query_pass_limit,
+                "intrinsic container queries did not converge; queried width must not depend on a selected child's intrinsic width"
+            );
+        }
+    }
+
+    fn resolve_intrinsic_queries(&mut self, id: LayoutId, scale_factor: f32) -> bool {
+        let mut changed = false;
+        for (query_id, query) in &self.intrinsic_queries {
+            // Inactive alternatives and other independently laid out roots do not query.
+            let mut ancestor = Some(query_id.0);
+            let mut contained = false;
+            while let Some(current) = ancestor {
+                if current == id.0 {
+                    contained = true;
+                    break;
+                }
+                ancestor = self.taffy.parent(current);
+            }
+            if !contained {
+                continue;
+            }
+            let width = self
+                .taffy
+                .layout(query_id.0)
+                .expect(EXPECT_MESSAGE)
+                .size
+                .width
+                / scale_factor;
+            let narrow = width < query.breakpoint.0;
+            if narrow != query.selected_narrow.get() {
+                let child = if narrow { query.narrow } else { query.wide };
+                self.taffy
+                    .set_children(query_id.0, &[child.0])
+                    .expect(EXPECT_MESSAGE);
+                query.selected_narrow.set(narrow);
+                changed = true;
+            }
+        }
+        changed
     }
 
     // Pixel snapping
@@ -721,21 +948,27 @@ impl ToTaffy<taffy::style::Style> for Style {
 
         fn to_grid_repeat<T: taffy::style::CheapCloneStr>(
             unit: &Option<GridTemplate>,
+            fraction: Option<f32>,
         ) -> Vec<taffy::GridTemplateComponent<T>> {
+            let fraction = fraction.unwrap_or(1.);
+            assert!(
+                fraction.is_finite() && fraction >= 0.,
+                "grid track fraction must be finite and nonnegative: {fraction}"
+            );
             unit.map(|template| {
                 match template.min_size {
                     // grid-template-*: repeat(<number>, minmax(0, 1fr));
                     crate::GridTemplateMinSize::Zero => {
                         vec![repeat(
                             template.repeat,
-                            vec![minmax(length(0.0_f32), fr(1.0_f32))],
+                            vec![minmax(length(0.0_f32), fr(fraction))],
                         )]
                     }
                     // grid-template-*: repeat(<number>, minmax(min-content, 1fr));
                     crate::GridTemplateMinSize::MinContent => {
                         vec![repeat(
                             template.repeat,
-                            vec![minmax(min_content(), fr(1.0_f32))],
+                            vec![minmax(min_content(), fr(fraction))],
                         )]
                     }
                     // grid-template-*: repeat(<number>, minmax(0, max-content))
@@ -755,7 +988,16 @@ impl ToTaffy<taffy::style::Style> for Style {
             overflow: self.overflow.into(),
             scrollbar_width: self.scrollbar_width.to_taffy(rem_size, scale_factor),
             position: self.position.into(),
-            inset: self.inset.to_taffy(rem_size, scale_factor),
+            inset: if self.position == crate::Position::Sticky {
+                taffy::geometry::Rect {
+                    top: taffy::style::LengthPercentageAuto::auto(),
+                    right: taffy::style::LengthPercentageAuto::auto(),
+                    bottom: taffy::style::LengthPercentageAuto::auto(),
+                    left: taffy::style::LengthPercentageAuto::auto(),
+                }
+            } else {
+                self.inset.to_taffy(rem_size, scale_factor)
+            },
             size: self.size.to_taffy(rem_size, scale_factor),
             min_size: self.min_size.to_taffy(rem_size, scale_factor),
             max_size: self.max_size.to_taffy(rem_size, scale_factor),
@@ -773,8 +1015,8 @@ impl ToTaffy<taffy::style::Style> for Style {
             flex_basis: self.flex_basis.to_taffy(rem_size, scale_factor),
             flex_grow: self.flex_grow,
             flex_shrink: self.flex_shrink,
-            grid_template_rows: to_grid_repeat(&self.grid_rows),
-            grid_template_columns: to_grid_repeat(&self.grid_cols),
+            grid_template_rows: to_grid_repeat(&self.grid_rows, self.grid_row_fraction),
+            grid_template_columns: to_grid_repeat(&self.grid_cols, None),
             grid_row: self
                 .grid_location
                 .as_ref()
@@ -1017,44 +1259,542 @@ mod tests {
     use super::*;
 
     #[test]
+    fn measured_child_bounds_follow_the_first_layout_of_its_new_parent() {
+        for scale in [1., 2.] {
+            let mut engine=TaffyLayoutEngine::new();
+            let child=engine.request_layout(Style {
+                size:size(crate::relative(1.).into(),Pixels(20.).into()),
+                ..Style::default()
+            },Pixels(16.),scale,&[]);
+            engine.taffy.compute_layout(child.0,taffy::geometry::Size {
+                width:taffy::style::AvailableSpace::Definite(100.*scale),
+                height:taffy::style::AvailableSpace::MaxContent,
+            }).unwrap();
+            let measured=engine.layout_bounds(child,scale);
+            assert_eq!(measured.size.width,Pixels(100.));
+            let parent=engine.request_layout(Style {
+                display:crate::Display::Block,
+                size:size(Pixels(200.).into(),Pixels(50.).into()),
+                padding:Edges::all(Pixels(10.).into()),
+                ..Style::default()
+            },Pixels(16.),scale,&[child]);
+            engine.taffy.compute_layout(parent.0,taffy::geometry::Size {
+                width:taffy::style::AvailableSpace::Definite(200.*scale),
+                height:taffy::style::AvailableSpace::MaxContent,
+            }).unwrap();
+            let actual=engine.layout_bounds(child,scale);
+            assert_eq!(actual.origin,point(Pixels(10.),Pixels(10.)),"A reused measurement must follow the new parent's padding at scale {scale}");
+            assert_eq!(actual.size.width,Pixels(180.),"A percentage child must use the final parent width at scale {scale}");
+        }
+    }
+
+    fn compute_intrinsic_layout(
+        engine: &mut TaffyLayoutEngine,
+        root: LayoutId,
+        width: f32,
+        scale: f32,
+    ) {
+        let available = taffy::geometry::Size {
+            width: taffy::style::AvailableSpace::Definite(width * scale),
+            height: taffy::style::AvailableSpace::MaxContent,
+        };
+        for _ in 0..=engine.intrinsic_queries.len() + 1 {
+            engine.taffy.compute_layout(root.0, available).unwrap();
+            if !engine.resolve_intrinsic_queries(root, scale) {
+                engine.invalidate_bounds(root);
+                return;
+            }
+        }
+        panic!("test query did not converge");
+    }
+
+    #[test]
+    fn grid_fraction_uses_current_intrinsic_height_and_preserves_legacy_template() {
+        use crate::Styled;
+        for style in [
+            crate::div()
+                .grid_rows_fraction(1, 0.5)
+                .grid_rows(2)
+                .style()
+                .clone(),
+            crate::div()
+                .grid_rows_fraction(1, 0.5)
+                .grid_rows_min_content(2)
+                .style()
+                .clone(),
+            crate::div()
+                .grid_rows_fraction(1, 0.5)
+                .grid_rows_max_content(2)
+                .style()
+                .clone(),
+        ] {
+            assert_eq!(style.grid_row_fraction, Some(1.));
+            assert_eq!(style.grid_rows.as_ref().unwrap().repeat, 2);
+        }
+        for scale in [1., 2.] {
+            for (fraction, natural_height) in [(0., 100.), (0.5, 100.), (1., 100.), (0.5, 160.)] {
+                let mut engine = TaffyLayoutEngine::new();
+                let child = engine.request_layout(
+                    Style {
+                        size: size(Length::Auto, Pixels(natural_height).into()),
+                        min_size: size(Length::Auto, Pixels::ZERO.into()),
+                        ..Style::default()
+                    },
+                    Pixels(16.),
+                    scale,
+                    &[],
+                );
+                let root = engine.request_layout(
+                    Style {
+                        display: crate::Display::Grid,
+                        size: size(Pixels(300.).into(), Length::Auto),
+                        grid_rows: Some(GridTemplate {
+                            repeat: 1,
+                            min_size: crate::GridTemplateMinSize::Zero,
+                        }),
+                        grid_row_fraction: Some(fraction),
+                        ..Style::default()
+                    },
+                    Pixels(16.),
+                    scale,
+                    &[child],
+                );
+                compute_intrinsic_layout(&mut engine, root, 300., scale);
+                assert_eq!(
+                    engine.layout_bounds(root, scale).size.height,
+                    Pixels(natural_height * fraction)
+                );
+            }
+            let legacy = Style {
+                grid_rows: Some(GridTemplate {
+                    repeat: 1,
+                    min_size: crate::GridTemplateMinSize::Zero,
+                }),
+                ..Style::default()
+            };
+            let explicit = Style {
+                grid_row_fraction: Some(1.),
+                ..legacy.clone()
+            };
+            let legacy: taffy::Style = legacy.to_taffy(Pixels(16.), scale);
+            let explicit: taffy::Style = explicit.to_taffy(Pixels(16.), scale);
+            assert_eq!(legacy.grid_template_rows, explicit.grid_template_rows);
+        }
+    }
+
+    #[test]
+    fn intrinsic_width_query_reflows_parent_height_in_the_same_layout_at_both_scales() {
+        for scale in [1., 2.] {
+            let mut engine = TaffyLayoutEngine::new();
+            let narrow = engine.request_layout(
+                Style {
+                    size: size(Length::Auto, Pixels(80.).into()),
+                    ..Style::default()
+                },
+                Pixels(16.),
+                scale,
+                &[],
+            );
+            let wide = engine.request_layout(
+                Style {
+                    size: size(Length::Auto, Pixels(40.).into()),
+                    ..Style::default()
+                },
+                Pixels(16.),
+                scale,
+                &[],
+            );
+            let query = engine.request_layout(
+                Style {
+                    size: size(crate::relative(1.).into(), Length::Auto),
+                    ..Style::default()
+                },
+                Pixels(16.),
+                scale,
+                &[wide],
+            );
+            let selected = Rc::new(Cell::new(false));
+            engine.register_intrinsic_container_query(
+                query,
+                Pixels(384.),
+                narrow,
+                wide,
+                selected.clone(),
+            );
+            let sibling = engine.request_layout(
+                Style {
+                    size: size(Length::Auto, Pixels(20.).into()),
+                    ..Style::default()
+                },
+                Pixels(16.),
+                scale,
+                &[],
+            );
+            let parent = engine.request_layout(
+                Style {
+                    flex_direction: crate::FlexDirection::Column,
+                    size: size(crate::relative(1.).into(), Length::Auto),
+                    ..Style::default()
+                },
+                Pixels(16.),
+                scale,
+                &[query, sibling],
+            );
+            for (width, height, is_narrow) in [
+                (500., 60., false),
+                (300., 100., true),
+                (384., 60., false),
+                (383., 100., true),
+            ] {
+                compute_intrinsic_layout(&mut engine, parent, width, scale);
+                assert_eq!(
+                    engine.layout_bounds(parent, scale).size.height,
+                    Pixels(height)
+                );
+                assert_eq!(
+                    engine.layout_bounds(sibling, scale).origin.y,
+                    Pixels(height - 20.)
+                );
+                assert_eq!(selected.get(), is_narrow);
+                assert_eq!(
+                    engine.taffy.children(query.0).unwrap(),
+                    vec![if is_narrow { narrow.0 } else { wide.0 }]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sticky_insets_do_not_shift_flow_and_parent_geometry_includes_scroll_content() {
+        for scale in [1., 2.] {
+            let mut engine = TaffyLayoutEngine::new();
+            let insets = Edges {
+                top: crate::rems(1.).into(),
+                left: crate::relative(0.1).into(),
+                right: Length::Auto,
+                bottom: Length::Auto,
+            };
+            let sticky = engine.request_layout(
+                Style {
+                    position: crate::Position::Sticky,
+                    inset: insets.clone(),
+                    size: size(Pixels(100.).into(), Pixels(30.).into()),
+                    flex_shrink: 0.,
+                    ..Style::default()
+                },
+                Pixels(16.),
+                scale,
+                &[],
+            );
+            let sibling = engine.request_layout(
+                Style {
+                    size: size(Pixels(100.).into(), Pixels(170.).into()),
+                    flex_shrink: 0.,
+                    ..Style::default()
+                },
+                Pixels(16.),
+                scale,
+                &[],
+            );
+            let parent = engine.request_layout(
+                Style {
+                    flex_direction: crate::FlexDirection::Column,
+                    overflow: point(crate::Overflow::Hidden, crate::Overflow::Scroll),
+                    size: size(Pixels(100.).into(), Pixels(80.).into()),
+                    ..Style::default()
+                },
+                Pixels(16.),
+                scale,
+                &[sticky, sibling],
+            );
+            compute_intrinsic_layout(&mut engine, parent, 100., scale);
+            assert_eq!(engine.layout_bounds(sticky, scale).origin, Point::default());
+            assert_eq!(engine.layout_bounds(sibling, scale).origin.y, Pixels(30.));
+            let (stored, bounds) = engine.sticky_geometry(sticky, scale).unwrap();
+            assert_eq!(stored, insets);
+            assert_eq!(bounds.size, size(Pixels(100.), Pixels(200.)));
+            engine.clear();
+            assert!(engine.sticky_insets.is_empty());
+        }
+    }
+
+    #[test]
+    fn sticky_containing_box_excludes_border_padding_and_does_not_expand_clipped_overflow() {
+        for scale in [1., 2.] {
+            for overflow in [
+                crate::Overflow::Scroll,
+                crate::Overflow::Hidden,
+                crate::Overflow::Clip,
+            ] {
+                let mut engine = TaffyLayoutEngine::new();
+                let sticky = engine.request_layout(
+                    Style {
+                        position: crate::Position::Sticky,
+                        size: size(Pixels(100.).into(), Pixels(30.).into()),
+                        flex_shrink: 0.,
+                        ..Style::default()
+                    },
+                    Pixels(16.),
+                    scale,
+                    &[],
+                );
+                let sibling = engine.request_layout(
+                    Style {
+                        size: size(Pixels(100.).into(), Pixels(170.).into()),
+                        flex_shrink: 0.,
+                        ..Style::default()
+                    },
+                    Pixels(16.),
+                    scale,
+                    &[],
+                );
+                let parent = engine.request_layout(
+                    Style {
+                        flex_direction: crate::FlexDirection::Column,
+                        size: size(Pixels(144.).into(), Pixels(80.).into()),
+                        padding: Edges::all(Pixels(10.).into()),
+                        border_widths: Edges::all(Pixels(2.).into()),
+                        overflow: point(overflow, overflow),
+                        ..Style::default()
+                    },
+                    Pixels(16.),
+                    scale,
+                    &[sticky, sibling],
+                );
+                compute_intrinsic_layout(&mut engine, parent, 144., scale);
+                let (_, bounds) = engine.sticky_geometry(sticky, scale).unwrap();
+                assert_eq!(bounds.origin, point(Pixels(12.), Pixels(12.)));
+                assert_eq!(bounds.size.width, Pixels(120.));
+                assert_eq!(
+                    bounds.size.height,
+                    Pixels(if overflow == crate::Overflow::Clip {
+                        56.
+                    } else {
+                        200.
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sticky_position_box_uses_effective_margins_for_padded_parent_release() {
+        for scale in [1., 2.] {
+            let mut engine = TaffyLayoutEngine::new();
+            let sticky = engine.request_layout(
+                Style {
+                    position: crate::Position::Sticky,
+                    size: size(Pixels(100.).into(), Pixels(30.).into()),
+                    margin: Edges {
+                        top: Pixels(10.).into(),
+                        right: Pixels(8.).into(),
+                        bottom: Pixels(20.).into(),
+                        left: Pixels(-5.).into(),
+                    },
+                    flex_shrink: 0.,
+                    ..Style::default()
+                },
+                Pixels(16.),
+                scale,
+                &[],
+            );
+            let parent = engine.request_layout(
+                Style {
+                    size: size(Pixels(144.).into(), Pixels(200.).into()),
+                    padding: Edges::all(Pixels(10.).into()),
+                    border_widths: Edges::all(Pixels(2.).into()),
+                    ..Style::default()
+                },
+                Pixels(16.),
+                scale,
+                &[sticky],
+            );
+            compute_intrinsic_layout(&mut engine, parent, 144., scale);
+            let (_, limits) = engine.sticky_geometry(sticky, scale).unwrap();
+            assert_eq!(limits.origin, point(Pixels(7.), Pixels(12.)));
+            assert_eq!(limits.right(), Pixels(124.));
+            assert_eq!(limits.bottom(), Pixels(168.));
+            assert_eq!(
+                limits.bottom() - engine.layout_bounds(sticky, scale).size.height,
+                Pixels(138.),
+                "bottom release excludes parent padding and the effective trailing margin"
+            );
+        }
+    }
+
+    #[test]
+    fn intrinsic_flex_chip_contains_fixed_children_in_raw_taffy() {
+        use taffy::prelude::*;
+        let mut tree = TaffyTree::<()>::new();
+        let label = tree
+            .new_leaf(Style {
+                size: Size {
+                    width: length(50.),
+                    height: length(16.),
+                },
+                ..Default::default()
+            })
+            .unwrap();
+        let action = tree
+            .new_leaf(Style {
+                size: Size {
+                    width: length(24.),
+                    height: length(24.),
+                },
+                flex_shrink: 0.,
+                margin: Rect {
+                    left: length(-4.),
+                    right: length(0.),
+                    top: length(0.),
+                    bottom: length(0.),
+                },
+                ..Default::default()
+            })
+            .unwrap();
+        let chip = tree
+            .new_with_children(
+                Style {
+                    display: Display::Flex,
+                    size: Size {
+                        width: auto(),
+                        height: length(21.),
+                    },
+                    flex_shrink: 0.,
+                    gap: Size {
+                        width: length(4.),
+                        height: length(4.),
+                    },
+                    padding: Rect {
+                        left: length(6.),
+                        right: length(0.),
+                        top: length(0.),
+                        bottom: length(0.),
+                    },
+                    align_items: Some(AlignItems::CENTER),
+                    justify_content: Some(JustifyContent::CENTER),
+                    ..Default::default()
+                },
+                &[label, action],
+            )
+            .unwrap();
+        let input = tree
+            .new_leaf(Style {
+                size: Size {
+                    width: auto(),
+                    height: length(28.),
+                },
+                min_size: Size {
+                    width: length(0.),
+                    height: auto(),
+                },
+                flex_grow: 1.,
+                flex_shrink: 1.,
+                flex_basis: percent(0.),
+                ..Default::default()
+            })
+            .unwrap();
+        let root = tree
+            .new_with_children(
+                Style {
+                    display: Display::Flex,
+                    size: Size {
+                        width: length(320.),
+                        height: auto(),
+                    },
+                    min_size: Size {
+                        width: auto(),
+                        height: length(32.),
+                    },
+                    flex_wrap: FlexWrap::Wrap,
+                    align_items: Some(AlignItems::CENTER),
+                    gap: Size {
+                        width: length(4.),
+                        height: length(4.),
+                    },
+                    padding: Rect {
+                        left: length(4.),
+                        right: length(4.),
+                        top: length(4.),
+                        bottom: length(4.),
+                    },
+                    ..Default::default()
+                },
+                &[chip, input],
+            )
+            .unwrap();
+        tree.compute_layout(
+            root,
+            Size {
+                width: AvailableSpace::Definite(320.),
+                height: AvailableSpace::Definite(200.),
+            },
+        )
+        .unwrap();
+        let chip = tree.layout(chip).unwrap();
+        let input = tree.layout(input).unwrap();
+        assert!(chip.size.width >= 80., "chip={chip:?}");
+        assert!(input.location.x >= chip.location.x + chip.size.width);
+    }
+    #[test]
     fn hard_layout_limits_preserve_tighter_and_relative_maximums_at_display_scale() {
         let mut engine = TaffyLayoutEngine::new();
         let id = engine.request_layout(Style::default(), Pixels(16.), 2., &[]);
         let mut style = engine.taffy.style(id.0).unwrap().clone();
-        style.max_size.width = taffy::Dimension::percent(0.5);
-        style.max_size.height = taffy::Dimension::length(60.);
-        style.min_size.height = taffy::Dimension::length(200.);
+        style.max_size.width = taffy::style::LengthPercentageAuto::percent(0.5);
+        style.max_size.height = taffy::style::LengthPercentageAuto::length(60.);
+        style.min_size.height = taffy::style::LengthPercentageAuto::length(200.);
         engine.taffy.set_style(id.0, style).unwrap();
         engine.constrain_layout(id, crate::size(Pixels(100.), Pixels(50.)), 2.);
         let style = engine.taffy.style(id.0).unwrap();
-        assert_eq!(style.max_size.width, taffy::Dimension::length(100.));
-        assert_eq!(style.max_size.height, taffy::Dimension::length(60.));
-        assert_eq!(style.min_size.height, taffy::Dimension::length(60.));
+        assert_eq!(
+            style.max_size.width,
+            taffy::style::LengthPercentageAuto::length(100.)
+        );
+        assert_eq!(
+            style.max_size.height,
+            taffy::style::LengthPercentageAuto::length(60.)
+        );
+        assert_eq!(
+            style.min_size.height,
+            taffy::style::LengthPercentageAuto::length(60.)
+        );
     }
 
     #[test]
     fn atomic_layout_bounds_preserve_scaled_user_limits_and_signed_zero() {
         let mut style = taffy::Style::default();
-        style.min_size.width = taffy::Dimension::percent(0.2);
-        style.max_size.width = taffy::Dimension::percent(0.5);
+        style.min_size.width = taffy::style::LengthPercentageAuto::percent(0.2);
+        style.max_size.width = taffy::style::LengthPercentageAuto::percent(0.5);
         let constraints = LayoutConstraints {
             minimum: size(Some(Pixels(300.)), Some(Pixels(-0.))),
             maximum: size(None, Some(Pixels(0.))),
             containing_block: size(Pixels(800.), Pixels(600.)),
         };
         let bounded = constrained_layout_style(style.clone(), constraints, None, 2.);
-        assert_eq!(bounded.min_size.width, taffy::Dimension::length(600.));
-        assert_eq!(bounded.max_size.width, taffy::Dimension::length(800.));
-        assert_eq!(bounded.min_size.height.value(), 0.);
-        assert_eq!(bounded.max_size.height.value(), 0.);
+        assert_eq!(
+            bounded.min_size.width,
+            taffy::style::LengthPercentageAuto::length(600.)
+        );
+        assert_eq!(
+            bounded.max_size.width,
+            taffy::style::LengthPercentageAuto::length(800.)
+        );
+        assert_eq!(bounded.min_size.height.into_raw().value(), 0.);
+        assert_eq!(bounded.max_size.height.into_raw().value(), 0.);
         let capped = constrained_layout_style(
             style,
             constraints,
             Some(size(Pixels(250.), Pixels(100.))),
             2.,
         );
-        assert_eq!(capped.min_size.width, taffy::Dimension::length(500.));
-        assert_eq!(capped.max_size.width, taffy::Dimension::length(500.));
+        assert_eq!(
+            capped.min_size.width,
+            taffy::style::LengthPercentageAuto::length(500.)
+        );
+        assert_eq!(
+            capped.max_size.width,
+            taffy::style::LengthPercentageAuto::length(500.)
+        );
     }
 
     #[test]
@@ -1080,6 +1820,53 @@ mod tests {
             size(Pixels(f32::NAN), Pixels(10.)),
             size(Pixels(800.), Pixels(600.)),
             1.,
+        );
+    }
+
+    #[test]
+    fn preferred_layout_hints_preserve_scaled_bounds_and_restore_auto_size() {
+        let mut engine = TaffyLayoutEngine::new();
+        let id = engine.request_layout(
+            Style {
+                min_size: size(crate::relative(0.2).into(), Length::Auto),
+                max_size: size(crate::relative(0.5).into(), Length::Auto),
+                ..Style::default()
+            },
+            Pixels(16.),
+            2.,
+            &[],
+        );
+        let containing = size(Pixels(800.), Pixels(600.));
+        engine.set_layout_preferred_size(id, size(Some(Pixels(100.)), None), containing, 2.);
+        let style = engine.taffy.style(id.0).unwrap();
+        assert_eq!(style.size.width, taffy::Dimension::length(200.));
+        assert_eq!(
+            style.min_size.width,
+            taffy::style::LengthPercentageAuto::length(320.)
+        );
+        assert_eq!(
+            style.max_size.width,
+            taffy::style::LengthPercentageAuto::length(800.)
+        );
+        engine.set_layout_constraints(
+            id,
+            LayoutConstraints {
+                minimum: size(Some(Pixels(300.)), None),
+                maximum: size(Some(Pixels(350.)), None),
+                containing_block: containing,
+            },
+            2.,
+        );
+        engine.set_layout_preferred_size(id, size(None, None), containing, 2.);
+        let style = engine.taffy.style(id.0).unwrap();
+        assert_eq!(style.size.width, taffy::Dimension::auto());
+        assert_eq!(
+            style.min_size.width,
+            taffy::style::LengthPercentageAuto::length(600.)
+        );
+        assert_eq!(
+            style.max_size.width,
+            taffy::style::LengthPercentageAuto::length(700.)
         );
     }
 

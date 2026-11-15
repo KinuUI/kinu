@@ -1284,6 +1284,40 @@ float4 alpha_mask_fragment(float4 position : SV_Position) : SV_Target {
     return alpha_mask_content.Load(pixel) * alpha_mask_coverage.Load(pixel).a;
 }
 
+float4 blend_darken_vertex(uint index : SV_VertexID) : SV_Position {
+    return alpha_mask_vertex(index);
+}
+
+float4 blend_lighten_vertex(uint index : SV_VertexID) : SV_Position {
+    return alpha_mask_vertex(index);
+}
+
+float3 blend_straight(float4 color) {
+    return color.a > 0.0 ? color.rgb / color.a : float3(0.0, 0.0, 0.0);
+}
+
+float4 blend_composite(float4 source, float4 backdrop, float3 blended) {
+    return float4(
+        source.rgb * (1.0 - backdrop.a) + backdrop.rgb * (1.0 - source.a)
+            + source.a * backdrop.a * blended,
+        source.a + backdrop.a * (1.0 - source.a)
+    );
+}
+
+float4 blend_darken_fragment(float4 position : SV_Position) : SV_Target {
+    const int3 pixel = int3(int2(position.xy), 0);
+    const float4 source = alpha_mask_content.Load(pixel);
+    const float4 backdrop = alpha_mask_coverage.Load(pixel);
+    return blend_composite(source, backdrop, min(blend_straight(source), blend_straight(backdrop)));
+}
+
+float4 blend_lighten_fragment(float4 position : SV_Position) : SV_Target {
+    const int3 pixel = int3(int2(position.xy), 0);
+    const float4 source = alpha_mask_content.Load(pixel);
+    const float4 backdrop = alpha_mask_coverage.Load(pixel);
+    return blend_composite(source, backdrop, max(blend_straight(source), blend_straight(backdrop)));
+}
+
 cbuffer BackdropBlurParameters : register(b2) {
     float4 blur_bounds;
     float4 blur_clip;

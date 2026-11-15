@@ -543,13 +543,18 @@ fragment float4 shadow_fragment(ShadowFragmentInput input [[stage_in]],
     }
   }
 
+  float element_distance = quad_sdf(input.position.xy, shadow.element_bounds,
+                                    shadow.element_corner_radii);
   if (shadow.inset != 0u) {
-    // The inset shadow is the complement of the (blurred) hole rect, clipped to the element.
-    // `saturate(0.5 - d)` gives a 1-pixel antialiased edge: d <= -0.5 -> 1, d >= 0.5 -> 0.
-    alpha = 1. - alpha;
-    float element_distance = quad_sdf(input.position.xy, shadow.element_bounds,
-                                      shadow.element_corner_radii);
-    alpha *= saturate(0.5 - element_distance);
+    float element_coverage = saturate(0.5 - element_distance);
+    // Sharp nested edges share pixel coverage; multiplying AA edges invents a seam.
+    alpha = shadow.blur_radius == 0. ? max(element_coverage - alpha, 0.)
+                                    : (1. - alpha) * element_coverage;
+  } else {
+    // CSS outer shadows are clipped out of the element's border box, even
+    // when its background is translucent or absent.
+    alpha = shadow.blur_radius == 0. ? max(alpha - saturate(0.5 - element_distance), 0.)
+                                    : alpha * saturate(0.5 + element_distance);
   }
 
   return input.color * float4(1., 1., 1., alpha);
@@ -1346,4 +1351,22 @@ fragment float4 alpha_mask_fragment(
 ) {
     const uint2 pixel = uint2(position.xy);
     return content.read(pixel) * mask.read(pixel).a;
+}
+
+fragment float4 blend_fragment(
+    float4 position [[position]],
+    texture2d<float, access::read> source [[texture(0)]],
+    texture2d<float, access::read> backdrop [[texture(1)]],
+    constant uint &mode [[buffer(0)]]
+) {
+    const uint2 pixel = uint2(position.xy);
+    const float4 src = source.read(pixel);
+    const float4 dst = backdrop.read(pixel);
+    const float3 src_color = src.a > 0.0 ? src.rgb / src.a : float3(0.0);
+    const float3 dst_color = dst.a > 0.0 ? dst.rgb / dst.a : float3(0.0);
+    const float3 blended = mode == 0 ? min(src_color, dst_color) : max(src_color, dst_color);
+    return float4(
+        src.rgb * (1.0 - dst.a) + dst.rgb * (1.0 - src.a) + src.a * dst.a * blended,
+        src.a + dst.a * (1.0 - src.a)
+    );
 }

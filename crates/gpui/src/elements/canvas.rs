@@ -93,3 +93,72 @@ impl<T> Styled for Canvas<T> {
         &mut self.style
     }
 }
+
+/// Blends an element's painted group with the content behind it without changing layout or input.
+pub fn blend_mode<E: IntoElement + 'static>(mode: crate::BlendMode, element: E) -> BlendElement<E> {
+    BlendElement {
+        mode,
+        element: Some(element),
+    }
+}
+
+/// A rendering-only group that preserves the child's layout, focus, and accessibility ownership.
+pub struct BlendElement<E> {
+    mode: crate::BlendMode,
+    element: Option<E>,
+}
+
+impl<E: IntoElement + 'static> IntoElement for BlendElement<E> {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl<E: IntoElement + 'static> Element for BlendElement<E> {
+    type RequestLayoutState = crate::AnyElement;
+    type PrepaintState = ();
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (crate::LayoutId, Self::RequestLayoutState) {
+        let mut element = self
+            .element
+            .take()
+            .expect("Blend group lays out once")
+            .into_any_element();
+        (element.request_layout(window, cx), element)
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        element.prepaint(window, cx);
+    }
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        _: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.paint_blend(self.mode, |window| element.paint(window, cx));
+    }
+}

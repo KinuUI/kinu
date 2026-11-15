@@ -129,6 +129,7 @@ pub struct MetalRenderer {
     shadows_pipeline_state: metal::RenderPipelineState,
     backdrop_blur_pipeline_state: metal::RenderPipelineState,
     alpha_mask_pipeline_state: metal::RenderPipelineState,
+    blend_pipeline_state: metal::RenderPipelineState,
     backdrop_scratch: Option<metal::Texture>,
     backdrop_blurred: Option<metal::Texture>,
     backdrop_kernel: Option<(f32, *mut AnyObject)>,
@@ -169,7 +170,13 @@ impl MetalRenderer {
         let device = Self::create_device();
         let layer = metal::MetalLayer::new();
         Self::configure_layer(&layer, &device, transparent, use_display_p3);
-        Self::new_internal(device, Some(layer), !transparent, instance_buffer_pool, None)
+        Self::new_internal(
+            device,
+            Some(layer),
+            !transparent,
+            instance_buffer_pool,
+            None,
+        )
     }
 
     /// Creates a renderer for a CAMetalLayer owned by a platform view, such as
@@ -188,7 +195,13 @@ impl MetalRenderer {
         }
         .to_owned();
         Self::configure_layer(&layer, &device, transparent, false);
-        Self::new_internal(device, Some(layer), !transparent, instance_buffer_pool, None)
+        Self::new_internal(
+            device,
+            Some(layer),
+            !transparent,
+            instance_buffer_pool,
+            None,
+        )
     }
 
     fn configure_layer(
@@ -247,7 +260,13 @@ impl MetalRenderer {
         let device = self.device.clone();
         let layer = metal::MetalLayer::new();
         Self::configure_layer(&layer, &device, transparent, false);
-        Self::new_internal(device, Some(layer), !transparent, instance_buffer_pool, Some(self.sprite_atlas.clone()))
+        Self::new_internal(
+            device,
+            Some(layer),
+            !transparent,
+            instance_buffer_pool,
+            Some(self.sprite_atlas.clone()),
+        )
     }
 
     /// Creates a new headless MetalRenderer for offscreen rendering without a window.
@@ -386,6 +405,14 @@ impl MetalRenderer {
             "alpha_mask_fragment",
             MTLPixelFormat::BGRA8Unorm,
         );
+        let blend_pipeline_state = build_pipeline_state_no_blend(
+            &device,
+            &library,
+            "blend",
+            "alpha_mask_vertex",
+            "blend_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+        );
         let quads_pipeline_state = build_pipeline_state(
             &device,
             &library,
@@ -429,7 +456,8 @@ impl MetalRenderer {
 
         let command_queue = device.new_command_queue();
         let supports_shared_storage = cfg!(target_os = "ios") || is_apple_gpu;
-        let sprite_atlas = shared_sprite_atlas.unwrap_or_else(|| Arc::new(MetalAtlas::new(device.clone(), supports_shared_storage)));
+        let sprite_atlas = shared_sprite_atlas
+            .unwrap_or_else(|| Arc::new(MetalAtlas::new(device.clone(), supports_shared_storage)));
         // metal and objc2-metal expose the same Objective-C device; the borrowed
         // protocol object remains valid while `device` owns it.
         let core_video_texture_cache = unsafe {
@@ -463,6 +491,7 @@ impl MetalRenderer {
             shadows_pipeline_state,
             backdrop_blur_pipeline_state,
             alpha_mask_pipeline_state,
+            blend_pipeline_state,
             backdrop_scratch: None,
             backdrop_blurred: None,
             backdrop_kernel: None,
@@ -858,6 +887,50 @@ impl MetalRenderer {
                         encoder.draw_primitives(metal::MTLPrimitiveType::Triangle, 0, 3);
                         encoder.end_encoding();
                     }
+                    gpui::ScenePass::Blend { content, mode } => {
+                        if let Some(clear_color) = clear_color.take() {
+                            let encoder = new_command_encoder_for_texture(
+                                command_buffer,
+                                texture,
+                                viewport_size,
+                                Some(clear_color),
+                            );
+                            encoder.end_encoding();
+                        }
+                        let backdrop = self.alpha_mask_texture(texture);
+                        copy_texture(command_buffer, texture, &backdrop);
+                        let source = self.alpha_mask_texture(texture);
+                        let bindings = write_instances(content, writer)?;
+                        self.encode_scene(
+                            content,
+                            &bindings,
+                            writer,
+                            &source,
+                            viewport_size,
+                            command_buffer,
+                            Some(metal::MTLClearColor::new(0., 0., 0., 0.)),
+                        )?;
+                        let encoder = new_command_encoder_for_texture(
+                            command_buffer,
+                            texture,
+                            viewport_size,
+                            None,
+                        );
+                        encoder.set_render_pipeline_state(&self.blend_pipeline_state);
+                        encoder.set_fragment_texture(0, Some(&source));
+                        encoder.set_fragment_texture(1, Some(&backdrop));
+                        let mode: u32 = match mode {
+                            gpui::BlendMode::Darken => 0,
+                            gpui::BlendMode::Lighten => 1,
+                        };
+                        encoder.set_fragment_bytes(
+                            0,
+                            mem::size_of_val(&mode) as u64,
+                            &mode as *const u32 as *const c_void,
+                        );
+                        encoder.draw_primitives(metal::MTLPrimitiveType::Triangle, 0, 3);
+                        encoder.end_encoding();
+                    }
                 }
             }
             return Ok(());
@@ -878,23 +951,7 @@ impl MetalRenderer {
                 command_encoder.end_encoding();
 
                 let (scratch, blurred) = self.ensure_backdrop_scratch(texture);
-                let blit = command_buffer.new_blit_command_encoder();
-                blit.copy_from_texture(
-                    texture,
-                    0,
-                    0,
-                    metal::MTLOrigin { x: 0, y: 0, z: 0 },
-                    metal::MTLSize {
-                        width: texture.width(),
-                        height: texture.height(),
-                        depth: 1,
-                    },
-                    &scratch,
-                    0,
-                    0,
-                    metal::MTLOrigin { x: 0, y: 0, z: 0 },
-                );
-                blit.end_encoding();
+                copy_texture(command_buffer, texture, &scratch);
 
                 use metal::foreign_types::ForeignType as _;
                 let kernel = self.ensure_gaussian_kernel(blur.blur_radius.0.max(1.0));
@@ -1593,6 +1650,30 @@ impl Drop for MetalRenderer {
     }
 }
 
+fn copy_texture(
+    command_buffer: &metal::CommandBufferRef,
+    source: &metal::TextureRef,
+    destination: &metal::TextureRef,
+) {
+    let blit = command_buffer.new_blit_command_encoder();
+    blit.copy_from_texture(
+        source,
+        0,
+        0,
+        metal::MTLOrigin { x: 0, y: 0, z: 0 },
+        metal::MTLSize {
+            width: source.width(),
+            height: source.height(),
+            depth: 1,
+        },
+        destination,
+        0,
+        0,
+        metal::MTLOrigin { x: 0, y: 0, z: 0 },
+    );
+    blit.end_encoding();
+}
+
 fn new_command_encoder_for_texture<'a>(
     command_buffer: &'a metal::CommandBufferRef,
     texture: &'a metal::TextureRef,
@@ -1655,14 +1736,13 @@ fn read_texture_to_image(texture: &metal::TextureRef) -> Result<RgbaImage> {
     RgbaImage::from_raw(width, height, pixels).context("failed to create RgbaImage from pixel data")
 }
 
-fn build_pipeline_state(
-    device: &metal::DeviceRef,
+fn pipeline_descriptor(
     library: &metal::LibraryRef,
     label: &str,
     vertex_fn_name: &str,
     fragment_fn_name: &str,
     pixel_format: metal::MTLPixelFormat,
-) -> metal::RenderPipelineState {
+) -> metal::RenderPipelineDescriptor {
     let vertex_fn = library
         .get_function(vertex_fn_name, None)
         .expect("error locating vertex function");
@@ -1676,6 +1756,25 @@ fn build_pipeline_state(
     descriptor.set_fragment_function(Some(fragment_fn.as_ref()));
     let color_attachment = descriptor.color_attachments().object_at(0).unwrap();
     color_attachment.set_pixel_format(pixel_format);
+    descriptor
+}
+
+fn build_pipeline_state(
+    device: &metal::DeviceRef,
+    library: &metal::LibraryRef,
+    label: &str,
+    vertex_fn_name: &str,
+    fragment_fn_name: &str,
+    pixel_format: metal::MTLPixelFormat,
+) -> metal::RenderPipelineState {
+    let descriptor = pipeline_descriptor(
+        library,
+        label,
+        vertex_fn_name,
+        fragment_fn_name,
+        pixel_format,
+    );
+    let color_attachment = descriptor.color_attachments().object_at(0).unwrap();
     color_attachment.set_blending_enabled(true);
     color_attachment.set_rgb_blend_operation(metal::MTLBlendOperation::Add);
     color_attachment.set_alpha_blend_operation(metal::MTLBlendOperation::Add);
@@ -1697,19 +1796,14 @@ fn build_pipeline_state_no_blend(
     fragment_fn_name: &str,
     pixel_format: metal::MTLPixelFormat,
 ) -> metal::RenderPipelineState {
-    let vertex_fn = library
-        .get_function(vertex_fn_name, None)
-        .expect("error locating vertex function");
-    let fragment_fn = library
-        .get_function(fragment_fn_name, None)
-        .expect("error locating fragment function");
-
-    let descriptor = metal::RenderPipelineDescriptor::new();
-    descriptor.set_label(label);
-    descriptor.set_vertex_function(Some(vertex_fn.as_ref()));
-    descriptor.set_fragment_function(Some(fragment_fn.as_ref()));
+    let descriptor = pipeline_descriptor(
+        library,
+        label,
+        vertex_fn_name,
+        fragment_fn_name,
+        pixel_format,
+    );
     let color_attachment = descriptor.color_attachments().object_at(0).unwrap();
-    color_attachment.set_pixel_format(pixel_format);
     color_attachment.set_blending_enabled(false);
 
     device
@@ -2167,21 +2261,325 @@ mod backdrop_blur_tests {
     }
 
     fn push_quad(scene: &mut Scene, bounds: Bounds<ScaledPixels>, lightness: f32) {
-        scene.insert_primitive(Quad {
-            order: 0,
-            border_style: Default::default(),
+        push_color(
+            scene,
             bounds,
-            content_mask: ContentMask { bounds: viewport() },
-            background: solid_background(Hsla {
+            gpui::Rgba::from(Hsla {
                 h: 0.0,
                 s: 0.0,
                 l: lightness,
                 a: 1.0,
             }),
+        );
+    }
+
+    fn push_color(scene: &mut Scene, bounds: Bounds<ScaledPixels>, color: gpui::Rgba) {
+        scene.insert_primitive(Quad {
+            order: 0,
+            border_style: Default::default(),
+            bounds,
+            content_mask: ContentMask { bounds: viewport() },
+            background: solid_background(color),
             border_color: transparent_black(),
             corner_radii: Corners::default(),
             border_widths: Edges::default(),
+            background_clip: Default::default(),
+            pad: [0; 3],
         });
+    }
+
+    fn assert_pixel_near(actual: [u8; 4], expected: [u8; 4]) {
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            assert!(
+                actual.abs_diff(expected) <= 2,
+                "channel {actual} differs from {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn blend_modes_preserve_backdrop_and_foreground_paint_order() {
+        let mut renderer =
+            MetalRenderer::new_headless(Arc::new(Mutex::new(InstanceBufferPool::default())));
+        for (mode, expected) in [
+            (gpui::BlendMode::Darken, [51, 51, 102, 255]),
+            (gpui::BlendMode::Lighten, [204, 204, 153, 255]),
+        ] {
+            let mut source = Scene::default();
+            push_color(
+                &mut source,
+                bounds(40., 40., 140., 120.),
+                gpui::rgba(0x33cc66ff),
+            );
+            let mut scene = Scene::default();
+            push_color(&mut scene, viewport(), gpui::rgba(0xcc3399ff));
+            scene.insert_blend(source, mode);
+            push_quad(&mut scene, bounds(100., 60., 60., 60.), 0.);
+            scene.finish();
+            let image = renderer
+                .render_scene_to_image(
+                    &scene,
+                    size(DevicePixels(VIEW_WIDTH), DevicePixels(VIEW_HEIGHT)),
+                )
+                .unwrap();
+            assert_pixel_near(image.get_pixel(20, 80).0, [204, 51, 153, 255]);
+            assert_pixel_near(image.get_pixel(70, 80).0, expected);
+            assert_pixel_near(image.get_pixel(120, 80).0, [0, 0, 0, 255]);
+        }
+    }
+
+    #[test]
+    fn blend_modes_composite_premultiplied_translucent_source_and_backdrop_once() {
+        let mut renderer =
+            MetalRenderer::new_headless(Arc::new(Mutex::new(InstanceBufferPool::default())));
+        renderer.opaque = false;
+        for (mode, expected) in [
+            (gpui::BlendMode::Darken, [77, 77, 89, 191]),
+            (gpui::BlendMode::Lighten, [115, 115, 102, 191]),
+        ] {
+            let mut source = Scene::default();
+            push_color(
+                &mut source,
+                viewport(),
+                gpui::Rgba {
+                    r: 0.2,
+                    g: 0.8,
+                    b: 0.4,
+                    a: 0.5,
+                },
+            );
+            let mut scene = Scene::default();
+            push_color(
+                &mut scene,
+                viewport(),
+                gpui::Rgba {
+                    r: 0.8,
+                    g: 0.2,
+                    b: 0.6,
+                    a: 0.5,
+                },
+            );
+            scene.insert_blend(source, mode);
+            scene.finish();
+            let image = renderer
+                .render_scene_to_image(
+                    &scene,
+                    size(DevicePixels(VIEW_WIDTH), DevicePixels(VIEW_HEIGHT)),
+                )
+                .unwrap();
+            assert_pixel_near(image.get_pixel(70, 80).0, expected);
+        }
+    }
+
+    #[test]
+    fn blend_without_prior_paint_preserves_transparent_clear_color() {
+        let mut renderer =
+            MetalRenderer::new_headless(Arc::new(Mutex::new(InstanceBufferPool::default())));
+        renderer.opaque = false;
+        for mode in [gpui::BlendMode::Darken, gpui::BlendMode::Lighten] {
+            let mut source = Scene::default();
+            push_color(
+                &mut source,
+                bounds(40., 40., 140., 120.),
+                gpui::Rgba {
+                    r: 0.2,
+                    g: 0.8,
+                    b: 0.4,
+                    a: 0.5,
+                },
+            );
+            let mut scene = Scene::default();
+            scene.insert_blend(source, mode);
+            scene.finish();
+            let image = renderer
+                .render_scene_to_image(
+                    &scene,
+                    size(DevicePixels(VIEW_WIDTH), DevicePixels(VIEW_HEIGHT)),
+                )
+                .unwrap();
+            assert_pixel_near(image.get_pixel(20, 80).0, [0, 0, 0, 0]);
+            assert_pixel_near(image.get_pixel(70, 80).0, [26, 102, 51, 128]);
+        }
+    }
+
+    #[test]
+    fn blend_preserves_nested_alpha_mask_and_its_paint_order() {
+        let mut renderer =
+            MetalRenderer::new_headless(Arc::new(Mutex::new(InstanceBufferPool::default())));
+        for (mode, expected) in [
+            (gpui::BlendMode::Darken, [128, 128, 128, 255]),
+            (gpui::BlendMode::Lighten, [204, 204, 204, 255]),
+        ] {
+            let mut content = Scene::default();
+            push_quad(&mut content, viewport(), 0.2);
+            let mut mask = Scene::default();
+            push_color(
+                &mut mask,
+                bounds(40., 40., 140., 120.),
+                gpui::Rgba {
+                    r: 1.,
+                    g: 1.,
+                    b: 1.,
+                    a: 0.5,
+                },
+            );
+            let mut source = Scene::default();
+            source.insert_alpha_mask(content, mask);
+            let mut scene = Scene::default();
+            push_quad(&mut scene, viewport(), 0.8);
+            scene.insert_blend(source, mode);
+            push_quad(&mut scene, bounds(100., 60., 60., 60.), 0.);
+            scene.finish();
+            let image = renderer
+                .render_scene_to_image(
+                    &scene,
+                    size(DevicePixels(VIEW_WIDTH), DevicePixels(VIEW_HEIGHT)),
+                )
+                .unwrap();
+            assert_pixel_near(image.get_pixel(20, 80).0, [204, 204, 204, 255]);
+            assert_pixel_near(image.get_pixel(70, 80).0, expected);
+            assert_pixel_near(image.get_pixel(120, 80).0, [0, 0, 0, 255]);
+        }
+    }
+
+    #[test]
+    fn outer_shadow_excludes_translucent_element_interior_and_preserves_rounded_cutout() {
+        let element = bounds(40., 40., 80., 80.);
+        let radii = Corners::all(ScaledPixels(12.));
+        let mut scene = Scene::default();
+        push_color(&mut scene, viewport(), gpui::white().into());
+        scene.insert_primitive(Shadow {
+            order: 0,
+            blur_radius: ScaledPixels(0.),
+            bounds: element.dilate(ScaledPixels(3.)),
+            corner_radii: radii,
+            content_mask: ContentMask { bounds: viewport() },
+            color: gpui::red().opacity(0.5),
+            element_bounds: element,
+            element_corner_radii: radii,
+            inset: 0,
+            pad: 0,
+        });
+        scene.insert_primitive(Quad {
+            bounds: element,
+            content_mask: ContentMask { bounds: viewport() },
+            background: solid_background(gpui::black().opacity(0.3)),
+            corner_radii: radii,
+            ..Quad::default()
+        });
+        scene.finish();
+        let mut renderer =
+            MetalRenderer::new_headless(Arc::new(Mutex::new(InstanceBufferPool::default())));
+        let image = renderer
+            .render_scene_to_image(
+                &scene,
+                size(DevicePixels(VIEW_WIDTH), DevicePixels(VIEW_HEIGHT)),
+            )
+            .expect("outer shadow must render");
+        assert_pixel_near(image.get_pixel(80, 80).0, [179, 179, 179, 255]);
+        assert_pixel_near(image.get_pixel(38, 80).0, [255, 128, 128, 255]);
+        assert_pixel_near(image.get_pixel(42, 42).0, [255, 128, 128, 255]);
+        assert_pixel_near(image.get_pixel(30, 80).0, [255, 255, 255, 255]);
+    }
+
+    fn rounded_button_shadow_scene(scale: f32, alpha: f32) -> Scene {
+        let element = bounds(30. * scale, 30. * scale, 100. * scale, 36. * scale);
+        let radii = Corners::all(ScaledPixels(8. * scale));
+        let mut scene = Scene::default();
+        push_color(&mut scene, viewport(), gpui::white().into());
+        scene.insert_primitive(Shadow {
+            order: 0,
+            blur_radius: ScaledPixels(0.),
+            bounds: element.dilate(ScaledPixels(scale)),
+            corner_radii: Corners::all(ScaledPixels(9. * scale)),
+            content_mask: ContentMask { bounds: viewport() },
+            color: gpui::black().opacity(alpha),
+            element_bounds: element,
+            element_corner_radii: radii,
+            inset: 0,
+            pad: 0,
+        });
+        scene
+    }
+
+    #[test]
+    fn zero_inset_shadow_does_not_darken_rounded_button_corners() {
+        let mut renderer =
+            MetalRenderer::new_headless(Arc::new(Mutex::new(InstanceBufferPool::default())));
+        for scale in [1., 2.] {
+            for alpha in [0.15, 0.5, 1.] {
+                let element = bounds(30. * scale, 30. * scale, 100. * scale, 36. * scale);
+                let radii = Corners::all(ScaledPixels(8. * scale));
+                let mut outer_only = rounded_button_shadow_scene(scale, alpha);
+                outer_only.finish();
+                let mut with_zero_inset = rounded_button_shadow_scene(scale, alpha);
+                with_zero_inset.insert_primitive(Shadow {
+                    order: 0,
+                    blur_radius: ScaledPixels(0.),
+                    bounds: element,
+                    corner_radii: radii,
+                    content_mask: ContentMask { bounds: viewport() },
+                    color: gpui::black().opacity(alpha),
+                    element_bounds: element,
+                    element_corner_radii: radii,
+                    inset: 1,
+                    pad: 0,
+                });
+                with_zero_inset.finish();
+                let expected = renderer
+                    .render_scene_to_image(
+                        &outer_only,
+                        size(DevicePixels(VIEW_WIDTH), DevicePixels(VIEW_HEIGHT)),
+                    )
+                    .expect("outer button shadow must render");
+                let actual = renderer
+                    .render_scene_to_image(
+                        &with_zero_inset,
+                        size(DevicePixels(VIEW_WIDTH), DevicePixels(VIEW_HEIGHT)),
+                    )
+                    .expect("zero inset button shadow must render");
+                let changed = actual
+                    .pixels()
+                    .zip(expected.pixels())
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert_eq!(
+                    changed, 0,
+                    "zero-spread inset shadow changed {changed} pixels at scale {scale}, alpha {alpha}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn inset_shadow_remains_inside_element_after_outer_cutout_change() {
+        let element = bounds(40., 40., 80., 80.);
+        let mut scene = Scene::default();
+        push_color(&mut scene, viewport(), gpui::white().into());
+        scene.insert_primitive(Shadow {
+            order: 0,
+            blur_radius: ScaledPixels(0.),
+            bounds: element.dilate(ScaledPixels(-5.)),
+            corner_radii: Corners::default(),
+            content_mask: ContentMask { bounds: viewport() },
+            color: gpui::red(),
+            element_bounds: element,
+            element_corner_radii: Corners::default(),
+            inset: 1,
+            pad: 0,
+        });
+        scene.finish();
+        let mut renderer =
+            MetalRenderer::new_headless(Arc::new(Mutex::new(InstanceBufferPool::default())));
+        let image = renderer
+            .render_scene_to_image(
+                &scene,
+                size(DevicePixels(VIEW_WIDTH), DevicePixels(VIEW_HEIGHT)),
+            )
+            .expect("inset shadow must render");
+        assert_pixel_near(image.get_pixel(80, 80).0, [255, 255, 255, 255]);
+        assert_pixel_near(image.get_pixel(42, 80).0, [255, 0, 0, 255]);
+        assert_pixel_near(image.get_pixel(30, 80).0, [255, 255, 255, 255]);
     }
 
     fn push_blur(scene: &mut Scene, bounds: Bounds<ScaledPixels>, radius: f32) {

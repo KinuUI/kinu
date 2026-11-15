@@ -1037,13 +1037,17 @@ fn fs_shadow(input: ShadowVarying) -> @location(0) vec4<f32> {
         }
     }
 
+    let element_distance = quad_sdf(input.position.xy, shadow.element_bounds,
+                                    shadow.element_corner_radii);
     if (shadow.inset != 0u) {
-        // The inset shadow is the complement of the (blurred) hole rect, clipped to the element.
-        // `saturate(0.5 - d)` gives a 1-pixel antialiased edge: d <= -0.5 -> 1, d >= 0.5 -> 0.
-        alpha = 1.0 - alpha;
-        let element_distance = quad_sdf(input.position.xy, shadow.element_bounds,
-                                        shadow.element_corner_radii);
-        alpha *= saturate(0.5 - element_distance);
+        let element_coverage = saturate(0.5 - element_distance);
+        // Sharp nested edges share pixel coverage; multiplying AA edges invents a seam.
+        alpha = select((1.0 - alpha) * element_coverage,
+            max(element_coverage - alpha, 0.0), shadow.blur_radius == 0.0);
+    } else {
+        // CSS outer shadows exclude the element's border box, including translucent backgrounds.
+        alpha = select(alpha * saturate(0.5 + element_distance),
+            max(alpha - saturate(0.5 - element_distance), 0.0), shadow.blur_radius == 0.0);
     }
 
     return blend_color(input.color, alpha);
