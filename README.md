@@ -20,9 +20,9 @@ The workspace also includes the component registry, CLI, and gallery.
 Add the published Kinu packages to your application:
 
 ```toml
-gpui = { package = "kinu-gpui", version = "=0.1.1" }
-gpui_platform = { package = "kinu-gpui-platform", version = "=0.1.1", features = ["font-kit"] }
-kinu_ui = "=0.1.1"
+gpui = { package = "kinu-gpui", version = "=0.2.0" }
+gpui_platform = { package = "kinu-gpui-platform", version = "=0.2.0", features = ["font-kit"] }
+kinu_ui = "=0.2.0"
 ```
 
 Enable `x11` and/or `wayland` on `gpui_platform` when selecting Linux backends.
