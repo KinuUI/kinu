@@ -1,6 +1,7 @@
+use crate::ui::icon::{Icon, IconName};
 use gpui::{
     BoxShadow, Context, Edges, FontWeight, Hsla, IntoElement, Oklcha, Render, Window, div,
-    prelude::*, px, svg,
+    prelude::*, px,
 };
 use kinu_ui::{
     ColorScheme, Field, FieldLabel, PopupExit, Select, SelectIcon, SelectItem, SelectItemIndicator,
@@ -8,9 +9,6 @@ use kinu_ui::{
     Selection,
 };
 use std::time::{Duration, Instant};
-
-const CARET: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M11 10H5l3 3.5zm0-4H5l3-3.5z"/></svg>"##;
-const CHECK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="m2.5 8.5 4 4 7-9"/></svg>"##;
 
 pub struct MultipleSelect {
     value: Selection<&'static str>,
@@ -133,7 +131,7 @@ impl Render for MultipleSelect {
                 SelectIcon::new()
                     .size(px(16.))
                     .flex_none()
-                    .child(svg().data(CARET.as_bytes()).size(px(16.))),
+                    .child(Icon::new(IconName::CaretUpDown).size(16.)),
             );
         let mut popup = SelectPopup::new("language-popup")
             .opacity(opacity)
@@ -210,12 +208,9 @@ impl Render for MultipleSelect {
                     .line_height(px(20.))
                     .font_weight(FontWeight::NORMAL)
                     .highlighted(move |style| style.bg(foreground).text_color(paper))
-                    .child(
-                        div().size(px(16.)).flex_none().child(
-                            SelectItemIndicator::new()
-                                .child(svg().data(CHECK.as_bytes()).size(px(16.))),
-                        ),
-                    )
+                    .child(div().size(px(16.)).flex_none().child(
+                        SelectItemIndicator::new().child(Icon::new(IconName::Check).size(16.)),
+                    ))
                     .child(SelectItemText::new()),
             );
         }

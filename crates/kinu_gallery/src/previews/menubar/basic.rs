@@ -1,13 +1,12 @@
+use crate::ui::icon::{Icon, IconName};
 use gpui::{
     Context, Div, ElementId, Hsla, IntoElement, Render, StyleRefinement, Window, div, prelude::*,
-    px, rgb, rgba, svg,
+    px, rgb, rgba,
 };
 use kinu_ui::{
     Button, ColorScheme, MenuItem, MenuItemState, MenuSubmenu, MenuSubmenuState, Menubar,
     MenubarMenu,
 };
-
-const CARET: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M6 12V4l4.5 4z"/></svg>"#;
 
 pub struct BasicMenubar {
     open: Option<ElementId>,
@@ -138,7 +137,7 @@ impl Render for BasicMenubar {
                             .trigger_content(
                                 div()
                                     .child("Export")
-                                    .child(svg().data(CARET.as_bytes()).size(px(16.))),
+                                    .child(Icon::new(IconName::TriangleRight).size(16.)),
                             )
                             .side_offset(px(-4.))
                             .align_offset(px(-4.))

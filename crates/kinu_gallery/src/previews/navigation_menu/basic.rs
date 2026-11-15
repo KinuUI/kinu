@@ -1,9 +1,9 @@
+use crate::ui::icon::{Icon, IconName};
 use gpui::{
     Context, ElementId, FontWeight, Hsla, IntoElement, Render, Window, div, prelude::*, px, rgb,
-    rgba, svg,
+    rgba,
 };
 use kinu_ui::{Button, ColorScheme, NavigationLink, NavigationMenu, NavigationPanel};
-const CARET: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M12 6H4l4 4.5z"/></svg>"#;
 pub struct BasicNavigationMenu {
     open: Option<ElementId>,
 }
@@ -113,7 +113,7 @@ impl Render for BasicNavigationMenu {
                         .outline_color(ink)
                 })
                 .child(title)
-                .child(svg().data(CARET.as_bytes()).size(px(16.)));
+                .child(Icon::new(IconName::TriangleDown).size(16.));
             let content = div()
                 .w(px(402.))
                 .p(px(8.))

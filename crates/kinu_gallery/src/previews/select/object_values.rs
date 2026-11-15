@@ -1,17 +1,13 @@
+use crate::ui::icon::{Icon, IconName};
 use gpui::{
     BoxShadow, Context, Edges, FontWeight, Hsla, IntoElement, Oklcha, Render, Window, div,
-    prelude::*, px, svg,
+    prelude::*, px,
 };
 use kinu_ui::{
     ColorScheme, Field, FieldLabel, Select, SelectIcon, SelectItem, SelectItemIndicator,
     SelectItemText, SelectList, SelectPopup, SelectPositioner, SelectScrollDownArrow,
     SelectScrollUpArrow, SelectTrigger, SelectValue, Selection,
 };
-
-const CARET: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M11 10H5l3 3.5zm0-4H5l3-3.5z"/></svg>"##;
-const CHECK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="m2.5 8.5 4 4 7-9"/></svg>"##;
-const UP: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M12 10H4l4-4.5z"/></svg>"##;
-const DOWN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M12 6H4l4 4.5z"/></svg>"##;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ShippingMethod {
@@ -130,7 +126,7 @@ impl Render for ObjectValueSelect {
                 SelectIcon::new()
                     .size(px(16.))
                     .flex_none()
-                    .child(svg().data(CARET.as_bytes()).size(px(16.))),
+                    .child(Icon::new(IconName::CaretUpDown).size(16.)),
             );
         let mut popup = SelectPopup::new("shipping-popup")
             .min_anchor_width(px(28.))
@@ -183,7 +179,7 @@ impl Render for ObjectValueSelect {
                     .bg(paper)
                     .text_color(foreground)
                     .text_size(px(12.))
-                    .child(svg().data(UP.as_bytes()).size(px(16.))),
+                    .child(Icon::new(IconName::TriangleUp).size(16.)),
             )
             .scroll_down_arrow(
                 SelectScrollDownArrow::new("shipping-scroll-down")
@@ -198,7 +194,7 @@ impl Render for ObjectValueSelect {
                     .bg(paper)
                     .text_color(foreground)
                     .text_size(px(12.))
-                    .child(svg().data(DOWN.as_bytes()).size(px(16.))),
+                    .child(Icon::new(IconName::TriangleDown).size(16.)),
             )
             .on_open_change(move |open, _, window, cx| open_change(&open, window, cx))
             .on_value_change(move |value, _, window, cx| value_change(value, window, cx));
@@ -224,7 +220,7 @@ impl Render for ObjectValueSelect {
                             .flex_none()
                             .child(
                                 SelectItemIndicator::new()
-                                    .child(svg().data(CHECK.as_bytes()).size(px(16.))),
+                                    .child(Icon::new(IconName::Check).size(16.)),
                             ),
                     )
                     .child_with_state(move |state| {

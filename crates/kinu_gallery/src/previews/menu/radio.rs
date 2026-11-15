@@ -1,13 +1,11 @@
+use crate::ui::icon::{Icon, IconName};
 use gpui::{
     Context, Div, Hsla, IntoElement, Oklcha, Render, StyleRefinement, Window, div, hsla,
-    prelude::*, px, svg,
+    prelude::*, px,
 };
 use kinu_ui::{
     Button, ColorScheme, Menu, MenuChoice, MenuChoiceState, MenuChoices, PopupAlign, Selection,
 };
-
-const CARET: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M12 6H4l4 4.5z"/></svg>"#;
-const CHECK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="m2.5 8.5 4 4 7-9"/></svg>"#;
 
 #[derive(Clone, Copy, PartialEq)]
 enum SortOrder {
@@ -63,7 +61,7 @@ fn contents(state: MenuChoiceState, label: &'static str) -> Div {
         .items_center()
         .gap(px(8.))
         .child(div().size(px(16.)).flex_none().when(state.checked, |slot| {
-            slot.child(svg().data(CHECK.as_bytes()).size(px(16.)))
+            slot.child(Icon::new(IconName::Check).size(16.))
         }))
         .child(label)
 }
@@ -101,7 +99,7 @@ impl Render for RadioMenu {
                     .outline_color(foreground)
             })
             .child("Sort")
-            .child(svg().data(CARET.as_bytes()).size(px(16.)).flex_none());
+            .child(Icon::new(IconName::TriangleDown).size(16.).flex_none());
         let panel = div()
             .flex()
             .flex_col()

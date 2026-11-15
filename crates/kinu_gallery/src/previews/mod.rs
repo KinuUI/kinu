@@ -4,7 +4,7 @@ pub mod button;
 pub mod checkbox;
 pub mod checkbox_group;
 pub mod collapsible;
-pub mod components;
+pub mod editor;
 pub mod field;
 pub mod fieldset;
 pub mod form;
@@ -49,3 +49,7 @@ pub mod menubar;
 pub mod autocomplete;
 
 pub mod navigation_menu;
+
+pub mod tree;
+pub mod text_view;
+pub mod text_view_anatomy;

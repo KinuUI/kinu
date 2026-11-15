@@ -1,8 +1,6 @@
-use gpui::{Context, Hsla, IntoElement, Oklcha, Render, Window, prelude::*, px, svg};
+use crate::ui::icon::{Icon, IconName};
+use gpui::{Context, Hsla, IntoElement, Oklcha, Render, Window, prelude::*, px};
 use kinu_ui::{CheckState, Checkbox, ColorScheme, Field, FieldLabel};
-
-const CHECK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="m2.5 8.5 4 4 7-9"/></svg>"##;
-const MIXED: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M3 8h10" stroke-width="2"/></svg>"##;
 
 pub struct MixedCheckbox {
     state: CheckState,
@@ -45,14 +43,13 @@ impl Render for MixedCheckbox {
             })
             .when(self.state != CheckState::Unchecked, |control| {
                 control.child(
-                    svg()
-                        .data(if self.state == CheckState::Mixed {
-                            MIXED.as_bytes()
-                        } else {
-                            CHECK.as_bytes()
-                        })
-                        .size(px(16.))
-                        .text_color(glyph),
+                    Icon::new(if self.state == CheckState::Mixed {
+                        IconName::MinusThick
+                    } else {
+                        IconName::Check
+                    })
+                    .size(16.)
+                    .text_color(glyph),
                 )
             })
             .on_change(cx.listener(|this, state: &CheckState, _, cx| {

@@ -1,15 +1,12 @@
+use crate::ui::icon::{Icon, IconName};
 use gpui::{
     Context, FontFeatures, FontWeight, Hsla, IntoElement, Oklcha, Render, Window, prelude::*, px,
-    svg,
 };
 use kinu_ui::{
     ColorScheme, NumberField, NumberFieldChange, NumberFieldGroup, NumberFieldInput,
     NumberFieldScrubArea, NumberFieldStepper,
 };
 use std::sync::Arc;
-
-const PLUS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"><path d="M1.5 8h13M8 14.5v-13"/></svg>"##;
-const MINUS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"><path d="M1.5 8h13"/></svg>"##;
 
 pub struct BasicNumberField {
     value: Option<f64>,
@@ -63,8 +60,8 @@ impl Render for BasicNumberField {
                             .outline_color(foreground)
                     }),
             )
-            .decrement(stepper("Decrease amount", MINUS, &colors).border_r_0())
-            .increment(stepper("Increase amount", PLUS, &colors).border_l_0())
+            .decrement(stepper("Decrease amount", IconName::MinusThin, &colors).border_r_0())
+            .increment(stepper("Increase amount", IconName::PlusThin, &colors).border_l_0())
             .scrub_area(
                 NumberFieldScrubArea::new()
                     .text_size(px(14.))
@@ -91,7 +88,7 @@ struct Colors {
     active: Hsla,
     disabled: Hsla,
 }
-fn stepper(label: &'static str, icon: &'static str, colors: &Colors) -> NumberFieldStepper {
+fn stepper(label: &'static str, icon: IconName, colors: &Colors) -> NumberFieldStepper {
     let hover = colors.hover;
     let active = colors.active;
     let disabled = colors.disabled;
@@ -111,5 +108,5 @@ fn stepper(label: &'static str, icon: &'static str, colors: &Colors) -> NumberFi
         .hover(move |style| style.bg(hover))
         .active(move |style| style.bg(active))
         .when_disabled(move |style| style.border_color(disabled).text_color(disabled))
-        .child(svg().data(icon.as_bytes()).size(px(16.)))
+        .child(Icon::new(icon).size(16.))
 }

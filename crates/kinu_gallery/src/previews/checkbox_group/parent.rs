@@ -1,11 +1,9 @@
-use gpui::{Context, Hsla, IntoElement, Oklcha, Render, Window, div, prelude::*, px, svg};
+use crate::ui::icon::{Icon, IconName};
+use gpui::{Context, Hsla, IntoElement, Oklcha, Render, Window, div, prelude::*, px};
 use kinu_ui::{
     CheckState, CheckboxGroup, CheckboxGroupItem, CheckboxGroupParent, ColorScheme, Field,
     FieldLabel,
 };
-
-const CHECK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="m2.5 8.5 4 4 7-9"/></svg>"##;
-const MIXED: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><line x1="3" y1="12" x2="21" y2="12" stroke="currentColor" vector-effect="non-scaling-stroke"/></svg>"##;
 
 pub struct ParentCheckboxGroup {
     selected: Vec<u8>,
@@ -115,13 +113,12 @@ fn checkbox<C: gpui::Styled + gpui::ParentElement>(
         });
     control.style().refine(style.style());
     control.children((state != CheckState::Unchecked).then(|| {
-        svg()
-            .data(if state == CheckState::Mixed {
-                MIXED.as_bytes()
-            } else {
-                CHECK.as_bytes()
-            })
-            .size(px(if state == CheckState::Mixed { 12. } else { 16. }))
-            .text_color(background)
+        Icon::new(if state == CheckState::Mixed {
+            IconName::MinusNonScaling
+        } else {
+            IconName::Check
+        })
+        .size(if state == CheckState::Mixed { 12. } else { 16. })
+        .text_color(background)
     }))
 }

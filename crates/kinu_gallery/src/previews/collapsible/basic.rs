@@ -1,4 +1,5 @@
-use gpui::{Context, Hsla, IntoElement, Oklcha, Render, Window, div, prelude::*, px, svg};
+use crate::ui::icon::{Icon, IconName};
+use gpui::{Context, Hsla, IntoElement, Oklcha, Render, Window, div, prelude::*, px};
 use kinu_ui::{
     Button, Collapsible, CollapsiblePanel, ColorScheme, PanelRetention, PanelTransition,
 };
@@ -6,7 +7,6 @@ use std::time::{Duration, Instant};
 
 const ICON_DURATION: Duration = Duration::from_millis(100);
 const PANEL_DURATION: Duration = Duration::from_millis(150);
-const CARET: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M6 12V4l4.5 4z"/></svg>"##;
 
 pub struct BasicCollapsible {
     open: bool,
@@ -71,12 +71,11 @@ impl Render for BasicCollapsible {
                 })
                 .child("Recovery keys")
                 .child(
-                    svg()
-                        .data(CARET.as_bytes())
-                        .size(px(16.))
+                    Icon::new(IconName::TriangleRight)
+                        .size(16.)
                         .flex_none()
                         .text_color(foreground)
-                        .with_transformation(gpui::Transformation::rotate(gpui::radians(angle))),
+                        .rotate(gpui::radians(angle)),
                 ),
             CollapsiblePanel::new(PanelRetention::KeepMounted)
                 .transition(PanelTransition::Timed(PANEL_DURATION))

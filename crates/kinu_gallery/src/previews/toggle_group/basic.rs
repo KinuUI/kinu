@@ -1,11 +1,6 @@
-use gpui::{
-    Context, Hsla, IntoElement, Oklcha, Render, Window, prelude::*, px, svg, transparent_black,
-};
+use crate::ui::icon::{Icon, IconName};
+use gpui::{Context, Hsla, IntoElement, Oklcha, Render, Window, prelude::*, px, transparent_black};
 use kinu_ui::{ColorScheme, Selection, ToggleGroup, ToggleGroupItem};
-
-const LEFT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"><path d="M2.5 4.5h11m-11 7h9M2.5 8h5"/></svg>"##;
-const CENTER: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"><path d="M2.5 4.5h11m-10 7h9M5.5 8h5"/></svg>"##;
-const RIGHT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"><path d="M2.5 4.5h11m-9 7h9M8.5 8h5"/></svg>"##;
 
 pub struct BasicToggleGroup {
     selection: Selection<u8>,
@@ -39,9 +34,9 @@ impl Render for BasicToggleGroup {
                 cx.notify();
             }));
         for (value, label, icon) in [
-            (0u8, "Align left", LEFT),
-            (1u8, "Align center", CENTER),
-            (2u8, "Align right", RIGHT),
+            (0u8, "Align left", IconName::AlignLeft),
+            (1u8, "Align center", IconName::AlignCenter),
+            (2u8, "Align right", IconName::AlignRight),
         ] {
             let pressed = self.selection.contains(&value);
             let glyph = if pressed { selected_glyph } else { foreground };
@@ -67,7 +62,7 @@ impl Render for BasicToggleGroup {
                         .outline_offset(px(1.))
                         .outline_color(foreground)
                 })
-                .child(svg().data(icon.as_bytes()).size(px(16.)).text_color(glyph));
+                .child(Icon::new(icon).size(16.).text_color(glyph));
             if !pressed {
                 item = item.active(move |style| style.bg(active));
             }

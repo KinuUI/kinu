@@ -1,7 +1,6 @@
-use gpui::{Context, Hsla, IntoElement, Oklcha, Render, Window, div, prelude::*, px, svg};
+use crate::ui::icon::{Icon, IconName};
+use gpui::{Context, Hsla, IntoElement, Oklcha, Render, Window, div, prelude::*, px};
 use kinu_ui::{CheckboxGroup, CheckboxGroupItem, ColorScheme, Field, FieldLabel};
-
-const CHECK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="m2.5 8.5 4 4 7-9"/></svg>"##;
 
 pub struct BasicCheckboxGroup {
     selected: Vec<u8>,
@@ -50,12 +49,9 @@ impl Render for BasicCheckboxGroup {
                         .outline_offset(px(2.))
                         .outline_color(foreground)
                 })
-                .children(checked.then(|| {
-                    svg()
-                        .data(CHECK.as_bytes())
-                        .size(px(16.))
-                        .text_color(background)
-                }));
+                .children(
+                    checked.then(|| Icon::new(IconName::Check).size(16.).text_color(background)),
+                );
             group = group.item(
                 Field::new(("apple-field", value as usize), control)
                     .label(FieldLabel::new(label))

@@ -1,11 +1,10 @@
 use gpui::{
-    Axis, Bounds, Context, FocusHandle, Hsla, IntoElement, Oklcha, Pixels, Render, StyleRefinement,
-    Window, fill, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
-    transparent_black,
+    Axis, Context, FocusHandle, Hsla, IntoElement, Oklcha, Render, StyleRefinement, Window,
+    prelude::*, px,
 };
 use kinu_ui::{
     ColorScheme, ScrollArea, ScrollAreaAxes, ScrollAreaContent, ScrollAreaScrollbar,
-    ScrollAreaState, ScrollAreaThumb, ScrollAreaViewport,
+    ScrollAreaState, ScrollAreaThumb, ScrollAreaViewport, ScrollFade,
 };
 use std::time::{Duration, Instant};
 
@@ -65,7 +64,7 @@ impl Render for FadeScrollArea {
             .accessibility_label("Article")
             .bg(background)
             .track_focus(&focus)
-            .mask(paint_fade)
+            .scroll_fade(ScrollFade::overflow_extent(Axis::Vertical, px(40.)))
             .child(content);
         ScrollArea::new("article", viewport)
             .w(px(384.))
@@ -172,48 +171,5 @@ impl Opacity {
             to,
             started: Some(now),
         }
-    }
-}
-
-fn fade_lengths(height: Pixels, state: &ScrollAreaState) -> (Pixels, Pixels) {
-    let overflow = state.overflow_distances();
-    (
-        overflow.y_start.min(px(40.)).min(height / 2.),
-        overflow.y_end.min(px(40.)).min(height / 2.),
-    )
-}
-fn paint_fade(bounds: Bounds<Pixels>, state: &ScrollAreaState, window: &mut Window) {
-    let (start, end) = fade_lengths(bounds.size.height, state);
-    let white = rgb(0xffffff);
-    let clear = transparent_black();
-    if start > px(0.) {
-        window.paint_quad(fill(
-            Bounds::new(bounds.origin, size(bounds.size.width, start)),
-            linear_gradient(
-                180.,
-                linear_color_stop(clear, 0.),
-                linear_color_stop(white, 1.),
-            ),
-        ));
-    }
-    window.paint_quad(fill(
-        Bounds::new(
-            bounds.origin + point(px(0.), start),
-            size(bounds.size.width, bounds.size.height - start - end),
-        ),
-        white,
-    ));
-    if end > px(0.) {
-        window.paint_quad(fill(
-            Bounds::new(
-                point(bounds.left(), bounds.bottom() - end),
-                size(bounds.size.width, end),
-            ),
-            linear_gradient(
-                180.,
-                linear_color_stop(white, 0.),
-                linear_color_stop(clear, 1.),
-            ),
-        ));
     }
 }

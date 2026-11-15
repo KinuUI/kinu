@@ -1,10 +1,9 @@
+use crate::ui::icon::{Icon, IconName};
 use gpui::{
     BoxShadow, Context, Hsla, IntoElement, Oklcha, Render, StyleRefinement, Window, div, hsla,
-    prelude::*, px, svg,
+    prelude::*, px,
 };
 use kinu_ui::{Button, ColorScheme, Menu, MenuItem, MenuItemState, PopupAlign};
-
-const CARET: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M12 6H4l4 4.5z"/></svg>"#;
 
 pub struct LongListMenu {
     open: bool,
@@ -72,7 +71,7 @@ impl Render for LongListMenu {
                     .outline_color(foreground)
             })
             .child("Recent documents")
-            .child(svg().data(CARET.as_bytes()).size(px(16.)));
+            .child(Icon::new(IconName::TriangleDown).size(16.));
         let panel = div()
             .min_w(px(224.))
             .max_h(px(352.))

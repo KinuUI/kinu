@@ -1,4 +1,5 @@
-use gpui::{Context, Hsla, IntoElement, Oklcha, Render, Window, div, prelude::*, px, svg};
+use crate::ui::icon::{Icon, IconName};
+use gpui::{Context, Hsla, IntoElement, Oklcha, Render, Window, div, prelude::*, px};
 use kinu_ui::{
     Accordion, AccordionItem, AccordionSelection, Button, CollapsiblePanel, ColorScheme,
     PanelRetention, PanelTransition,
@@ -7,7 +8,6 @@ use std::time::{Duration, Instant};
 
 const ICON_DURATION: Duration = Duration::from_millis(100);
 const PANEL_DURATION: Duration = Duration::from_millis(150);
-const PLUS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"><path d="M1.5 8h13M8 14.5v-13"/></svg>"##;
 
 pub struct BasicAccordion {
     selection: AccordionSelection<u8>,
@@ -62,12 +62,11 @@ impl BasicAccordion {
                 .focus_visible(move |s| s.outline_width(px(2.)).outline_color(foreground))
                 .child(label)
                 .child(
-                    svg()
-                        .data(PLUS.as_bytes())
-                        .size(px(16.))
+                    Icon::new(IconName::PlusThin)
+                        .size(16.)
                         .flex_none()
                         .text_color(foreground)
-                        .with_transformation(gpui::Transformation::rotate(gpui::radians(angle))),
+                        .rotate(gpui::radians(angle)),
                 ),
             CollapsiblePanel::new(PanelRetention::KeepMounted)
                 .transition(PanelTransition::Timed(PANEL_DURATION))

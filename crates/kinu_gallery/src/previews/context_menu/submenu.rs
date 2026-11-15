@@ -1,12 +1,11 @@
+use crate::ui::icon::{Icon, IconName};
 use gpui::{
     Context, Div, ElementId, Hsla, IntoElement, Render, StyleRefinement, Window, div, prelude::*,
-    px, rgb, rgba, svg,
+    px, rgb, rgba,
 };
 use kinu_ui::{
     ColorScheme, ContextMenu, MenuItem, MenuItemState, MenuSubmenu, MenuSubmenuState, PopupAlign,
 };
-
-const CARET: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M6 12V4l4.5 4z"/></svg>"#;
 
 pub struct SubmenuContextMenu {
     open: bool,
@@ -95,7 +94,7 @@ impl Render for SubmenuContextMenu {
                 .trigger_content(
                     div()
                         .child("Add to Playlist")
-                        .child(svg().data(CARET.as_bytes()).size(px(16.))),
+                        .child(Icon::new(IconName::TriangleRight).size(16.)),
                 )
                 .side_offset(px(-4.))
                 .align_offset(px(-4.))

@@ -1,11 +1,9 @@
+use crate::ui::icon::{Icon, IconName};
 use gpui::{
     BoxShadow, Context, Div, ElementId, Hsla, IntoElement, Render, StyleRefinement, Window, div,
-    prelude::*, px, rgb, svg,
+    prelude::*, px, rgb,
 };
 use kinu_ui::{Button, ColorScheme, Menu, MenuItem, MenuItemState, MenuSubmenu, MenuSubmenuState};
-
-const DOWN: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M12 6H4l4 4.5z"/></svg>"#;
-const RIGHT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M6 12V4l4.5 4z"/></svg>"#;
 
 #[derive(Clone)]
 enum Command {
@@ -93,7 +91,7 @@ fn branch_style(
 fn branch_content(label: &'static str) -> Div {
     div()
         .child(label)
-        .child(svg().data(RIGHT.as_bytes()).size(px(16.)).flex_none())
+        .child(Icon::new(IconName::TriangleRight).size(16.).flex_none())
 }
 impl Render for SubmenuExample {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -127,7 +125,7 @@ impl Render for SubmenuExample {
                     .outline_offset(px(-1.))
             })
             .child("Song")
-            .child(svg().data(DOWN.as_bytes()).size(px(16.)));
+            .child(Icon::new(IconName::TriangleDown).size(16.));
         let playlists = MenuSubmenu::new("playlists", "Playlists", surface(ink, paper, dark))
             .trigger_content(branch_content("Playlists"))
             .side_offset(px(-4.))
