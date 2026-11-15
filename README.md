@@ -35,9 +35,7 @@ Enable `x11` and/or `wayland` on `gpui_platform` when selecting Linux backends.
 
 Styled components and theme files are copied into the application as editable source. Their behavior is provided by `kinu_ui`.
 
-Edit the named variant and size branches in the installed `button.rs` to customize its presentation. Colors come from the application-owned `theme.toml`; per-button GPUI style methods override the component defaults. Each installation contains only the selected style.
-
-Button presentation applies common styles, variant styles, size styles, state decoration, and finally per-instance overrides, in that order.
+Edit the installed `button.rs` to customize variants and sizes. Colors and shared presentation settings come from the application-owned `theme.toml`; per-button GPUI style methods override the component defaults.
 
 ## Build from source
 
@@ -51,9 +49,17 @@ cargo run -p kinu_gallery
 Install editable components into an existing Rust application:
 
 ```sh
-cargo run -p kinu_cli -- init --project /path/to/app --sdk-version 0.1.1
+cargo run -p kinu_cli -- init --project /path/to/app --kinu-path /path/to/kinu
 cargo run -p kinu_cli -- add button --project /path/to/app
 ```
+
+Compare an installed component with its registry source:
+
+```sh
+cargo run -p kinu_cli -- diff button --project /path/to/app
+```
+
+To replace an existing component, add `--overwrite`. Replacement applies to the requested component only; customized dependencies and the application-owned theme remain protected. Review local edits before replacing a component. Components are installed at paths such as `ui::button` and `ui::switch`; shared presentation and motion helpers are installed under `ui::utils`. The CLI adds missing shared theme settings without replacing existing values.
 
 ## Upstream and license
 
@@ -64,7 +70,7 @@ cargo run -p kinu_cli -- add button --project /path/to/app
 Create a shared UI library and connect an application to it:
 
 ```sh
-cargo run -p kinu_cli -- init --project /path/to/workspace/apps/desktop --shared-ui crates/ui --sdk-version 0.1.1
+cargo run -p kinu_cli -- init --project /path/to/workspace/apps/desktop --shared-ui crates/ui --kinu-path /path/to/kinu
 cargo run -p kinu_cli -- add button --project /path/to/workspace/apps/desktop
 ```
 
