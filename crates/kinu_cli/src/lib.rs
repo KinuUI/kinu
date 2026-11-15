@@ -23,6 +23,23 @@ pub struct InitOptions {
     pub ui: PathBuf,
     pub theme: PathBuf,
 }
+/// Replacing existing source always requires an explicit caller choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExistingSource {
+    Preserve,
+    Overwrite,
+}
+fn distribution(name: &str) -> Result<(Registry, String)> {
+    let mut registry = Registry::bundled()?;
+    let selected = if matches!(name, "theme" | "icon" | "component-foundation" | "component-input-surface" | "component-selection" | "component-table-style") {
+        name.to_owned()
+    } else {
+        registry.project_public_distribution(name)?
+    };
+    registry.resolve(&selected)?;
+    Ok((registry, selected))
+}
+
 fn validate_relative(path: &Path) -> Result<()> {
     ensure!(
         !path.as_os_str().is_empty()
@@ -175,11 +192,17 @@ impl SourceEnvironment {
 }
 /// Emits a registry item's complete Rust files using the same transformation as `add`.
 pub fn component_sources(name: &str, environment: &SourceEnvironment) -> Result<Vec<String>> {
-    let registry = Registry::bundled()?;
+    render_sources(name, environment)
+}
+fn render_sources(
+    name: &str,
+    environment: &SourceEnvironment,
+) -> Result<Vec<String>> {
+    let (registry, selected) = distribution(name)?;
     let item = registry
         .items
         .iter()
-        .find(|item| item.name == name)
+        .find(|item| item.name == selected)
         .with_context(|| format!("Unknown registry item {name}"))?;
     item.files
         .iter()
@@ -187,6 +210,20 @@ pub fn component_sources(name: &str, environment: &SourceEnvironment) -> Result<
         .map(|file| render(&registry, file, environment))
         .collect()
 }
+
+/// Projects a complete example onto the same public modules as installed components.
+pub fn project_example_source(
+    source: &str,
+    environment: &SourceEnvironment,
+) -> Result<String> {
+    let registry = Registry::bundled()?;
+    registry::project_public_source(
+        source,
+        &environment.ui_module,
+        &registry.public_component_modules()?,
+    )
+}
+
 fn render(
     registry: &Registry,
     file: &RegistryFile,
@@ -220,6 +257,16 @@ fn render(
     }
     match file.kind {
         FileKind::Rust => {
+            if file.target == Target::Ui
+                && matches!(file.source.parent(), Some(parent) if parent == Path::new("") || parent == Path::new("utils"))
+                && file.destination.parent() != Some(Path::new("components"))
+            {
+                content = registry::project_public_source(
+                    &content,
+                    &environment.ui_module,
+                    &registry.public_component_modules()?,
+                )?;
+            }
             syn::parse_file(&content).with_context(|| {
                 format!("Invalid registry Rust source {}", file.source.display())
             })?;
@@ -250,6 +297,7 @@ fn install(
     config: &Config,
     registry: &Registry,
     file: &RegistryFile,
+    existing: ExistingSource,
 ) -> Result<Plan> {
     let target = destination(file, config);
     let path = project.join(&target);
@@ -273,11 +321,26 @@ fn install(
     } else if exists {
         let actual =
             fs::read(&path).with_context(|| format!("Read installed {}", path.display()))?;
-        ensure!(
-            actual == expected,
-            "{} already contains local changes; refusing to overwrite it",
-            path.display()
-        );
+        if actual != expected {
+            if file.source == Path::new("utils/presentation.rs") && existing == ExistingSource::Preserve {
+                let actual = std::str::from_utf8(&actual).context("Read installed Flow theme reader")?;
+                registry::validate_theme_color_owner(actual).with_context(|| format!("Validate installed theme reader {}", path.display()))?;
+            }
+            if file.source == Path::new("utils/presentation.rs") && existing == ExistingSource::Preserve {
+                use quote::ToTokens;
+                let actual = syn::parse_file(std::str::from_utf8(&actual)?)?;
+                let expected = syn::parse_file(std::str::from_utf8(&expected)?)?;
+                if actual.to_token_stream().to_string() == expected.to_token_stream().to_string() {
+                    return wire(plan, project, config, &target);
+                }
+            }
+            ensure!(
+                existing == ExistingSource::Overwrite,
+                "{} already contains local changes; refusing to overwrite it without --overwrite",
+                path.display()
+            );
+            plan = plan.stage_bytes(path.clone(), expected)?;
+        }
     } else {
         plan = plan.stage_bytes(path, expected)?;
     }
@@ -291,7 +354,339 @@ fn install_item(mut plan: Plan, project: &Path, config: &Config, name: &str) -> 
     let registry = Registry::bundled()?;
     for item in registry.resolve(name)? {
         for file in &item.files {
-            plan = install(plan, project, config, &registry, file)?;
+            plan = install(
+                plan,
+                project,
+                config,
+                &registry,
+                file,
+                ExistingSource::Preserve,
+            )?;
+        }
+    }
+    Ok(plan)
+}
+
+fn theme_file(registry: &Registry, target: Target) -> Result<&RegistryFile> {
+    let files = registry
+        .items
+        .iter()
+        .filter(|item| item.name == "theme")
+        .flat_map(|item| &item.files)
+        .filter(|file| file.target == target)
+        .collect::<Vec<_>>();
+    let label = match target {
+        Target::Theme => "theme",
+        Target::ThemeData => "theme_data",
+        _ => anyhow::bail!("Unsupported theme schema target {target:?}"),
+    };
+    ensure!(
+        files.len() == 1,
+        "Registry item theme must declare exactly one {label} file; found {}",
+        files.len()
+    );
+    Ok(files[0])
+}
+
+fn merge_missing_settings(
+    existing: &mut dyn toml_edit::TableLike,
+    template: &dyn toml_edit::TableLike,
+    path: &str,
+) -> Result<()> {
+    for (key, value) in template.iter() {
+        let field = format!("{path}.{key}");
+        match existing.get_mut(key) {
+            None => {
+                existing.insert(key, value.clone());
+            }
+            Some(current) => {
+                if let Some(table) = value.as_table_like() {
+                    let current = current.as_table_like_mut().with_context(|| {
+                        format!(
+                            "{field}: expected a settings table; existing value was not replaced"
+                        )
+                    })?;
+                    merge_missing_settings(current, table, &field)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Moves the legacy brand role without choosing between conflicting user colors.
+fn migrate_brand_colors(
+    data: toml_edit::DocumentMut,
+    template: &toml_edit::DocumentMut,
+) -> Result<toml_edit::DocumentMut> {
+    let mut migrated = data;
+    for scheme in ["light", "dark"] {
+        let legacy = migrated.get("flow")
+            .and_then(|item| item.get(scheme))
+            .and_then(|item| item.get("fluid-accent"))
+            .cloned();
+        let current = migrated.get(scheme)
+            .and_then(|item| item.get("brand"));
+        if let (Some(current), Some(legacy)) = (current, legacy.as_ref()) {
+            ensure!(
+                current.as_str().is_some() && current.as_str() == legacy.as_str(),
+                "{scheme}.brand conflicts with flow.{scheme}.fluid-accent; consolidate the two brand values before installing components; no application files changed"
+            );
+        }
+        if current.is_none() {
+            let value = match legacy {
+                Some(value) => value,
+                None => template.get(scheme)
+                    .and_then(|item| item.get("brand"))
+                    .with_context(|| format!("Registry theme is missing {scheme}.brand"))?
+                    .clone(),
+            };
+            let table = migrated.get_mut(scheme)
+                .and_then(toml_edit::Item::as_table_like_mut)
+                .with_context(|| format!("{scheme}: expected a theme table; no application files changed"))?;
+            table.insert("brand", value);
+        }
+        if let Some(table) = migrated.get_mut("flow")
+            .and_then(|item| item.get_mut(scheme))
+            .and_then(toml_edit::Item::as_table_like_mut) {
+            table.remove("fluid-accent");
+        }
+    }
+    Ok(migrated)
+}
+
+fn theme_setting_value(item: &toml_edit::Item) -> Result<toml::Value> {
+    let mut document = toml_edit::DocumentMut::new();
+    document["value"] = item.clone();
+    let mut parsed: toml::Table = toml::from_str(&document.to_string())
+        .context("Decode authored theme setting for conflict comparison")?;
+    parsed.remove("value").context("Missing authored theme setting")
+}
+
+/// Extracts only the neutral RGB form used by the previous bundled recipes.
+fn legacy_overlay_opacity(value: &toml_edit::Item, scheme: &str, state: &str) -> Result<f64> {
+    let invalid = || format!("{scheme}.{state}: legacy state color cannot be represented by the shared overlay; set {state}-opacity and remove the old color explicitly; no files changed");
+    let text = value.as_str().with_context(invalid)?.trim().to_ascii_lowercase();
+    let inner = text.strip_prefix("rgb(").and_then(|s| s.strip_suffix(')')).with_context(invalid)?;
+    let (channels, alpha) = inner.split_once('/').with_context(invalid)?;
+    let channels = channels.split_whitespace().map(str::parse::<f64>).collect::<std::result::Result<Vec<_>, _>>().with_context(invalid)?;
+    let neutral = if scheme == "light" { 0.0 } else { 255.0 };
+    ensure!(channels.len() == 3 && channels.iter().all(|c| *c == neutral), "{}", invalid());
+    let alpha = alpha.trim();
+    let opacity = match alpha.strip_suffix('%') {
+        Some(percent) => percent.trim().parse::<f64>().with_context(invalid)? / 100.0,
+        None => alpha.parse::<f64>().with_context(invalid)?,
+    };
+    ensure!(opacity.is_finite() && (0.0..=1.0).contains(&opacity), "{}", invalid());
+    Ok(opacity)
+}
+
+fn migrate_overlay_recipes(
+    data: toml_edit::DocumentMut,
+    template: &toml_edit::DocumentMut,
+) -> Result<toml_edit::DocumentMut> {
+    let mut migrated = data;
+    for scheme in ["light", "dark"] {
+        for state in ["hover", "active", "tint", "tint-hover"] {
+            let key = format!("{state}-opacity");
+            let mut authored = Vec::new();
+            if let Some(value) = migrated.get(scheme).and_then(|t| t.get(&key)) {
+                let value = theme_setting_value(value)?;
+                let opacity = value.as_float().or_else(|| value.as_integer().map(|n| n as f64))
+                    .with_context(|| format!("{scheme}.{key}: expected an opacity; no files changed"))?;
+                ensure!(opacity.is_finite() && (0.0..=1.0).contains(&opacity), "{scheme}.{key}: opacity must be between 0 and 1; no files changed");
+                authored.push(opacity);
+            }
+            for value in [
+                migrated.get(scheme).and_then(|t| t.get(state)),
+                migrated.get("flow").and_then(|t| t.get(scheme)).and_then(|t| t.get(state)),
+            ].into_iter().flatten() {
+                authored.push(legacy_overlay_opacity(value, scheme, state)?);
+            }
+            ensure!(authored.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 1e-9),
+                "{scheme}.{key}: conflicting legacy state colors or opacity; consolidate the values; no files changed");
+            let value = match authored.first() {
+                Some(opacity) => toml_edit::value(*opacity),
+                None => template.get(scheme).and_then(|t| t.get(&key)).with_context(|| format!("Registry theme missing {scheme}.{key}"))?.clone(),
+            };
+            let table = migrated.get_mut(scheme).and_then(toml_edit::Item::as_table_like_mut)
+                .with_context(|| format!("{scheme}: expected a theme table; no files changed"))?;
+            if table.get(&key).is_none() { table.insert(&key, value); }
+            table.remove(state);
+            if let Some(table) = migrated.get_mut("flow").and_then(|t| t.get_mut(scheme)).and_then(toml_edit::Item::as_table_like_mut) {
+                table.remove(state);
+            }
+        }
+    }
+    Ok(migrated)
+}
+
+fn migrate_scheme_colors(
+    data: toml_edit::DocumentMut,
+    template: &toml_edit::DocumentMut,
+) -> Result<toml_edit::DocumentMut> {
+    let mut migrated = data;
+    let keys = ["checker-a", "checker-b", "overlay",
+        "destructive-light", "destructive-fill", "destructive-foreground", "radio-border",
+        "selected", "thumb", "info", "success", "warning", "surfaces", "shadows"];
+    for scheme in ["light", "dark"] {
+        let expected = template.get(scheme).and_then(toml_edit::Item::as_table_like)
+            .with_context(|| format!("Registry theme is missing {scheme}"))?;
+        let legacy = migrated.get("flow").and_then(|item| item.get(scheme)).cloned();
+        if let Some(legacy) = &legacy {
+            let table = legacy.as_table_like().with_context(|| format!("flow.{scheme}: expected a color table; no files changed"))?;
+            for (key, _) in table.iter() {
+                ensure!(keys.contains(&key), "Unknown legacy color flow.{scheme}.{key}; no files changed");
+            }
+        }
+        let target = migrated.get_mut(scheme).and_then(toml_edit::Item::as_table_like_mut)
+            .with_context(|| format!("{scheme}: expected a color table; no files changed"))?;
+        for key in keys {
+            let value = expected.get(key).with_context(|| format!("Registry theme is missing {scheme}.{key}"))?;
+            let old = legacy.as_ref().and_then(|item| item.get(key));
+            if let Some(current) = target.get(key) {
+                if let Some(old) = old {
+                    ensure!(theme_setting_value(current)? == theme_setting_value(old)?,
+                        "{scheme}.{key} conflicts with flow.{scheme}.{key}; consolidate the two values; no files changed");
+                }
+            } else {
+                let value = match old { Some(old) => old, None => value };
+                target.insert(key, value.clone());
+            }
+        }
+        if let Some(flow) = migrated.get_mut("flow").and_then(toml_edit::Item::as_table_like_mut) {
+            flow.remove(scheme);
+        }
+    }
+    Ok(migrated)
+}
+
+enum ThemeExtension {
+    ThemeOnly,
+    Components,
+}
+
+/// Moves the former implementation-specific section without replacing authored values.
+fn migrate_component_settings(mut data: toml_edit::DocumentMut) -> Result<toml_edit::DocumentMut> {
+    if let Some(legacy) = data.remove("flow") {
+        ensure!(legacy.is_table(), "flow: expected a settings table; no files changed");
+        ensure!(data.get("components").is_none(), "Both flow and components settings exist; consolidate them explicitly before installing components; no files changed");
+        data["components"] = legacy;
+    }
+    Ok(data)
+}
+
+/// Keeps named animation values while removing the implementation-specific section name.
+fn migrate_animation_profiles(mut data: toml_edit::DocumentMut) -> Result<toml_edit::DocumentMut> {
+    if let Some(motion) = data.get_mut("motion").and_then(toml_edit::Item::as_table_like_mut) {
+        if let Some(legacy) = motion.remove("standard") {
+            ensure!(legacy.is_table(), "motion.standard: expected animation profiles; no files changed");
+            ensure!(motion.get("animations").is_none(), "Both motion.standard and motion.animations exist; consolidate them explicitly before installing components; no files changed");
+            motion.insert("animations", legacy);
+        }
+    }
+    Ok(data)
+}
+
+/// Installs only missing shared settings and upgrades the loader in the same transaction.
+fn prepare_theme(
+    mut plan: Plan,
+    project: &Path,
+    config: &Config,
+    registry: &Registry,
+    extension: ThemeExtension,
+) -> Result<Plan> {
+    let data_file = theme_file(registry, Target::ThemeData)?;
+    let data_path = project.join(destination(data_file, config));
+    let environment = SourceEnvironment::from_config(config)?;
+    let template = render(registry, data_file, &environment)?.parse::<toml_edit::DocumentMut>()?;
+    let original = fs::read_to_string(&data_path)
+        .with_context(|| format!("Read application theme {}", data_path.display()))?;
+    let mut data = original
+        .parse::<toml_edit::DocumentMut>()
+        .with_context(|| format!("Parse application theme {}", data_path.display()))?;
+    data = migrate_brand_colors(data, &template)?;
+    data = migrate_overlay_recipes(data, &template)?;
+    data = migrate_scheme_colors(data, &template)?;
+    for scheme in ["light", "dark"] {
+        let path = format!("{scheme}.syntax");
+        let expected = template.get(scheme).and_then(|table| table.get("syntax"))
+            .with_context(|| format!("Registry theme is missing {path}"))?;
+        let target = data.get_mut(scheme).and_then(toml_edit::Item::as_table_like_mut)
+            .with_context(|| format!("{}: {scheme} must be a theme table; no files changed", data_path.display()))?;
+        match target.get_mut("syntax") {
+            None => { target.insert("syntax", expected.clone()); }
+            Some(current) => {
+                let expected = expected.as_table_like().with_context(|| format!("Registry {path} must be a table"))?;
+                let current = current.as_table_like_mut()
+                    .with_context(|| format!("{}: {path} must be a table; existing value was not replaced", data_path.display()))?;
+                for (key, value) in current.iter() {
+                    ensure!(expected.get(key).is_some(), "{}: unknown token {path}.{key}; no files changed", data_path.display());
+                    ensure!(value.as_str().is_some(), "{}: {path}.{key} must be a color string; existing value was not replaced", data_path.display());
+                }
+                merge_missing_settings(current, expected, &path)?;
+            }
+        }
+    }
+    data = migrate_component_settings(data)?;
+    data = migrate_animation_profiles(data)?;
+    if let Some(components) = data.get("components").and_then(toml_edit::Item::as_table_like) {
+        ensure!(
+            components.get("transitions").is_none() && components.get("easings").is_none(),
+            "{}: the previous components.transitions/components.easings motion API requires updating theme.rs, theme.toml, and copied component sources together; no files changed",
+            data_path.display()
+        );
+    }
+    let sections: &[&str] = match extension {
+        ThemeExtension::ThemeOnly => &["motion"],
+        ThemeExtension::Components => &["motion", "components"],
+    };
+    for &section in sections {
+        let expected = template
+            .get(section)
+            .with_context(|| format!("Registry theme is missing {section}"))?;
+        match data.get_mut(section) {
+            None => {
+                data[section] = expected.clone();
+            }
+            Some(current) => {
+                let expected = expected
+                    .as_table_like()
+                    .with_context(|| format!("Registry {section} must be a table"))?;
+                let current = current.as_table_like_mut().with_context(|| {
+                    format!(
+                        "{}: {section} must be a table; no files changed",
+                        data_path.display()
+                    )
+                })?;
+                merge_missing_settings(current, expected, section).with_context(|| {
+                    format!("Merge missing settings in {}", data_path.display())
+                })?;
+            }
+        }
+    }
+    let schema = theme_file(registry, Target::Theme)?;
+    let schema_path = project.join(destination(schema, config));
+    let installed = fs::read_to_string(&schema_path)
+        .with_context(|| format!("Read application theme loader {}", schema_path.display()))?;
+    let template = render(registry, schema, &environment)?;
+    let upgraded = registry::upgrade_theme_source(&installed, &template).with_context(|| {
+        format!(
+            "Upgrade theme loader {}; no application files changed",
+            schema_path.display()
+        )
+    })?;
+    if data.to_string() != original {
+        plan = plan.stage(data_path, data.to_string())?;
+    }
+    if upgraded != installed {
+        plan = plan.stage(schema_path, upgraded)?;
+    }
+    if let Some(file) = registry.items.iter().flat_map(|item| &item.files)
+        .find(|file| file.source == Path::new("utils/presentation.rs")) {
+        let path = project.join(destination(file, config));
+        if let Some(installed) = plan.content(&path)? {
+            registry::validate_theme_color_owner(&installed).with_context(|| format!("Validate installed theme reader {}", path.display()))?;
         }
     }
     Ok(plan)
@@ -303,19 +698,10 @@ fn validate_required_theme_tokens(
     registry: &Registry,
     items: &[&registry::Item],
 ) -> Result<()> {
-    let theme_data = registry
-        .items
-        .iter()
-        .filter(|item| item.name == "theme")
-        .flat_map(|item| &item.files)
-        .filter(|file| file.target == Target::ThemeData)
-        .collect::<Vec<_>>();
-    ensure!(
-        theme_data.len() == 1,
-        "Registry item theme must declare exactly one theme_data file; found {}",
-        theme_data.len()
-    );
-    let path = project.join(destination(theme_data[0], config));
+    let path = project.join(destination(
+        theme_file(registry, Target::ThemeData)?,
+        config,
+    ));
     let source =
         fs::read_to_string(&path).with_context(|| format!("Read theme {}", path.display()))?;
     let document: toml_edit::DocumentMut = source
@@ -420,26 +806,62 @@ pub fn init(options: InitOptions) -> Result<Vec<PathBuf>> {
 
 /// Installs editable registry files and their module declarations, preserving a customized theme.
 pub fn add(project: &Path, name: &str) -> Result<Vec<PathBuf>> {
+    add_with_policy(project, name, ExistingSource::Preserve)
+}
+
+/// Installs the component with an explicit replacement policy; dependency files remain protected.
+pub fn add_with_policy(project: &Path, name: &str, existing: ExistingSource) -> Result<Vec<PathBuf>> {
+    install_source(project, name, existing)
+}
+
+fn install_source(
+    project: &Path,
+    name: &str,
+    existing: ExistingSource,
+) -> Result<Vec<PathBuf>> {
     let project = workspace::installation_project(project)?;
     Transaction::execute(&workspace::locking_root(&project)?, |transaction| {
         let config = read_config(&project)?;
-        let registry = Registry::bundled()?;
-        validate_required_theme_tokens(&project, &config, &registry, &registry.resolve(name)?)?;
-        let plan = ignore_metadata(Plan::default(), &project)?;
-        transaction.commit(install_item(plan, &project, &config, name)?)
+        let (registry, selected) = distribution(name)?;
+        let items = registry.resolve(&selected)?;
+        validate_required_theme_tokens(&project, &config, &registry, &items)?;
+        let mut plan = ignore_metadata(Plan::default(), &project)?;
+        let extension = if items.iter().any(|item| item.name.starts_with("component-")) {
+            ThemeExtension::Components
+        } else {
+            ThemeExtension::ThemeOnly
+        };
+        if !selected.starts_with("utility-") || items.iter().any(|item| item.name == "theme" || item.name.starts_with("component-")) {
+            plan = prepare_theme(plan, &project, &config, &registry, extension)?;
+        }
+        for item in items {
+            let policy = if item.name == selected {
+                existing
+            } else {
+                ExistingSource::Preserve
+            };
+            for file in &item.files {
+                plan = install(plan, &project, &config, &registry, file, policy)?;
+            }
+        }
+        transaction.commit(plan)
     })
 }
 
 /// Reports installed files whose content differs from the bundled registry originals.
 pub fn diff(project: &Path, name: &str) -> Result<String> {
+    compare_source(project, name)
+}
+
+fn compare_source(project: &Path, name: &str) -> Result<String> {
     let project = workspace::installation_project(project)?;
     Transaction::execute(&workspace::locking_root(&project)?, |_transaction| {
         let config = read_config(&project)?;
-        let registry = Registry::bundled()?;
+        let (registry, selected) = distribution(name)?;
         let item = registry
             .items
             .iter()
-            .find(|item| item.name == name)
+            .find(|item| item.name == selected)
             .with_context(|| format!("Unknown registry item {name}"))?;
         let mut output = String::new();
         for file in &item.files {

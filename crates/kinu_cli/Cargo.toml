@@ -11,7 +11,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap = { version = "=4.5.49", features = ["derive"] }
 serde = { workspace = true, features = ["derive"] }
-syn = { workspace = true, default-features = true, features = ["full"] }
+syn = { workspace = true, default-features = true, features = ["full", "visit", "visit-mut"] }
 toml = "=0.9.8"
 toml_edit = "=0.22.27"
 tempfile.workspace = true

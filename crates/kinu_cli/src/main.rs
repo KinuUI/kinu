@@ -2,7 +2,7 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "cargo kinu", about = "Install editable Kinu components")]
+#[command(name = "cargo kinu", about = "Install editable Kinu components and utilities")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -37,9 +37,12 @@ enum Command {
         #[arg(long, default_value = "src/theme.rs")]
         theme: PathBuf,
     },
-    /// Copy a component and wire its Rust modules.
+    /// Copy a component or utility and wire its Rust modules.
     Add {
         name: String,
+        /// Replace the requested source; dependency files remain protected.
+        #[arg(long)]
+        overwrite: bool,
         #[arg(long, default_value = ".")]
         project: PathBuf,
     },
@@ -95,8 +98,22 @@ fn run() -> anyhow::Result<()> {
                 None => kinu_cli::init(options)?,
             }
         }
-        Command::Add { name, project } => kinu_cli::add(&project, &name)?,
-        Command::Diff { name, project } => {
+        Command::Add {
+            name,
+            project,
+            overwrite,
+        } => {
+            let existing = if overwrite {
+                kinu_cli::ExistingSource::Overwrite
+            } else {
+                kinu_cli::ExistingSource::Preserve
+            };
+            kinu_cli::add_with_policy(&project, &name, existing)?
+        }
+        Command::Diff {
+            name,
+            project,
+        } => {
             print!("{}", kinu_cli::diff(&project, &name)?);
             return Ok(());
         }

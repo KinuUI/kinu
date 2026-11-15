@@ -18,7 +18,7 @@ target = "theme_data"
 destination = "theme.toml"
 imports = []
 kind = "toml"
-bindings = [{ kind = "toml_table", table = "light", source = "generated/colors/{base_color}/light.toml" }, { kind = "toml_table", table = "dark", source = "generated/colors/{base_color}/dark.toml" }, { kind = "toml_value", key = "font-sans", source = "generated/styles/{style}/font.toml" }]
+bindings = [{ kind = "toml_palette", table = "light", source = "generated/colors/{base_color}/light.toml" }, { kind = "toml_palette", table = "dark", source = "generated/colors/{base_color}/dark.toml" }, { kind = "toml_value", key = "font-sans", source = "generated/styles/{style}/font.toml" }]
 
 [[items.files]]
 source = "assets/fonts/{font_folder}/static/{font}-400.ttf"
@@ -101,27 +101,15 @@ imports = []
 bindings = []
 
 [[items]]
-name = "button"
-required_theme_tokens = ["background", "foreground", "primary", "primary-foreground", "secondary", "secondary-foreground", "muted", "destructive", "border", "input", "ring"]
-registry_dependencies = ["theme"]
-[[items.files]]
-source = "button.rs"
-target = "ui"
-destination = "button.rs"
-imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::theme::IconSize;", target = "theme" }]
-kind = "rust"
-bindings = [{ kind = "rust_function", function = "presentation", source = "generated/styles/{style}/button.rs" }]
-
-[[items]]
 name = "icon"
 required_theme_tokens = []
-registry_dependencies = ["theme"]
+registry_dependencies = []
 [[items.files]]
 source = "icon.rs"
 target = "ui"
 destination = "icon.rs"
 kind = "rust"
-imports = [{ statement = "use crate::theme::IconSize;", target = "theme" }]
+imports = []
 bindings = []
 
 [[items.files]]
@@ -180,50 +168,1840 @@ kind = "asset"
 imports = []
 bindings = []
 
-[[items]]
-name = "spinner"
-required_theme_tokens = []
-registry_dependencies = ["icon"]
 [[items.files]]
-source = "spinner.rs"
+source = "assets/icons/LICENSE-base-ui"
 target = "ui"
-destination = "spinner.rs"
-kind = "rust"
+destination = "assets/icons/LICENSE-base-ui"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/LICENSE-tabler"
+target = "ui"
+destination = "assets/icons/LICENSE-tabler"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/activity.svg"
+target = "ui"
+destination = "assets/icons/activity.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/align-center.svg"
+target = "ui"
+destination = "assets/icons/align-center.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/align-left.svg"
+target = "ui"
+destination = "assets/icons/align-left.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/align-right.svg"
+target = "ui"
+destination = "assets/icons/align-right.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/arrow-down.svg"
+target = "ui"
+destination = "assets/icons/arrow-down.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/arrow-left.svg"
+target = "ui"
+destination = "assets/icons/arrow-left.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/arrow-right.svg"
+target = "ui"
+destination = "assets/icons/arrow-right.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/badge-check.svg"
+target = "ui"
+destination = "assets/icons/badge-check.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/bold-filled.svg"
+target = "ui"
+destination = "assets/icons/bold-filled.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/bold.svg"
+target = "ui"
+destination = "assets/icons/bold.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/bookmark.svg"
+target = "ui"
+destination = "assets/icons/bookmark.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/caret-up-down.svg"
+target = "ui"
+destination = "assets/icons/caret-up-down.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/check.svg"
+target = "ui"
+destination = "assets/icons/check.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/chevron-right.svg"
+target = "ui"
+destination = "assets/icons/chevron-right.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/chevrons-up-down.svg"
+target = "ui"
+destination = "assets/icons/chevrons-up-down.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/circle-alert.svg"
+target = "ui"
+destination = "assets/icons/circle-alert.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/folder-code.svg"
+target = "ui"
+destination = "assets/icons/folder-code.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/heart-filled.svg"
+target = "ui"
+destination = "assets/icons/heart-filled.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/heart-outline.svg"
+target = "ui"
+destination = "assets/icons/heart-outline.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/italic-filled.svg"
+target = "ui"
+destination = "assets/icons/italic-filled.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/italic.svg"
+target = "ui"
+destination = "assets/icons/italic.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/layout.svg"
+target = "ui"
+destination = "assets/icons/layout.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/minus-non-scaling.svg"
+target = "ui"
+destination = "assets/icons/minus-non-scaling.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/minus-thick.svg"
+target = "ui"
+destination = "assets/icons/minus-thick.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/minus-thin.svg"
+target = "ui"
+destination = "assets/icons/minus-thin.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/minus.svg"
+target = "ui"
+destination = "assets/icons/minus.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/panel.svg"
+target = "ui"
+destination = "assets/icons/panel.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/shuffle.svg"
+target = "ui"
+destination = "assets/icons/shuffle.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/plus-thin.svg"
+target = "ui"
+destination = "assets/icons/plus-thin.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/plus.svg"
+target = "ui"
+destination = "assets/icons/plus.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/terminal.svg"
+target = "ui"
+destination = "assets/icons/terminal.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/wrap-text.svg"
+target = "ui"
+destination = "assets/icons/wrap-text.svg"
+imports = []
+kind = "asset"
+bindings = []
+
+[[items.files]]
+source = "assets/icons/triangle-down.svg"
+target = "ui"
+destination = "assets/icons/triangle-down.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/triangle-right.svg"
+target = "ui"
+destination = "assets/icons/triangle-right.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/triangle-up.svg"
+target = "ui"
+destination = "assets/icons/triangle-up.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/underline-filled.svg"
+target = "ui"
+destination = "assets/icons/underline-filled.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/underline.svg"
+target = "ui"
+destination = "assets/icons/underline.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/color-scrub-cursor.svg"
+target = "ui"
+destination = "assets/icons/color-scrub-cursor.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/checkbox-group-check.svg"
+target = "ui"
+destination = "assets/icons/checkbox-group-check.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/check-stroke.svg"
+target = "ui"
+destination = "assets/icons/check-stroke.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/chevron-down.svg"
+target = "ui"
+destination = "assets/icons/chevron-down.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/chevron-up.svg"
+target = "ui"
+destination = "assets/icons/chevron-up.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/more-horizontal.svg"
+target = "ui"
+destination = "assets/icons/more-horizontal.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/x.svg"
+target = "ui"
+destination = "assets/icons/x.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/search.svg"
+target = "ui"
+destination = "assets/icons/search.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/file-text.svg"
+target = "ui"
+destination = "assets/icons/file-text.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/book-open-check.svg"
+target = "ui"
+destination = "assets/icons/book-open-check.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/inbox.svg"
+target = "ui"
+destination = "assets/icons/inbox.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/mail.svg"
+target = "ui"
+destination = "assets/icons/mail.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/sun.svg"
+target = "ui"
+destination = "assets/icons/sun.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/monitor.svg"
+target = "ui"
+destination = "assets/icons/monitor.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/globe.svg"
+target = "ui"
+destination = "assets/icons/globe.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/lock.svg"
+target = "ui"
+destination = "assets/icons/lock.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/link.svg"
+target = "ui"
+destination = "assets/icons/link.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/pencil.svg"
+target = "ui"
+destination = "assets/icons/pencil.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/banner-circle-filled.svg"
+target = "ui"
+destination = "assets/icons/banner-circle-filled.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/banner-error-mark.svg"
+target = "ui"
+destination = "assets/icons/banner-error-mark.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/banner-info-mark.svg"
+target = "ui"
+destination = "assets/icons/banner-info-mark.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/banner-success-mark.svg"
+target = "ui"
+destination = "assets/icons/banner-success-mark.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/banner-warning-filled.svg"
+target = "ui"
+destination = "assets/icons/banner-warning-filled.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/banner-warning-mark.svg"
+target = "ui"
+destination = "assets/icons/banner-warning-mark.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/LICENSE-fluid-functionalism"
+target = "ui"
+destination = "assets/icons/LICENSE-fluid-functionalism"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/calendar.svg"
+target = "ui"
+destination = "assets/icons/calendar.svg"
+imports = []
+kind = "asset"
+bindings = []
+
+[[items.files]]
+source = "assets/icons/smile.svg"
+target = "ui"
+destination = "assets/icons/smile.svg"
+imports = []
+kind = "asset"
+bindings = []
+
+[[items.files]]
+source = "assets/icons/calculator.svg"
+target = "ui"
+destination = "assets/icons/calculator.svg"
+imports = []
+kind = "asset"
+bindings = []
+
+[[items.files]]
+source = "assets/icons/user.svg"
+target = "ui"
+destination = "assets/icons/user.svg"
+imports = []
+kind = "asset"
+bindings = []
+
+[[items.files]]
+source = "assets/icons/credit-card.svg"
+target = "ui"
+destination = "assets/icons/credit-card.svg"
+imports = []
+kind = "asset"
+bindings = []
+
+[[items.files]]
+source = "assets/icons/settings.svg"
+target = "ui"
+destination = "assets/icons/settings.svg"
+imports = []
+kind = "asset"
+bindings = []
+
+[[items.files]]
+source = "assets/icons/circle-check.svg"
+target = "ui"
+destination = "assets/icons/circle-check.svg"
+imports = []
+kind = "asset"
+bindings = []
+
+[[items.files]]
+source = "assets/icons/info.svg"
+target = "ui"
+destination = "assets/icons/info.svg"
+imports = []
+kind = "asset"
+bindings = []
+
+[[items.files]]
+source = "assets/icons/triangle-alert.svg"
+target = "ui"
+destination = "assets/icons/triangle-alert.svg"
+imports = []
+kind = "asset"
+bindings = []
+
+[[items.files]]
+source = "assets/icons/octagon-x.svg"
+target = "ui"
+destination = "assets/icons/octagon-x.svg"
+imports = []
+kind = "asset"
+bindings = []
+
+[[items.files]]
+source = "assets/icons/house.svg"
+target = "ui"
+destination = "assets/icons/house.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/folder-open.svg"
+target = "ui"
+destination = "assets/icons/folder-open.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/folder.svg"
+target = "ui"
+destination = "assets/icons/folder.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/folder-plus.svg"
+target = "ui"
+destination = "assets/icons/folder-plus.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/copy.svg"
+target = "ui"
+destination = "assets/icons/copy.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/scissors.svg"
+target = "ui"
+destination = "assets/icons/scissors.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/clipboard-paste.svg"
+target = "ui"
+destination = "assets/icons/clipboard-paste.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/trash.svg"
+target = "ui"
+destination = "assets/icons/trash.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/layout-grid.svg"
+target = "ui"
+destination = "assets/icons/layout-grid.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/list.svg"
+target = "ui"
+destination = "assets/icons/list.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/zoom-in.svg"
+target = "ui"
+destination = "assets/icons/zoom-in.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/zoom-out.svg"
+target = "ui"
+destination = "assets/icons/zoom-out.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/bell.svg"
+target = "ui"
+destination = "assets/icons/bell.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/circle-question-mark.svg"
+target = "ui"
+destination = "assets/icons/circle-question-mark.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/image.svg"
+target = "ui"
+destination = "assets/icons/image.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/code.svg"
+target = "ui"
+destination = "assets/icons/code.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/LICENSE-lucide-0.577.0"
+target = "ui"
+destination = "assets/icons/LICENSE-lucide-0.577.0"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/circle.svg"
+target = "ui"
+destination = "assets/icons/circle.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/shield.svg"
+target = "ui"
+destination = "assets/icons/shield.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/palette.svg"
+target = "ui"
+destination = "assets/icons/palette.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/pipette.svg"
+target = "ui"
+destination = "assets/icons/pipette.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/moon.svg"
+target = "ui"
+destination = "assets/icons/moon.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/brain.svg"
+target = "ui"
+destination = "assets/icons/brain.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/play.svg"
+target = "ui"
+destination = "assets/icons/play.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/square-library.svg"
+target = "ui"
+destination = "assets/icons/square-library.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/clock.svg"
+target = "ui"
+destination = "assets/icons/clock.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/star.svg"
+target = "ui"
+destination = "assets/icons/star.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/users.svg"
+target = "ui"
+destination = "assets/icons/users.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/LICENSE-lucide-0.564.0"
+target = "ui"
+destination = "assets/icons/LICENSE-lucide-0.564.0"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/rocket.svg"
+target = "ui"
+destination = "assets/icons/rocket.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/message-circle.svg"
+target = "ui"
+destination = "assets/icons/message-circle.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/corner-down-right.svg"
+target = "ui"
+destination = "assets/icons/corner-down-right.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/ellipsis-vertical.svg"
+target = "ui"
+destination = "assets/icons/ellipsis-vertical.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/sliders-horizontal.svg"
+target = "ui"
+destination = "assets/icons/sliders-horizontal.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/lightbulb.svg"
+target = "ui"
+destination = "assets/icons/lightbulb.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/square-terminal.svg"
+target = "ui"
+destination = "assets/icons/square-terminal.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/bot.svg"
+target = "ui"
+destination = "assets/icons/bot.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/book-open.svg"
+target = "ui"
+destination = "assets/icons/book-open.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/settings-2.svg"
+target = "ui"
+destination = "assets/icons/settings-2.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/frame.svg"
+target = "ui"
+destination = "assets/icons/frame.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/chart-pie.svg"
+target = "ui"
+destination = "assets/icons/chart-pie.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/map.svg"
+target = "ui"
+destination = "assets/icons/map.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/chart-line.svg"
+target = "ui"
+destination = "assets/icons/chart-line.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/shopping-bag.svg"
+target = "ui"
+destination = "assets/icons/shopping-bag.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/shopping-cart.svg"
+target = "ui"
+destination = "assets/icons/shopping-cart.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/file.svg"
+target = "ui"
+destination = "assets/icons/file.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/life-buoy.svg"
+target = "ui"
+destination = "assets/icons/life-buoy.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/send.svg"
+target = "ui"
+destination = "assets/icons/send.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/mouse-pointer-2.svg"
+target = "ui"
+destination = "assets/icons/mouse-pointer-2.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
+source = "assets/icons/pause.svg"
+target = "ui"
+destination = "assets/icons/pause.svg"
+kind = "asset"
 imports = []
 bindings = []
 
 [[items]]
-name = "button_group"
+name = "component-foundation"
 required_theme_tokens = []
-registry_dependencies = ["button"]
+registry_dependencies = []
+
 [[items.files]]
-source = "button_group.rs"
+source = "utils/presentation.rs"
 target = "ui"
-destination = "button_group.rs"
+destination = "utils/presentation.rs"
+imports = [{ statement = "use crate::theme::{\n    ComponentSettings, ShapeSetting, SizeSetting, ShadowRecipeCache,\n    Theme, ThemePalette,\n};", target = "theme" }]
 kind = "rust"
+bindings = []
+
+[[items.files]]
+source = "utils/motion.rs"
+target = "ui"
+destination = "utils/motion.rs"
+imports = [{ statement = "use crate::theme::{\n    AnimationProfiles, AnimationSettings, EasingSettings, EasingProfiles, MotionSettings, MotionSpringCache, MotionTierSettings,\n};", target = "theme" }]
+kind = "rust"
+bindings = []
+
+[[items.files]]
+source = "utils/hover.rs"
+target = "ui"
+destination = "utils/hover.rs"
 imports = []
+kind = "rust"
+bindings = []
+
+[[items.files]]
+source = "utils/assets/InterVariable.ttf"
+target = "ui"
+destination = "utils/assets/InterVariable.ttf"
+imports = []
+kind = "asset"
+bindings = []
+
+[[items.files]]
+source = "utils/assets/OFL.txt"
+target = "ui"
+destination = "utils/assets/OFL.txt"
+imports = []
+kind = "asset"
+bindings = []
+
+
+[[items]]
+name = "component-button"
+required_theme_tokens = []
+registry_dependencies = ["component-foundation"]
+[[items.files]]
+source = "button.rs"
+target = "ui"
+destination = "components/button.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::utils::motion::{TimedValue, mix_oklab};", target = "ui" }, { statement = "use crate::ui::utils::presentation::{ThemeScheme, ControlSize, ComponentTheme};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+
+[[items]]
+name = "component-tabs"
+required_theme_tokens = []
+registry_dependencies = ["component-foundation"]
+[[items.files]]
+source = "tabs.rs"
+target = "ui"
+destination = "components/tabs.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::utils::{\n    hover::{HoverMotion, HoverHighlight, HoverAxis, HoverItem, HoverSnapshot, HoverTarget},\n    motion::TimedValue,\n    presentation::{ThemeScheme, ControlSize, ComponentTheme},\n};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+
+[[items]]
+name = "component-radio-group"
+required_theme_tokens = []
+registry_dependencies = ["component-selection"]
+[[items.files]]
+source = "radio_group.rs"
+target = "ui"
+destination = "components/radio_group.rs"
+imports = [{ statement = "use crate::ui::utils::{\n    hover::{HoverMotion, HoverHighlight, HoverAxis, HoverItem, HoverSnapshot, HoverTarget},\n    selection::choice_label,\n    presentation::{ThemeScheme, ControlSize, ComponentTheme},\n};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+
+[[items]]
+name = "component-accordion"
+required_theme_tokens = []
+registry_dependencies = ["component-foundation", "icon"]
+[[items.files]]
+source = "accordion.rs"
+target = "ui"
+destination = "components/accordion.rs"
+imports = [{ statement = "use crate::ui::utils::{\n    hover::{HoverMotion, HoverHighlight, HoverAxis, HoverItem, HoverSnapshot, HoverTarget},\n    presentation::{ThemeScheme, ControlSize, ComponentTheme},\n};", target = "ui" }, { statement = "use crate::ui::icon::{Icon, IconName};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+
+[[items]]
+name = "component-badge"
+required_theme_tokens = []
+registry_dependencies = ["component-foundation"]
+[[items.files]]
+source = "badge.rs"
+target = "ui"
+destination = "components/badge.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::utils::presentation::{ThemeScheme, ControlSize, TextRole, ComponentTheme};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+
+[[items]]
+name = "component-tooltip"
+required_theme_tokens = []
+registry_dependencies = ["component-foundation", "component-kbd"]
+[[items.files]]
+source = "tooltip.rs"
+target = "ui"
+destination = "components/tooltip.rs"
+imports = [{ statement = "use crate::ui::utils::presentation::{ThemeScheme, TypographyMetrics, TextRole, ComponentTheme};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+
+[[items]]
+name = "component-card"
+required_theme_tokens = []
+registry_dependencies = ["component-foundation", "icon"]
+[[items.files]]
+source = "card.rs"
+target = "ui"
+destination = "components/card.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::utils::{\n    hover::{HoverMotion, HoverHighlight, HoverAxis, HoverItem, HoverSnapshot, HoverTarget},\n    motion::TimedValue,\n    presentation::{\n        FontWeightStyle, ThemeScheme, ControlSize, SurfaceLevel, TextRole, ComponentTheme,\n    },\n};", target = "ui" }, { statement = "use crate::ui::icon::{Icon, IconName};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+
+[[items]]
+name = "component-switch"
+required_theme_tokens = []
+registry_dependencies = ["component-foundation"]
+[[items.files]]
+source = "switch.rs"
+target = "ui"
+destination = "components/switch.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::utils::{\n    motion::{MotionProfile, TimedValue, mix_oklab},\n    presentation::{CapTrimmed, ThemeScheme, Shape, ControlSize, ComponentTheme},\n};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+
+[[items]]
+name = "component-checkbox"
+required_theme_tokens = []
+registry_dependencies = ["component-foundation"]
+[[items.files]]
+source = "checkbox.rs"
+target = "ui"
+destination = "components/checkbox.rs"
+imports = [{ statement = "use crate::ui::utils::presentation::{ThemeScheme, ControlSize, ComponentTheme};", target = "ui" }]
+kind = "rust"
 bindings = []
 
 [[items]]
-name = "separator"
+name = "component-input"
+required_theme_tokens = []
+registry_dependencies = ["component-input-surface", "icon"]
+[[items.files]]
+source = "input.rs"
+target = "ui"
+destination = "components/input.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::utils::input_surface::{animated_appearance, motion_state};", target = "ui" }, { statement = "use crate::ui::utils::presentation::{ThemeScheme, ControlSize, ComponentTheme, nested_radius};", target = "ui" }, { statement = "use crate::ui::icon::{Icon, IconName};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-slider"
+required_theme_tokens = []
+registry_dependencies = ["component-foundation"]
+[[items.files]]
+source = "slider.rs"
+target = "ui"
+destination = "components/slider.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::utils::{\n    motion::TimedValue,\n    presentation::{ThemeScheme, Shape, ControlSize, ComponentTheme},\n};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-input-surface"
+required_theme_tokens = []
+registry_dependencies = ["component-foundation"]
+[[items.files]]
+source = "utils/input_surface.rs"
+target = "ui"
+destination = "utils/input_surface.rs"
+imports = [{ statement = "use crate::theme::EasingSettings;", target = "theme" }, { statement = "use crate::ui::utils::{\n    motion::{TimedValue, mix_oklab},\n    presentation::{ThemeScheme, ComponentTheme},\n};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-textarea"
+required_theme_tokens = []
+registry_dependencies = ["component-input-surface"]
+[[items.files]]
+source = "textarea.rs"
+target = "ui"
+destination = "components/textarea.rs"
+imports = [{ statement = "use crate::ui::utils::{\n    input_surface::{animated_appearance, motion_state},\n    presentation::{Shape, ControlSize, ComponentTheme},\n};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-code-block"
+required_theme_tokens = []
+registry_dependencies = ["theme", "component-button", "icon", "component-foundation", "utility-scroll-fade", "component-scroll-area"]
+[[items.files]]
+source = "code_block.rs"
+target = "ui"
+destination = "components/code_block.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::button::{Button, ButtonSize, ButtonVariant};", target = "ui" }, { statement = "use crate::ui::icon::{Icon, IconName};", target = "ui" }, { statement = "use crate::ui::scroll_area::scrollbar;", target = "ui" }, { statement = "use crate::ui::utils::scroll_fade::scroll_fade;", target = "ui" }, { statement = "use crate::ui::utils::presentation::{ComponentTheme, ControlSize, Shape, SurfaceLevel, ThemeScheme, TextRole};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-text-view"
+required_theme_tokens = []
+registry_dependencies = ["theme", "component-code-block", "component-table", "component-separator", "component-checkbox", "component-foundation", "utility-scroll-fade", "component-scroll-area"]
+[[items.files]]
+source = "text_view.rs"
+target = "ui"
+destination = "components/text_view.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::code_block::CodeBlock;", target = "ui" }, { statement = "use crate::ui::checkbox::Checkbox;", target = "ui" }, { statement = "use crate::ui::separator::Separator;", target = "ui" }, { statement = "use crate::ui::table::table_with_tokens;", target = "ui" }, { statement = "use crate::ui::scroll_area::scrollbar;", target = "ui" }, { statement = "use crate::ui::utils::scroll_fade::scroll_fade;", target = "ui" }, { statement = "use crate::ui::utils::presentation::{ComponentTheme, ControlSize, FontWeightStyle, TextRole, ThemeScheme};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-editor"
+required_theme_tokens = []
+registry_dependencies = ["theme", "component-foundation", "component-context-menu", "icon"]
+[[items.files]]
+source = "editor.rs"
+target = "ui"
+destination = "components/editor.rs"
+imports = [{ statement = "use crate::ui::context_menu::present_context_menu;", target = "ui" }, { statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::icon::{Icon, IconName};", target = "ui" }, { statement = "use crate::ui::utils::presentation::{ComponentTheme, ControlSize, Shape, SurfaceLevel, ThemeScheme, TextRole};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-dialog"
+required_theme_tokens = []
+registry_dependencies = ["component-button", "icon"]
+[[items.files]]
+source = "dialog.rs"
+target = "ui"
+destination = "components/dialog.rs"
+imports = [{ statement = "use crate::ui::components::{\n    button::{Button, ButtonSize, ButtonVariant},\n};", target = "ui" }, { statement = "use crate::ui::utils::{\n    presentation::{ThemeScheme, ControlSize, SurfaceLevel, TextRole, ComponentTheme},\n};", target = "ui" }, { statement = "use crate::ui::icon::{Icon, IconName};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-scroll-area"
+required_theme_tokens = []
+registry_dependencies = ["component-foundation", "utility-scroll-fade"]
+[[items.files]]
+source = "scroll_area.rs"
+target = "ui"
+destination = "components/scroll_area.rs"
+imports = [{ statement = "use crate::ui::utils::scroll_fade::scroll_fade as viewport_fade;", target = "ui" }, { statement = "pub use crate::ui::utils::scroll_fade::paint_scroll_fade;", target = "ui" }, { statement = "use crate::ui::utils::presentation::{ThemeScheme, ComponentTheme};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-field"
+required_theme_tokens = []
+registry_dependencies = ["component-checkbox", "icon"]
+[[items.files]]
+source = "field.rs"
+target = "ui"
+destination = "components/field.rs"
+imports = [{ statement = "use crate::ui::components::{\n    checkbox::Checkbox,\n};", target = "ui" }, { statement = "use crate::ui::utils::{\n    presentation::{ThemeScheme, ControlSize, TextRole, ComponentTheme},\n};", target = "ui" }, { statement = "use crate::ui::icon::{Icon, IconName};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-input-group"
+required_theme_tokens = []
+registry_dependencies = ["component-field", "icon"]
+[[items.files]]
+source = "input_group.rs"
+target = "ui"
+destination = "components/input_group.rs"
+imports = [{ statement = "use crate::ui::components::{\n    field::{FieldLayout, field_with_tokens as field, field_error_with_tokens as field_error, field_label_with_tokens as field_label},\n};", target = "ui" }, { statement = "use crate::ui::utils::{\n    hover::{HoverMotion, HoverAxis, HoverItem, HoverTarget},\n    motion::AnimatedArtwork,\n    presentation::{ThemeScheme, ControlSize, ComponentTheme},\n};", target = "ui" }, { statement = "use crate::ui::icon::{Icon, IconName};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-select"
+required_theme_tokens = []
+registry_dependencies = ["component-selection", "component-scroll-area", "icon"]
+[[items.files]]
+source = "select.rs"
+target = "ui"
+destination = "components/select.rs"
+imports = [{ statement = "use crate::ui::components::{\n    scroll_area::{paint_scroll_fade, scrollbar},\n};", target = "ui" }, { statement = "use crate::ui::utils::{\n    hover::{HoverMotion, HoverAxis, HoverItem, HoverTarget},\n    motion::{ColorStrokeTween, StrokeReveal, popup_motion},\n    selection::{SelectionListFacts, SelectionListRow, selection_background, selection_focus},\n    presentation::{CapTrimmed, ThemeScheme, ControlSize, SurfaceLevel, TextRole, ComponentTheme},\n};", target = "ui" }, { statement = "use crate::ui::icon::{Icon, IconName};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-banner"
+required_theme_tokens = []
+registry_dependencies = ["component-button", "icon"]
+[[items.files]]
+source = "banner.rs"
+target = "ui"
+destination = "components/banner.rs"
+imports = [{ statement = "use crate::ui::components::{\n    button::{Button, ButtonSize, ButtonVariant},\n};", target = "ui" }, { statement = "use crate::ui::utils::{\n    motion::{MotionProfile, popup_motion},\n    presentation::{ThemeScheme, ControlSize, TextRole, ComponentTheme},\n};", target = "ui" }, { statement = "use crate::ui::icon::{Icon, IconName};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-dropdown"
+required_theme_tokens = []
+registry_dependencies = ["component-button", "component-scroll-area", "component-selection", "icon"]
+[[items.files]]
+source = "dropdown.rs"
+target = "ui"
+destination = "components/dropdown.rs"
+imports = [{ statement = "use crate::ui::utils::selection::{SelectionBackgrounds, SelectionRow};", target = "ui" }, { statement = "use crate::ui::components::{\n    button::Button,\n    scroll_area::{paint_scroll_fade, scrollbar},\n};", target = "ui" }, { statement = "use crate::ui::utils::{\n    hover::{HoverMotion, HoverHighlight, HoverAxis, HoverItem, HoverSnapshot, HoverTarget},\n    motion::{ColorStrokeTween, StrokeReveal, popup_motion},\n    presentation::{ThemeScheme, ControlSize, SurfaceLevel, TextRole, ComponentTheme},\n};", target = "ui" }, { statement = "use crate::ui::icon::{Icon, IconName};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-calendar"
+required_theme_tokens = []
+registry_dependencies = ["component-foundation", "component-tooltip", "icon"]
+[[items.files]]
+source = "calendar.rs"
+target = "ui"
+destination = "components/calendar.rs"
+imports = [{ statement = "use crate::ui::icon::{Icon, IconName};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-date-picker"
+required_theme_tokens = []
+registry_dependencies = ["component-calendar", "component-selection", "component-combobox", "icon"]
+[[items.files]]
+source = "date_picker.rs"
+target = "ui"
+destination = "components/date_picker.rs"
+imports = [{ statement = "use crate::ui::calendar::presentation as calendar_presentation;", target = "ui" }, { statement = "use crate::ui::combobox::{\n    ComboboxStyle, ComboboxVariant, appearance as combobox_appearance,\n    presentation as combobox_presentation,\n};", target = "ui" }, { statement = "use crate::ui::utils::{\n    hover::{HoverMotion, HoverHighlight, HoverAxis, HoverItem, HoverTarget},\n    motion::popup_motion,\n    selection::choice_label,\n    presentation::{ThemeScheme, ControlSize, SurfaceLevel, ComponentTheme},\n};", target = "ui" }, { statement = "use crate::ui::icon::{Icon, IconName};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-breadcrumb"
+required_theme_tokens = []
+registry_dependencies = ["component-foundation", "component-tooltip", "icon"]
+[[items.files]]
+source = "breadcrumb.rs"
+target = "ui"
+destination = "components/breadcrumb.rs"
+imports = [{ statement = "use crate::ui::components::{\n    tooltip::{tooltip_with_tokens as tooltip},\n};", target = "ui" }, { statement = "use crate::ui::utils::{\n    hover::{HoverMotion, HoverHighlight, HoverAxis, HoverItem, HoverTarget},\n    motion::TimedValue,\n    presentation::{ThemeScheme, ControlSize, TextRole, ComponentTheme},\n};", target = "ui" }, { statement = "use crate::ui::icon::{Icon, IconName};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-checkbox-group"
+required_theme_tokens = []
+registry_dependencies = ["component-selection", "icon"]
+[[items.files]]
+source = "checkbox_group.rs"
+target = "ui"
+destination = "components/checkbox_group.rs"
+imports = [{ statement = "use crate::ui::{\n    components::{\n        hover::{HoverMotion, HoverHighlight, HoverAxis, HoverItem, HoverTarget, nearest_enabled},\n        motion::StrokeReveal,\n        selection::{SelectionBackgrounds, SelectionRow, choice_label},\n        tokens::{ThemeScheme, ControlSize, ComponentTheme},\n    },\n    icon::{Icon, IconName},\n};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-selection"
+required_theme_tokens = []
+registry_dependencies = ["component-foundation"]
+[[items.files]]
+source = "utils/selection.rs"
+target = "ui"
+destination = "utils/selection.rs"
+imports = [{ statement = "use crate::ui::utils::{\n    hover::{HoverMotion, HoverHighlight, HoverAxis, HoverItem, HoverSnapshot, HoverTarget},\n    motion::{MotionProfile, TimedValue},\n    presentation::{FontWeightStyle, ThemeScheme, ComponentTheme},\n};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-combobox"
+required_theme_tokens = []
+registry_dependencies = ["component-selection", "component-scroll-area", "icon"]
+[[items.files]]
+source = "combobox.rs"
+target = "ui"
+destination = "components/combobox.rs"
+imports = [{ statement = "use crate::ui::components::{\n    scroll_area::scrollbar,\n};", target = "ui" }, { statement = "use crate::ui::utils::{\n    motion::{AnimatedArtwork, StrokeReveal, popup_motion},\n    selection::{SelectionBackgrounds, SelectionListFacts, SelectionListRow, SelectionRow, selection_background},\n    presentation::{CapTrimmed, ThemeScheme, Shape, ControlSize, SurfaceLevel, TextRole, ComponentTheme},\n};", target = "ui" }, { statement = "use crate::ui::icon::{Icon, IconName};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-command"
+required_theme_tokens = []
+registry_dependencies = ["component-foundation", "component-scroll-area", "component-dialog", "component-tabs", "component-kbd", "icon"]
+[[items.files]]
+source = "command.rs"
+target = "ui"
+destination = "components/command.rs"
+imports = [{ statement = "use crate::ui::dialog::{DialogSize, dialog_shell_with_tokens as dialog_shell, dialog_width};", target = "ui" }, { statement = "use crate::ui::components::{\n    scroll_area::scrollbar,\n};", target = "ui" }, { statement = "use crate::ui::utils::{\n    hover::{HoverHighlight, HoverSnapshot},\n    motion::ColorStrokeTween,\n    presentation::{CapTrimmed, ThemeScheme, ControlSize, SurfaceLevel, TextRole, ComponentTheme},\n};", target = "ui" }, { statement = "use crate::ui::icon::{Icon, IconName};", target = "ui" }, { statement = "use crate::ui::tabs::{TabStripItem, tab_strip_with_tokens as tab_strip, tab_strip_label_with_tokens as tab_strip_label};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-color-picker"
+required_theme_tokens = []
+registry_dependencies = ["component-foundation", "component-button", "component-dropdown", "component-tooltip", "component-slider", "icon"]
+[[items.files]]
+source = "color_picker.rs"
+target = "ui"
+destination = "components/color_picker.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, ]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-sidebar"
+required_theme_tokens = []
+registry_dependencies = ["component-selection", "component-button", "component-input", "component-scroll-area", "component-tooltip", "component-dropdown", "icon"]
+[[items.files]]
+source = "sidebar.rs"
+target = "ui"
+destination = "components/sidebar.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, ]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-table"
+required_theme_tokens = []
+registry_dependencies = ["component-table-style"]
+[[items.files]]
+source = "table.rs"
+target = "ui"
+destination = "components/table.rs"
+imports = []
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-data-table"
+required_theme_tokens = []
+registry_dependencies = ["component-table-style", "component-scroll-area"]
+[[items.files]]
+source = "data_table.rs"
+target = "ui"
+destination = "components/data_table.rs"
+imports = []
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-table-style"
+required_theme_tokens = []
+registry_dependencies = ["component-selection"]
+[[items.files]]
+source = "utils/table_style.rs"
+target = "ui"
+destination = "utils/table_style.rs"
+imports = []
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-separator"
 required_theme_tokens = ["border"]
 registry_dependencies = ["theme"]
 [[items.files]]
 source = "separator.rs"
 target = "ui"
-destination = "separator.rs"
+destination = "components/separator.rs"
 imports = [{ statement = "use crate::theme::Theme;", target = "theme" }]
 kind = "rust"
 bindings = []
 
 [[items]]
-name = "input"
-required_theme_tokens = ["foreground", "muted-foreground", "input", "ring", "destructive"]
-registry_dependencies = ["theme"]
+name = "component-aspect-ratio"
+required_theme_tokens = []
+registry_dependencies = []
 [[items.files]]
-source = "input.rs"
+source = "aspect_ratio.rs"
 target = "ui"
-destination = "input.rs"
-imports = [{ statement = "use crate::theme::Theme;", target = "theme" }]
+destination = "components/aspect_ratio.rs"
+imports = []
 kind = "rust"
-bindings = [{ kind = "rust_function", function = "presentation", source = "generated/styles/{style}/input.rs" }]
+bindings = []
+
+[[items]]
+name = "component-progress"
+required_theme_tokens = ["foreground", "muted-foreground", "brand", "overlay", "tint-opacity"]
+registry_dependencies = ["theme", "component-foundation"]
+[[items.files]]
+source = "progress.rs"
+target = "ui"
+destination = "components/progress.rs"
+imports = [{ statement = "use crate::theme::MotionSettings;", target = "theme" }, { statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::utils::presentation::{ComponentTheme, TextRole};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-spinner"
+required_theme_tokens = []
+registry_dependencies = ["theme", "icon"]
+[[items.files]]
+source = "spinner.rs"
+target = "ui"
+destination = "components/spinner.rs"
+imports = [{ statement = "use crate::theme::MotionSettings;", target = "theme" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-skeleton"
+required_theme_tokens = ["accent"]
+registry_dependencies = ["theme", "component-foundation"]
+[[items.files]]
+source = "skeleton.rs"
+target = "ui"
+destination = "components/skeleton.rs"
+imports = [{ statement = "use crate::theme::AnimationSettings;", target = "theme" }, { statement = "use crate::theme::MotionSettings;", target = "theme" }, { statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::utils::presentation::ComponentTheme;", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-label"
+required_theme_tokens = []
+registry_dependencies = ["component-field"]
+[[items.files]]
+source = "label.rs"
+target = "ui"
+destination = "components/label.rs"
+imports = [{ statement = "use crate::ui::field::{FieldLayout, field_label};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-kbd"
+required_theme_tokens = []
+registry_dependencies = ["component-foundation"]
+[[items.files]]
+source = "kbd.rs"
+target = "ui"
+destination = "components/kbd.rs"
+imports = [{ statement = "use crate::ui::utils::presentation::{ComponentTheme, ControlSize, TextRole, ThemeScheme};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-marker"
+required_theme_tokens = ["border", "muted-foreground"]
+registry_dependencies = ["theme", "component-foundation"]
+[[items.files]]
+source = "marker.rs"
+target = "ui"
+destination = "components/marker.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::utils::presentation::{ComponentTheme, TextRole};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-avatar"
+required_theme_tokens = ["border", "muted", "muted-foreground"]
+registry_dependencies = ["theme", "component-foundation"]
+[[items.files]]
+source = "avatar.rs"
+target = "ui"
+destination = "components/avatar.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::utils::presentation::{ComponentTheme, TextRole};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-alert"
+required_theme_tokens = ["foreground", "destructive", "overlay"]
+registry_dependencies = ["theme", "component-foundation"]
+[[items.files]]
+source = "alert.rs"
+target = "ui"
+destination = "components/alert.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::utils::presentation::{ComponentTheme, ControlSize, TextRole};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-empty"
+required_theme_tokens = ["foreground", "muted-foreground", "overlay"]
+registry_dependencies = ["theme", "component-foundation"]
+[[items.files]]
+source = "empty.rs"
+target = "ui"
+destination = "components/empty.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::utils::presentation::{ComponentTheme, ControlSize, TextRole};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-toggle"
+required_theme_tokens = ["foreground", "destructive"]
+registry_dependencies = ["component-button"]
+[[items.files]]
+source = "toggle.rs"
+target = "ui"
+destination = "components/toggle.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::button::{Button, ButtonSize, ButtonVariant};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-toggle-group"
+required_theme_tokens = []
+registry_dependencies = ["component-toggle"]
+[[items.files]]
+source = "toggle_group.rs"
+target = "ui"
+destination = "components/toggle_group.rs"
+imports = [{ statement = "use crate::ui::toggle::{Toggle, ToggleSize, ToggleVariant};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-collapsible"
+required_theme_tokens = []
+registry_dependencies = ["component-button", "icon"]
+[[items.files]]
+source = "collapsible.rs"
+target = "ui"
+destination = "components/collapsible.rs"
+imports = []
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-pagination"
+required_theme_tokens = []
+registry_dependencies = ["component-button", "icon"]
+[[items.files]]
+source = "pagination.rs"
+target = "ui"
+destination = "components/pagination.rs"
+imports = [{ statement = "use crate::ui::utils::presentation::{ComponentTheme, ControlSize};", target = "ui" }, { statement = "use crate::ui::button::{ButtonSize, ButtonVariant, button_variants};", target = "ui" }, { statement = "use crate::ui::icon::{Icon, IconName};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-resizable"
+required_theme_tokens = ["border", "brand", "foreground"]
+registry_dependencies = ["component-foundation"]
+[[items.files]]
+source = "resizable.rs"
+target = "ui"
+destination = "components/resizable.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::utils::presentation::{ComponentTheme, ControlSize, TextRole};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-popover"
+required_theme_tokens = ["foreground", "muted-foreground"]
+registry_dependencies = ["component-button"]
+[[items.files]]
+source = "popover.rs"
+target = "ui"
+destination = "components/popover.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::button::Button;", target = "ui" }, { statement = "use crate::ui::utils::{motion::popup_motion, presentation::{ComponentTheme, ControlSize, SurfaceLevel, TextRole, ThemeScheme}};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-hover-card"
+required_theme_tokens = []
+registry_dependencies = ["component-popover"]
+[[items.files]]
+source = "hover_card.rs"
+target = "ui"
+destination = "components/hover_card.rs"
+imports = [{ statement = "use crate::ui::popover::{presentation as popup_presentation, motion as popup_motion};", target = "ui" }, { statement = "use crate::ui::utils::presentation::SurfaceLevel;", target = "ui" }, { statement = "use crate::ui::button::Button;", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-alert-dialog"
+required_theme_tokens = ["muted-foreground"]
+registry_dependencies = ["component-dialog"]
+[[items.files]]
+source = "alert_dialog.rs"
+target = "ui"
+destination = "components/alert_dialog.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::utils::presentation::{ComponentTheme, ControlSize, SurfaceLevel, TextRole};", target = "ui" }, { statement = "use crate::ui::button::Button;", target = "ui" }, { statement = "use crate::ui::dialog;", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-button-group"
+required_theme_tokens = ["input"]
+registry_dependencies = ["component-button", "icon"]
+[[items.files]]
+source = "button_group.rs"
+target = "ui"
+destination = "components/button_group.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::button::ButtonGroupPosition;", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-input-otp"
+required_theme_tokens = ["foreground"]
+registry_dependencies = ["component-input-surface"]
+[[items.files]]
+source = "input_otp.rs"
+target = "ui"
+destination = "components/input_otp.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::utils::{input_surface, presentation::{ComponentTheme, ThemeScheme}};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-item"
+required_theme_tokens = ["foreground", "muted-foreground", "border"]
+registry_dependencies = ["component-separator", "component-button", "icon"]
+[[items.files]]
+source = "item.rs"
+target = "ui"
+destination = "components/item.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::separator::Separator;", target = "ui" }, { statement = "use crate::ui::utils::presentation::{ComponentTheme, ControlSize, TextRole};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-menu"
+required_theme_tokens = ["destructive"]
+registry_dependencies = ["component-dropdown"]
+[[items.files]]
+source = "menu.rs"
+target = "ui"
+destination = "components/menu.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::components::dropdown::{self as dropdown, DropdownStyle};", target = "ui" }, { statement = "use crate::ui::utils::{motion::popup_motion, presentation::ComponentTheme};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-context-menu"
+required_theme_tokens = []
+registry_dependencies = ["component-menu"]
+[[items.files]]
+source = "context_menu.rs"
+target = "ui"
+destination = "components/context_menu.rs"
+imports = [{ statement = "use crate::ui::components::dropdown::{self as dropdown, DropdownStyle};", target = "ui" }, { statement = "use crate::ui::menu::motion;", target = "ui" }, { statement = "use crate::ui::utils::presentation::ComponentTheme;", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-drawer"
+required_theme_tokens = []
+registry_dependencies = ["component-dialog"]
+[[items.files]]
+source = "drawer.rs"
+target = "ui"
+destination = "components/drawer.rs"
+imports = [{ statement = "use crate::ui::utils::motion::popup_motion;", target = "ui" }, { statement = "use crate::ui::dialog::{self, DialogSize};", target = "ui" }, { statement = "use crate::ui::utils::presentation::{ComponentTheme, ControlSize, SurfaceLevel, TextRole, ThemeScheme};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-sheet"
+required_theme_tokens = []
+registry_dependencies = ["component-dialog"]
+[[items.files]]
+source = "sheet.rs"
+target = "ui"
+destination = "components/sheet.rs"
+imports = [{ statement = "use crate::ui::dialog::{self, DialogSize, DialogStyle};", target = "ui" }, { statement = "use crate::ui::utils::{motion::popup_motion, presentation::{ComponentTheme, ControlSize, SurfaceLevel, TextRole, ThemeScheme}};", target = "ui" }, { statement = "use crate::ui::button::{Button, ButtonSize, ButtonVariant};", target = "ui" }, { statement = "use crate::ui::icon::{Icon, IconName};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-toast"
+required_theme_tokens = ["foreground", "muted-foreground", "destructive", "brand"]
+registry_dependencies = ["component-button", "component-spinner", "icon"]
+[[items.files]]
+source = "toast.rs"
+target = "ui"
+destination = "components/toast.rs"
+imports = [{ statement = "use crate::ui::utils::{motion::popup_motion, presentation::{ComponentTheme, ControlSize, SurfaceLevel, TextRole, ThemeScheme}};", target = "ui" }, { statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::button::{ButtonSize, ButtonVariant, button_variants};", target = "ui" }, { statement = "use crate::ui::icon::{Icon, IconName};", target = "ui" }, { statement = "use crate::ui::spinner::Spinner;", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-bubble"
+required_theme_tokens = ["foreground", "background", "accent", "brand", "border", "destructive"]
+registry_dependencies = ["theme", "component-foundation"]
+[[items.files]]
+source = "bubble.rs"
+target = "ui"
+destination = "components/bubble.rs"
+imports = [{ statement = "use crate::ui::utils::{motion::mix_oklab, presentation::{ComponentTheme, ControlSize, SurfaceLevel, TextRole, ThemeScheme}};", target = "ui" }, { statement = "use crate::theme::Theme;", target = "theme" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "utility-shimmer"
+required_theme_tokens = []
+registry_dependencies = []
+[[items.files]]
+source = "utils/shimmer.rs"
+target = "ui"
+destination = "utils/shimmer.rs"
+imports = []
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "utility-scroll-fade"
+required_theme_tokens = []
+registry_dependencies = []
+[[items.files]]
+source = "utils/scroll_fade.rs"
+target = "ui"
+destination = "utils/scroll_fade.rs"
+imports = []
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-tree"
+required_theme_tokens = []
+registry_dependencies = ["theme", "icon", "component-foundation", "component-scroll-area", "component-selection"]
+[[items.files]]
+source = "tree.rs"
+target = "ui"
+destination = "components/tree.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::icon::{Icon, IconName};", target = "ui" }, { statement = "use crate::ui::scroll_area::scrollbar;", target = "ui" }, { statement = "use crate::ui::utils::selection::choice_label;", target = "ui" }, { statement = "use crate::ui::utils::hover::{HoverMotion, HoverHighlight, HoverAxis, HoverItem, HoverTarget, HoverOverlayTarget, HoverSnapshot, nearest_enabled};", target = "ui" }, { statement = "use crate::ui::utils::presentation::{ComponentTheme, ControlSize, Shape, ThemeScheme};", target = "ui" }]
+kind = "rust"
+bindings = []
