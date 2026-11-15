@@ -1,6 +1,7 @@
-background = "oklch(0.147 0.004 49.25)"
+brand = "#6B97FF"
+background = { from = "surfaces.one" }
 foreground = "oklch(0.985 0.001 106.423)"
-card = "oklch(0.216 0.006 56.043)"
+card = { from = "surfaces.three" }
 card-foreground = "oklch(0.985 0.001 106.423)"
 popover = "oklch(0.216 0.006 56.043)"
 popover-foreground = "oklch(0.985 0.001 106.423)"
@@ -13,7 +14,7 @@ muted-foreground = "oklch(0.709 0.01 56.259)"
 accent = "oklch(0.268 0.007 34.298)"
 accent-foreground = "oklch(0.985 0.001 106.423)"
 destructive = "oklch(0.704 0.191 22.216)"
-border = "oklch(1 0 0 / 10%)"
+border = { from = "foreground", opacity = 0.12 }
 input = "oklch(1 0 0 / 15%)"
 ring = "oklch(0.553 0.013 58.071)"
 chart-1 = "oklch(0.869 0.005 56.366)"

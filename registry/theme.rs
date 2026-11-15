@@ -2,9 +2,7 @@ use gpui::{Background, Fill, Hsla, Oklcha, Rgba, Window};
 use kinu_ui::ColorScheme;
 use std::borrow::Cow;
 
-/// Inherited size for icons without an explicit size; shared by styled components.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct IconSize(pub f32);
+pub use kinu_ui::IconSize;
 
 /// One editable OKLCH value, converted only when a drawing API needs a color.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
@@ -41,10 +39,53 @@ impl From<ThemeColor> for Background {
     }
 }
 
+/// Independent syntax colors shared by editable documents and read-only code.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct SyntaxPaletteSettings {
+    pub foreground: ThemeColor,
+    pub comment: ThemeColor,
+    pub string: ThemeColor,
+    pub number: ThemeColor,
+    pub constant: ThemeColor,
+    pub variable: ThemeColor,
+    pub keyword: ThemeColor,
+    pub function: ThemeColor,
+    pub r#type: ThemeColor,
+    pub punctuation: ThemeColor,
+    pub tag: ThemeColor,
+    pub regex: ThemeColor,
+    pub escape: ThemeColor,
+    pub attribute: ThemeColor,
+}
+
 /// Semantic color, radius and font tokens owned by the application.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Theme {
+    pub syntax: SyntaxPaletteSettings,
+    pub checker_a: ThemeColor,
+    pub checker_b: ThemeColor,
+    pub overlay: ThemeColor,
+    #[serde(deserialize_with = "deserialize_opacity")]
+    pub tint_opacity: f32,
+    #[serde(deserialize_with = "deserialize_opacity")]
+    pub tint_hover_opacity: f32,
+    #[serde(deserialize_with = "deserialize_opacity")]
+    pub active_opacity: f32,
+    pub destructive_light: ThemeColor,
+    pub destructive_fill: ThemeColor,
+    pub destructive_foreground: ThemeColor,
+    pub radio_border: ThemeColor,
+    pub selected: ThemeColor,
+    #[serde(deserialize_with = "deserialize_opacity")]
+    pub hover_opacity: f32,
+    pub thumb: ThemeColor,
+    pub info: ThemeColor,
+    pub success: ThemeColor,
+    pub warning: ThemeColor,
+    pub surfaces: SurfaceColorsSettings,
+    pub shadows: std::sync::Arc<SurfaceShadowsSettings>,
     pub background: ThemeColor,
     pub foreground: ThemeColor,
     pub card: ThemeColor,
@@ -57,6 +98,7 @@ pub struct Theme {
     pub secondary_foreground: ThemeColor,
     pub muted: ThemeColor,
     pub muted_foreground: ThemeColor,
+    pub brand: ThemeColor,
     pub accent: ThemeColor,
     pub accent_foreground: ThemeColor,
     pub destructive: ThemeColor,
@@ -87,6 +129,8 @@ pub struct Theme {
 pub struct ThemePalette {
     pub light: Theme,
     pub dark: Theme,
+    pub motion: Option<std::sync::Arc<MotionSettings>>,
+    pub components: Option<std::sync::Arc<ComponentSettings>>,
 }
 impl ThemePalette {
     pub fn with_font_sans(self, font: &'static str) -> Self {
@@ -100,6 +144,8 @@ impl ThemePalette {
                 font_sans: font.clone(),
                 ..self.dark
             },
+            motion: self.motion,
+            components: self.components,
         }
     }
     /// Reads the application-owned palette installed before opening windows.
@@ -114,6 +160,84 @@ impl ThemePalette {
     }
 }
 impl Theme {
+    /// Resolves Tree-sitter capture names and semantic token kinds from one palette.
+    /// More specific names inherit their nearest authored category.
+    pub fn syntax_style(&self, name: &str) -> Option<gpui::HighlightStyle> {
+        let mut category = name;
+        loop {
+            let color = match category {
+                "foreground" | "embedded" | "predictive" | "primary" => Some(self.syntax.foreground),
+                "comment" | "hint" => Some(self.syntax.comment),
+                "string" | "text.code.span" | "text.literal" | "link_uri" => Some(self.syntax.string),
+                "number" | "boolean" => Some(self.syntax.number),
+                "constant" | "label" | "variable.special" => Some(self.syntax.constant),
+                "variable" | "property" | "parameter" | "namespace" => Some(self.syntax.variable),
+                "keyword" | "preproc" | "tag.doctype" => Some(self.syntax.keyword),
+                "function" | "method" | "constructor" | "link_text" => Some(self.syntax.function),
+                "type" | "enum" | "variant" | "class" | "interface" | "struct" | "typeParameter" => Some(self.syntax.r#type),
+                "punctuation" | "operator" => Some(self.syntax.punctuation),
+                "tag" | "title" | "punctuation.special" => Some(self.syntax.tag),
+                "string.regex" | "regexp" => Some(self.syntax.regex),
+                "string.escape" => Some(self.syntax.escape),
+                "attribute" | "decorator" => Some(self.syntax.attribute),
+                "emphasis" => return Some(gpui::HighlightStyle {
+                    color: Some(self.syntax.keyword.into()),
+                    font_style: Some(gpui::FontStyle::Italic),
+                    ..Default::default()
+                }),
+                "emphasis.strong" => return Some(gpui::HighlightStyle {
+                    color: Some(self.syntax.constant.into()),
+                    font_weight: Some(gpui::FontWeight::BOLD),
+                    ..Default::default()
+                }),
+                _ => None,
+            };
+            if let Some(color) = color {
+                return Some(gpui::HighlightStyle { color: Some(color.into()), ..Default::default() });
+            }
+            category = category.rsplit_once('.')?.0;
+        }
+    }
+
+    /// Supplies native Editor's palette without coupling code display to an editor.
+    pub fn syntax_highlights(&self) -> Vec<(String, gpui::HighlightStyle)> {
+        [
+            "foreground", "embedded", "predictive", "primary",
+            "comment", "hint",
+            "string", "text.code.span", "text.literal", "link_uri",
+            "number", "boolean",
+            "constant", "label", "variable.special",
+            "variable", "property", "parameter", "namespace",
+            "keyword", "preproc", "tag.doctype",
+            "function", "method", "constructor", "link_text",
+            "type", "enum", "variant", "class", "interface", "struct", "typeParameter",
+            "punctuation", "operator",
+            "tag", "title", "punctuation.special",
+            "string.regex", "regexp",
+            "string.escape",
+            "attribute", "decorator",
+            "emphasis", "emphasis.strong",
+        ].into_iter().map(|name| {
+            (name.to_owned(), self.syntax_style(name).expect("Declared syntax category"))
+        }).collect()
+    }
+
+    pub fn hover(&self) -> Hsla {
+        self.overlay.opacity(self.hover_opacity)
+    }
+
+    pub fn active(&self) -> Hsla {
+        self.overlay.opacity(self.active_opacity)
+    }
+
+    pub fn tint(&self) -> Hsla {
+        self.overlay.opacity(self.tint_opacity)
+    }
+
+    pub fn tint_hover(&self) -> Hsla {
+        self.overlay.opacity(self.tint_hover_opacity)
+    }
+
     pub fn current(window: &Window, cx: &gpui::App) -> Self {
         let palette = ThemePalette::current(cx);
         match ColorScheme::current(window, cx) {
@@ -216,6 +340,8 @@ impl<'de> serde::Deserialize<'de> for ThemeFields {
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct ThemeFile {
+    motion: Option<MotionSettings>,
+    components: Option<toml::Spanned<ComponentSettings>>,
     radius: toml::Spanned<String>,
     font_sans: toml::Spanned<String>,
     font_mono: toml::Spanned<String>,
@@ -306,6 +432,113 @@ fn theme_error(
         location: None,
     }
 }
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct ThemeBorderRecipe {
+    from: ThemeBorderSource,
+    #[serde(deserialize_with = "deserialize_opacity")]
+    opacity: f32,
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum ThemeBorderSource {
+    Foreground,
+}
+
+/// Resolves an explicitly authored border recipe once, before installing the palette.
+fn resolve_theme_border(
+    fields: toml::Spanned<ThemeFields>,
+    source: &str,
+    filename: &str,
+    table: &str,
+) -> gpui::Result<toml::Spanned<ThemeFields>> {
+    let span = fields.span();
+    let mut resolved = fields.into_inner();
+    let Some(index) = resolved.0.iter().position(|field| field.name == "border") else {
+        return Ok(toml::Spanned::new(span, resolved));
+    };
+    let border = &resolved.0[index];
+    if !border.value.get_ref().is_table() {
+        return Ok(toml::Spanned::new(span, resolved));
+    }
+    let location = ThemeLocation {
+        origin: border.origin,
+        span: border.value.span(),
+        token: border.name.clone(),
+        value: border.value.get_ref().to_string(),
+    };
+    let recipe: ThemeBorderRecipe = border.value.get_ref().clone().try_into()
+        .map_err(|error: toml::de::Error| theme_error(source, filename, table, error.message(), &location))?;
+    let name = match recipe.from {
+        ThemeBorderSource::Foreground => "foreground",
+    };
+    let base = resolved.0.iter().find(|field| field.name == name)
+        .ok_or_else(|| theme_error(source, filename, table, "Border recipe requires foreground", &location))?;
+    let color: ThemeColor = base.value.get_ref().clone().try_into()
+        .map_err(|error: toml::de::Error| theme_error(source, filename, table, error.message(), &ThemeLocation {
+            origin: base.origin,
+            span: base.value.span(),
+            token: base.name.clone(),
+            value: base.value.get_ref().to_string(),
+        }))?;
+    let [lightness, chroma, hue, alpha] = color.0.opacity(f64::from(recipe.opacity)).components();
+    resolved.0[index].value = toml::Spanned::new(location.span,
+        toml::Value::String(format!("oklch({lightness} {chroma} {hue} / {alpha})")));
+    Ok(toml::Spanned::new(span, resolved))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThemeSurfaceReference {
+    from: ThemeSurfaceSource,
+}
+#[derive(serde::Deserialize)]
+enum ThemeSurfaceSource {
+    #[serde(rename = "surfaces.one")]
+    One,
+    #[serde(rename = "surfaces.three")]
+    Three,
+}
+
+/// Resolves explicit background and card aliases without converting their authored color values.
+fn resolve_theme_surface_references(
+    fields: toml::Spanned<ThemeFields>,
+    source: &str,
+    filename: &str,
+    table: &str,
+) -> gpui::Result<toml::Spanned<ThemeFields>> {
+    let span = fields.span();
+    let mut resolved = fields.into_inner();
+    for token in ["background", "card"] {
+        let Some(index) = resolved.0.iter().position(|field| field.name == token) else {
+            continue;
+        };
+        let field = &resolved.0[index];
+        if !field.value.get_ref().is_table() {
+            continue;
+        }
+        let location = ThemeLocation {
+            origin: field.origin,
+            span: field.value.span(),
+            token: field.name.clone(),
+            value: field.value.get_ref().to_string(),
+        };
+        let reference: ThemeSurfaceReference = field.value.get_ref().clone().try_into()
+            .map_err(|error: toml::de::Error| theme_error(source, filename, table, error.message(), &location))?;
+        let name = match reference.from {
+            ThemeSurfaceSource::One => "one",
+            ThemeSurfaceSource::Three => "three",
+        };
+        let value = resolved.0.iter().find(|field| field.name == "surfaces")
+            .and_then(|field| field.value.get_ref().get(name))
+            .ok_or_else(|| theme_error(source, filename, table,
+                &format!("Surface reference requires surfaces.{name} in the same scheme"), &location))?
+            .clone();
+        resolved.0[index].value = toml::Spanned::new(location.span, value);
+    }
+    Ok(toml::Spanned::new(span, resolved))
+}
+
 fn decode_theme(
     fields: toml::Spanned<ThemeFields>,
     common: [(&str, &toml::Spanned<String>); 3],
@@ -313,6 +546,8 @@ fn decode_theme(
     filename: &str,
     table: &str,
 ) -> gpui::Result<Theme> {
+    let fields = resolve_theme_surface_references(fields, source, filename, table)?;
+    let fields = resolve_theme_border(fields, source, filename, table)?;
     let table_span = fields.span();
     let mut fields = fields.into_inner().0;
     for (name, value) in common {
@@ -372,6 +607,12 @@ pub fn load(source: &str, filename: &str) -> gpui::Result<ThemePalette> {
         ("font-mono", &document.font_mono),
     ];
     Ok(ThemePalette {
+        motion: document.motion.map(std::sync::Arc::new),
+        components: document
+            .components
+            .map(|settings| validate_component_settings(settings, source, filename))
+            .transpose()?
+            .map(std::sync::Arc::new),
         light: decode_theme(document.light, common, source, filename, "light")?,
         dark: decode_theme(document.dark, common, source, filename, "dark")?,
     })
@@ -433,4 +674,480 @@ pub fn font_bytes() -> Vec<Cow<'static, [u8]>> {
         Cow::Borrowed(include_bytes!("fonts/Mono-600.ttf")),
         Cow::Borrowed(include_bytes!("fonts/Mono-700.ttf")),
     ]
+}
+
+/// Shared motion settings read from the application's theme file.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct MotionTierSettings {
+    pub exit_easing: EasingSettings,
+    #[serde(deserialize_with = "deserialize_positive_millis")]
+    pub enter_ms: u64,
+    pub exit_ms: u64,
+    #[serde(deserialize_with = "deserialize_bounce")]
+    pub bounce: f32,
+}
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct MotionSettings {
+    pub animations: AnimationProfiles,
+    pub curves: EasingProfiles,
+    pub fast: MotionTierSettings,
+    pub moderate: MotionTierSettings,
+    pub slow: MotionTierSettings,
+    #[serde(skip)]
+    pub runtime: std::sync::Mutex<Option<MotionSpringCache>>,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct MotionSpringCache {
+    pub fast_source: MotionTierSettings,
+    pub moderate_source: MotionTierSettings,
+    pub slow_source: MotionTierSettings,
+    pub fast: gpui::SpringConfig,
+    pub moderate: gpui::SpringConfig,
+    pub slow: gpui::SpringConfig,
+}
+impl Clone for MotionSettings {
+    fn clone(&self) -> Self {
+        Self {
+            animations: self.animations,
+            curves: self.curves,
+            fast: self.fast,
+            moderate: self.moderate,
+            slow: self.slow,
+            runtime: std::sync::Mutex::new(None),
+        }
+    }
+}
+impl PartialEq for MotionSettings {
+    fn eq(&self, other: &Self) -> bool {
+        self.animations == other.animations
+            && self.curves == other.curves
+            && self.fast == other.fast
+            && self.moderate == other.moderate
+            && self.slow == other.slow
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShapeSetting {
+    Rounded,
+    Pill,
+    Sharp,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SizeSetting {
+    Default,
+    Compact,
+}
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct RadiusSettings {
+    #[serde(deserialize_with = "deserialize_nonnegative_number")]
+    pub item: f32,
+    #[serde(deserialize_with = "deserialize_nonnegative_number")]
+    pub focus: f32,
+    #[serde(deserialize_with = "deserialize_nonnegative_number")]
+    pub container: f32,
+    #[serde(deserialize_with = "deserialize_nonnegative_number")]
+    pub merged: f32,
+}
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct ShapeSettings {
+    pub rounded: RadiusSettings,
+    pub pill: RadiusSettings,
+    pub sharp: RadiusSettings,
+}
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct ControlMetricsSettings {
+    #[serde(deserialize_with = "deserialize_nonnegative_number")]
+    pub control_height: f32,
+    #[serde(deserialize_with = "deserialize_nonnegative_number")]
+    pub gap: f32,
+    #[serde(deserialize_with = "deserialize_nonnegative_number")]
+    pub horizontal_padding: f32,
+}
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct SizeSettings {
+    pub default: ControlMetricsSettings,
+    pub compact: ControlMetricsSettings,
+}
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct TextMetricsSettings {
+    #[serde(deserialize_with = "deserialize_positive_number")]
+    pub size: f32,
+    #[serde(deserialize_with = "deserialize_positive_number")]
+    pub line_height: f32,
+}
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct TypeScaleStepSettings {
+    pub display: TextMetricsSettings,
+    pub title: TextMetricsSettings,
+    pub subtitle: TextMetricsSettings,
+    pub body: TextMetricsSettings,
+    pub caption: TextMetricsSettings,
+    pub micro: TextMetricsSettings,
+}
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct TypeScaleSettings {
+    pub default: TypeScaleStepSettings,
+    pub compact: TypeScaleStepSettings,
+}
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct FontWeightSettings {
+    #[serde(deserialize_with = "deserialize_positive_number")]
+    pub weight: f32,
+    #[serde(deserialize_with = "deserialize_positive_number")]
+    pub optical_size: f32,
+}
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct FontWeightsSettings {
+    pub normal: FontWeightSettings,
+    pub semibold: FontWeightSettings,
+    pub bold: FontWeightSettings,
+}
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct SurfaceColorsSettings {
+    pub one: ThemeColor,
+    pub two: ThemeColor,
+    pub three: ThemeColor,
+    pub four: ThemeColor,
+    pub five: ThemeColor,
+    pub six: ThemeColor,
+    pub seven: ThemeColor,
+    pub eight: ThemeColor,
+}
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct ThemeShadowSettings {
+    #[serde(deserialize_with = "deserialize_finite_number")]
+    pub x: f32,
+    #[serde(deserialize_with = "deserialize_finite_number")]
+    pub y: f32,
+    #[serde(deserialize_with = "deserialize_nonnegative_number")]
+    pub blur: f32,
+    #[serde(deserialize_with = "deserialize_finite_number")]
+    pub spread: f32,
+    pub color: ThemeColor,
+    pub inset: bool,
+}
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct SurfaceShadowsSettings {
+    pub one: ShadowRecipeSettings,
+    pub two: ShadowRecipeSettings,
+    pub three: ShadowRecipeSettings,
+    pub four: ShadowRecipeSettings,
+    pub five: ShadowRecipeSettings,
+    pub six: ShadowRecipeSettings,
+    pub seven: ShadowRecipeSettings,
+    pub eight: ShadowRecipeSettings,
+}
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct NamedColorsSettings {
+    pub gray: ThemeColor,
+    pub red: ThemeColor,
+    pub orange: ThemeColor,
+    pub amber: ThemeColor,
+    pub yellow: ThemeColor,
+    pub lime: ThemeColor,
+    pub green: ThemeColor,
+    pub emerald: ThemeColor,
+    pub teal: ThemeColor,
+    pub cyan: ThemeColor,
+    pub blue: ThemeColor,
+    pub indigo: ThemeColor,
+    pub violet: ThemeColor,
+    pub purple: ThemeColor,
+    pub fuchsia: ThemeColor,
+    pub pink: ThemeColor,
+    pub rose: ThemeColor,
+}
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct TransitionSettings {
+    pub slider_preview_ms: u64,
+    pub tooltip_delay_ms: u64,
+    pub scroll_fade_hold_ms: u64,
+    pub group_converge_ms: u64,
+    pub group_diverge_ms: u64,
+    pub selection_acknowledgement_ms: u64,
+    pub date_picker_selection_ack_ms: u64,
+    pub corner_delay_min_ms: u64,
+    pub corner_delay_max_ms: u64,
+    #[serde(deserialize_with = "deserialize_nonnegative_number")]
+    pub corner_delay_distance_ms: f32,
+}
+/// Additional presentation settings; shared semantic colors remain in light/dark.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct ComponentSettings {
+    pub size: SizeSetting,
+    pub shape: ShapeSetting,
+    pub shapes: ShapeSettings,
+    pub sizes: SizeSettings,
+    pub type_scale: TypeScaleSettings,
+    pub font_weights: FontWeightsSettings,
+    pub palette: NamedColorsSettings,
+    pub timings: TransitionSettings,
+}
+fn deserialize_finite_number<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<f32, D::Error> {
+    let value = <f32 as serde::Deserialize>::deserialize(deserializer)?;
+    if !value.is_finite() {
+        return Err(serde::de::Error::custom("Expected a finite number"));
+    }
+    Ok(value)
+}
+fn deserialize_nonnegative_number<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<f32, D::Error> {
+    let value = deserialize_finite_number(deserializer)?;
+    if value < 0. {
+        return Err(serde::de::Error::custom("Expected a nonnegative number"));
+    }
+    Ok(value)
+}
+fn deserialize_positive_number<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<f32, D::Error> {
+    let value = deserialize_finite_number(deserializer)?;
+    if value <= 0. {
+        return Err(serde::de::Error::custom("Expected a positive number"));
+    }
+    Ok(value)
+}
+fn deserialize_positive_millis<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u64, D::Error> {
+    let value = <u64 as serde::Deserialize>::deserialize(deserializer)?;
+    if value == 0 {
+        return Err(serde::de::Error::custom("Duration must be positive"));
+    }
+    Ok(value)
+}
+fn deserialize_bounce<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
+    let value = deserialize_finite_number(deserializer)?;
+    if !(0. ..1.).contains(&value) {
+        return Err(serde::de::Error::custom(
+            "Bounce must be at least zero and less than one",
+        ));
+    }
+    Ok(value)
+}
+
+/// Cubic-bezier coordinates shared by source-owned animations.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct EasingSettings {
+    #[serde(deserialize_with = "deserialize_unit_number")]
+    pub x1: f32,
+    #[serde(deserialize_with = "deserialize_finite_number")]
+    pub y1: f32,
+    #[serde(deserialize_with = "deserialize_unit_number")]
+    pub x2: f32,
+    #[serde(deserialize_with = "deserialize_finite_number")]
+    pub y2: f32,
+}
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct AnimationSettings {
+    pub duration_ms: u64,
+    pub easing: EasingSettings,
+}
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct AnimationProfiles {
+    pub color: AnimationSettings,
+    #[serde(deserialize_with = "deserialize_positive_animation")]
+    pub backdrop: AnimationSettings,
+    #[serde(deserialize_with = "deserialize_positive_animation")]
+    pub control: AnimationSettings,
+    #[serde(deserialize_with = "deserialize_positive_animation")]
+    pub control_slow: AnimationSettings,
+    #[serde(deserialize_with = "deserialize_positive_animation")]
+    pub item: AnimationSettings,
+    #[serde(deserialize_with = "deserialize_positive_animation")]
+    pub popup: AnimationSettings,
+    #[serde(deserialize_with = "deserialize_positive_animation")]
+    pub tooltip: AnimationSettings,
+    #[serde(deserialize_with = "deserialize_positive_animation")]
+    pub accordion: AnimationSettings,
+    #[serde(deserialize_with = "deserialize_positive_animation")]
+    pub sheet: AnimationSettings,
+    #[serde(deserialize_with = "deserialize_positive_animation")]
+    pub drawer: AnimationSettings,
+    #[serde(deserialize_with = "deserialize_positive_animation")]
+    pub drawer_backdrop: AnimationSettings,
+    #[serde(deserialize_with = "deserialize_positive_animation")]
+    pub toast: AnimationSettings,
+    #[serde(deserialize_with = "deserialize_positive_animation")]
+    pub toast_height: AnimationSettings,
+    #[serde(deserialize_with = "deserialize_positive_animation")]
+    pub toast_content: AnimationSettings,
+    #[serde(deserialize_with = "deserialize_positive_animation")]
+    pub skeleton: AnimationSettings,
+    #[serde(deserialize_with = "deserialize_positive_animation")]
+    pub spinner: AnimationSettings,
+    pub accordion_enter: AnimationSettings,
+    pub accordion_exit: AnimationSettings,
+    pub tab_label: AnimationSettings,
+    pub radio_dot_exit: AnimationSettings,
+    #[serde(deserialize_with = "deserialize_positive_animation")]
+    pub loading_spinner: AnimationSettings,
+    #[serde(deserialize_with = "deserialize_positive_animation")]
+    pub loading_spinner_reduced: AnimationSettings,
+    pub press_enter: AnimationSettings,
+    pub press_exit: AnimationSettings,
+    pub check_draw: AnimationSettings,
+    pub check_retract: AnimationSettings,
+    pub arrow_rotation: AnimationSettings,
+    pub label_weight: AnimationSettings,
+    pub slider_label: AnimationSettings,
+    pub scrollbar_enter: AnimationSettings,
+    #[serde(deserialize_with = "deserialize_positive_animation")]
+    pub scrollbar_exit: AnimationSettings,
+}
+fn deserialize_positive_animation<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<AnimationSettings, D::Error> {
+    let profile = <AnimationSettings as serde::Deserialize>::deserialize(deserializer)?;
+    if profile.duration_ms == 0 {
+        return Err(serde::de::Error::custom("Duration must be positive"));
+    }
+    Ok(profile)
+}
+
+impl MotionSettings {
+    pub fn current(cx: &gpui::App) -> &Self {
+        ThemePalette::current(cx).motion.as_deref().expect(
+            "Motion settings are missing; reinstall the component to add them to theme.toml",
+        )
+    }
+}
+fn deserialize_opacity<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
+    let value = deserialize_finite_number(deserializer)?;
+    if !(0.0..=1.0).contains(&value) {
+        return Err(serde::de::Error::custom("Opacity must be between 0 and 1"));
+    }
+    Ok(value)
+}
+
+fn deserialize_unit_number<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<f32, D::Error> {
+    let value = deserialize_finite_number(deserializer)?;
+    if !(0. ..=1.).contains(&value) {
+        return Err(serde::de::Error::custom(
+            "Bezier x coordinate must be between zero and one",
+        ));
+    }
+    Ok(value)
+}
+
+impl AnimationSettings {
+    pub fn curve(self) -> impl Fn(f32) -> f32 + 'static {
+        gpui::cubic_bezier(
+            self.easing.x1,
+            self.easing.y1,
+            self.easing.x2,
+            self.easing.y2,
+        )
+    }
+    pub fn animation(self) -> gpui::Animation {
+        gpui::Animation::new(std::time::Duration::from_millis(self.duration_ms))
+            .with_easing(self.curve())
+    }
+}
+
+fn validate_component_settings(
+    settings: toml::Spanned<ComponentSettings>,
+    source: &str,
+    filename: &str,
+) -> gpui::Result<ComponentSettings> {
+    let span = settings.span();
+    let settings = settings.into_inner();
+    let timing = settings.timings;
+    for (valid, key, value, message) in [(
+        timing.corner_delay_max_ms >= timing.corner_delay_min_ms,
+        "corner-delay-max-ms",
+        timing.corner_delay_max_ms,
+        "Maximum corner delay must be at least corner-delay-min-ms",
+    )] {
+        if !valid {
+            let mut offset = span.start;
+            for line in source[span.clone()].split_inclusive('\n') {
+                if line
+                    .split_once('=')
+                    .is_some_and(|(name, _)| name.trim().trim_matches('"') == key)
+                {
+                    break;
+                }
+                offset += line.len();
+            }
+            let location = ThemeLocation {
+                origin: ThemeOrigin::Palette,
+                span: offset..offset,
+                token: key.into(),
+                value: value.to_string(),
+            };
+            return Err(
+                theme_error(source, filename, "components.timings", message, &location).into(),
+            );
+        }
+    }
+    Ok(settings)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct EasingProfiles {
+    pub surface: EasingSettings,
+    pub enter: EasingSettings,
+    pub exit: EasingSettings,
+    pub in_out: EasingSettings,
+}
+impl EasingSettings {
+    pub fn curve(self) -> impl Fn(f32) -> f32 + 'static {
+        gpui::cubic_bezier(self.x1, self.y1, self.x2, self.y2)
+    }
+}
+
+/// One editable shadow recipe with a cache owned by this immutable theme value.
+#[derive(Debug, serde::Deserialize)]
+#[serde(transparent)]
+pub struct ShadowRecipeSettings {
+    pub parts: Vec<ThemeShadowSettings>,
+    #[serde(skip)]
+    pub runtime: std::sync::Mutex<Option<ShadowRecipeCache>>,
+}
+#[derive(Clone, Debug)]
+pub struct ShadowRecipeCache {
+    pub source: Vec<ThemeShadowSettings>,
+    pub shadows: Vec<gpui::BoxShadow>,
+}
+impl Clone for ShadowRecipeSettings {
+    fn clone(&self) -> Self {
+        Self {
+            parts: self.parts.clone(),
+            runtime: std::sync::Mutex::new(None),
+        }
+    }
+}
+impl PartialEq for ShadowRecipeSettings {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts == other.parts
+    }
 }

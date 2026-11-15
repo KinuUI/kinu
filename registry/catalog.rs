@@ -1,46 +1,84 @@
 use crate::theme::ThemePalette;
-pub const STYLE_NAMES: [&str; 8] = [
-    "nova", "vega", "maia", "lyra", "mira", "luma", "sera", "rhea",
-];
 pub const COLOR_NAMES: [&str; 7] = [
     "neutral", "stone", "zinc", "mauve", "olive", "mist", "taupe",
 ];
-pub fn font(index: usize) -> &'static str {
-    match index {
-        0 => "Geist",
-        1 => "Inter",
-        2 => "Figtree",
-        3 => "JetBrains Mono",
-        4 => "Inter",
-        5 => "Inter",
-        6 => "Noto Sans",
-        7 => "Inter",
-        _ => panic!("Unknown style index {index}"),
+/// Applies a color preset while retaining the application's shared presentation settings.
+fn preset_palette(
+    base: &ThemePalette,
+    document: &toml::Table,
+    name: &str,
+    light: &str,
+    dark: &str,
+) -> ThemePalette {
+    let mut document = document.clone();
+    for (scheme, source) in [("light", light), ("dark", dark)] {
+        let preset: toml::Table = toml::from_str(source).expect("Bundled color tokens must parse");
+        let target = document.get_mut(scheme).and_then(toml::Value::as_table_mut)
+            .expect("Bundled theme must contain both color schemes");
+        for (key, value) in preset {
+            assert!(target.contains_key(&key), "Unknown preset color token {scheme}.{key}");
+            target.insert(key, value);
+        }
     }
-}
-#[derive(Clone, Copy, Default)]
-pub struct SelectedStyle(pub usize);
-impl gpui::Global for SelectedStyle {}
-
-pub fn select_style(index: usize, cx: &mut gpui::App) {
-    assert!(index < STYLE_NAMES.len(), "Unknown style index {index}");
-    cx.set_global(SelectedStyle(index));
-    cx.refresh_windows();
+    let source = toml::to_string(&document).expect("Bundled theme document must serialize");
+    let colors = crate::theme::load(&source, &format!("generated/colors/{name}"))
+        .expect("Bundled color preset must satisfy the shared theme schema");
+    ThemePalette {
+        light: colors.light,
+        dark: colors.dark,
+        ..base.clone()
+    }
 }
 
 pub fn palette(index: usize) -> ThemePalette {
     static PALETTES: std::sync::OnceLock<Vec<ThemePalette>> = std::sync::OnceLock::new();
-    let palettes = PALETTES.get_or_init(|| vec![
-crate::theme::load(concat!("radius = \"0.625rem\"\nfont-sans = \"Geist\"\nfont-mono = \"JetBrains Mono\"\n\n[light]\n", include_str!("generated/colors/neutral/light.toml"), "\n[dark]\n", include_str!("generated/colors/neutral/dark.toml")), "generated/colors/neutral").expect("Bundled neutral theme must parse"),
-crate::theme::load(concat!("radius = \"0.625rem\"\nfont-sans = \"Geist\"\nfont-mono = \"JetBrains Mono\"\n\n[light]\n", include_str!("generated/colors/stone/light.toml"), "\n[dark]\n", include_str!("generated/colors/stone/dark.toml")), "generated/colors/stone").expect("Bundled stone theme must parse"),
-crate::theme::load(concat!("radius = \"0.625rem\"\nfont-sans = \"Geist\"\nfont-mono = \"JetBrains Mono\"\n\n[light]\n", include_str!("generated/colors/zinc/light.toml"), "\n[dark]\n", include_str!("generated/colors/zinc/dark.toml")), "generated/colors/zinc").expect("Bundled zinc theme must parse"),
-crate::theme::load(concat!("radius = \"0.625rem\"\nfont-sans = \"Geist\"\nfont-mono = \"JetBrains Mono\"\n\n[light]\n", include_str!("generated/colors/mauve/light.toml"), "\n[dark]\n", include_str!("generated/colors/mauve/dark.toml")), "generated/colors/mauve").expect("Bundled mauve theme must parse"),
-crate::theme::load(concat!("radius = \"0.625rem\"\nfont-sans = \"Geist\"\nfont-mono = \"JetBrains Mono\"\n\n[light]\n", include_str!("generated/colors/olive/light.toml"), "\n[dark]\n", include_str!("generated/colors/olive/dark.toml")), "generated/colors/olive").expect("Bundled olive theme must parse"),
-crate::theme::load(concat!("radius = \"0.625rem\"\nfont-sans = \"Geist\"\nfont-mono = \"JetBrains Mono\"\n\n[light]\n", include_str!("generated/colors/mist/light.toml"), "\n[dark]\n", include_str!("generated/colors/mist/dark.toml")), "generated/colors/mist").expect("Bundled mist theme must parse"),
-crate::theme::load(concat!("radius = \"0.625rem\"\nfont-sans = \"Geist\"\nfont-mono = \"JetBrains Mono\"\n\n[light]\n", include_str!("generated/colors/taupe/light.toml"), "\n[dark]\n", include_str!("generated/colors/taupe/dark.toml")), "generated/colors/taupe").expect("Bundled taupe theme must parse"),
-]);
+    let palettes = PALETTES.get_or_init(|| {
+        let source = include_str!("theme.toml");
+        let base =
+            crate::theme::load(source, "theme.toml").expect("Bundled application theme must parse");
+        let document = toml::from_str::<toml::Table>(source)
+            .expect("Bundled application theme document must parse");
+        COLOR_NAMES
+            .iter()
+            .map(|name| {
+                let (light, dark) = match *name {
+                    "neutral" => (
+                        include_str!("generated/colors/neutral/light.toml"),
+                        include_str!("generated/colors/neutral/dark.toml"),
+                    ),
+                    "stone" => (
+                        include_str!("generated/colors/stone/light.toml"),
+                        include_str!("generated/colors/stone/dark.toml"),
+                    ),
+                    "zinc" => (
+                        include_str!("generated/colors/zinc/light.toml"),
+                        include_str!("generated/colors/zinc/dark.toml"),
+                    ),
+                    "mauve" => (
+                        include_str!("generated/colors/mauve/light.toml"),
+                        include_str!("generated/colors/mauve/dark.toml"),
+                    ),
+                    "olive" => (
+                        include_str!("generated/colors/olive/light.toml"),
+                        include_str!("generated/colors/olive/dark.toml"),
+                    ),
+                    "mist" => (
+                        include_str!("generated/colors/mist/light.toml"),
+                        include_str!("generated/colors/mist/dark.toml"),
+                    ),
+                    "taupe" => (
+                        include_str!("generated/colors/taupe/light.toml"),
+                        include_str!("generated/colors/taupe/dark.toml"),
+                    ),
+                    _ => panic!("Unknown bundled color preset {name}"),
+                };
+                preset_palette(&base, &document, name, light, dark)
+            })
+            .collect()
+    });
     palettes.get(index).expect("Known palette index").clone()
 }
+
 pub fn font_bytes() -> Vec<std::borrow::Cow<'static, [u8]>> {
     vec![
         std::borrow::Cow::Borrowed(include_bytes!("assets/fonts/geist/static/Geist-400.ttf")),
