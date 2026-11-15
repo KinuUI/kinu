@@ -18,10 +18,10 @@ target = "theme_data"
 destination = "theme.toml"
 imports = []
 kind = "toml"
-bindings = [{ kind = "toml_palette", table = "light", source = "generated/colors/{base_color}/light.toml" }, { kind = "toml_palette", table = "dark", source = "generated/colors/{base_color}/dark.toml" }, { kind = "toml_value", key = "font-sans", source = "generated/styles/{style}/font.toml" }]
+bindings = [{ kind = "toml_palette", table = "light", source = "generated/colors/{base_color}/light.toml" }, { kind = "toml_palette", table = "dark", source = "generated/colors/{base_color}/dark.toml" }]
 
 [[items.files]]
-source = "assets/fonts/{font_folder}/static/{font}-400.ttf"
+source = "assets/fonts/inter/static/Inter-400.ttf"
 target = "theme_asset"
 destination = "fonts/Sans-400.ttf"
 kind = "asset"
@@ -29,7 +29,7 @@ imports = []
 bindings = []
 
 [[items.files]]
-source = "assets/fonts/{font_folder}/static/{font}-500.ttf"
+source = "assets/fonts/inter/static/Inter-500.ttf"
 target = "theme_asset"
 destination = "fonts/Sans-500.ttf"
 kind = "asset"
@@ -37,7 +37,7 @@ imports = []
 bindings = []
 
 [[items.files]]
-source = "assets/fonts/{font_folder}/static/{font}-600.ttf"
+source = "assets/fonts/inter/static/Inter-600.ttf"
 target = "theme_asset"
 destination = "fonts/Sans-600.ttf"
 kind = "asset"
@@ -45,7 +45,7 @@ imports = []
 bindings = []
 
 [[items.files]]
-source = "assets/fonts/{font_folder}/static/{font}-700.ttf"
+source = "assets/fonts/inter/static/Inter-700.ttf"
 target = "theme_asset"
 destination = "fonts/Sans-700.ttf"
 kind = "asset"
@@ -53,7 +53,7 @@ imports = []
 bindings = []
 
 [[items.files]]
-source = "assets/fonts/{font_folder}/OFL.txt"
+source = "assets/fonts/inter/OFL.txt"
 target = "theme_asset"
 destination = "fonts/Sans-OFL.txt"
 kind = "asset"

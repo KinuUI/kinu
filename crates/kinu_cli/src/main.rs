@@ -26,10 +26,8 @@ enum Command {
         sdk_git: Option<String>,
         #[arg(long, requires = "sdk_git")]
         sdk_rev: Option<String>,
-        #[arg(long, value_enum, default_value = "nova")]
-        style: kinu_cli::Style,
-        #[arg(long, value_enum)]
-        base_color: Option<kinu_cli::BaseColor>,
+        #[arg(long, value_enum, default_value = "neutral")]
+        base_color: kinu_cli::BaseColor,
         #[arg(long)]
         root: Option<PathBuf>,
         #[arg(long, default_value = "src/ui")]
@@ -67,7 +65,6 @@ fn run() -> anyhow::Result<()> {
             sdk_version,
             sdk_git,
             sdk_rev,
-            style,
             base_color,
             root,
             ui,
@@ -87,8 +84,7 @@ fn run() -> anyhow::Result<()> {
             let options = kinu_cli::InitOptions {
                 project,
                 sdk: source,
-                style,
-                base_color: base_color.unwrap_or_else(|| style.default_color()),
+                base_color,
                 root,
                 ui,
                 theme,

@@ -550,7 +550,7 @@ pub mod combobox_anatomy;
 mod source_contract {
     #[test]
     fn compiled_components_are_exactly_the_cli_emitted_sources() {
-        let environment = kinu_cli::SourceEnvironment::new("nova", "neutral", "theme", "ui")
+        let environment = kinu_cli::SourceEnvironment::new("neutral", "theme", "ui")
             .expect("Flow source environment");
         let sources: &[(&str, Option<&str>, &str, &str)] =
             include!(concat!(env!("OUT_DIR"), "/sources.rs"));

@@ -76,6 +76,6 @@ cargo run -p kinu_cli -- add button --project /path/to/workspace/apps/desktop
 
 `--shared-ui` is relative to the Cargo workspace root. The CLI creates the library, registers its workspace membership, and adds the application's path dependency. Use `--ui-package` to choose a package name other than `ui`.
 
-The application's `kinu.toml` points to the shared library. The library's own `kinu.toml` controls the SDK, style, theme, and generated modules. Subsequent `add` and `diff` commands from the application target that library. Import installed components with `use ui::button::Button` and initialize its theme with `ui::theme::install(cx)`.
+The application's `kinu.toml` points to the shared library. The library's own `kinu.toml` controls the SDK, theme, and generated modules. Subsequent `add` and `diff` commands from the application target that library. Import installed components with `use ui::button::Button` and initialize its theme with `ui::theme::install(cx)`.
 
 An application that already owns generated UI must move its UI files and configuration to the shared library before connecting it. The CLI preserves existing code and rejects conflicting configurations.

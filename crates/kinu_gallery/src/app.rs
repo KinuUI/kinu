@@ -5420,7 +5420,6 @@ impl Gallery {
                         .entry(color)
                         .or_insert_with(|| {
                             let environment = kinu_cli::SourceEnvironment::new(
-                                "nova",
                                 crate::component_catalog::COLOR_NAMES[color],
                                 "theme",
                                 "ui",
@@ -5437,10 +5436,6 @@ impl Gallery {
                         .to_string()
                 } else {
                     let command = command
-                        .replace(
-                            "{style}",
-                            "nova",
-                        )
                         .replace(
                             "{base_color}",
                             crate::component_catalog::COLOR_NAMES[self.component_color],
@@ -7035,7 +7030,7 @@ mod gallery_tests {
     }
     #[test]
     fn utility_manual_sources_use_the_same_public_cli_output() {
-        let environment = kinu_cli::SourceEnvironment::new("nova", "neutral", "theme", "ui").unwrap();
+        let environment = kinu_cli::SourceEnvironment::new("neutral", "theme", "ui").unwrap();
         for name in ["shimmer", "scroll-fade"] {
             assert_eq!(
                 component_manual_sources(&format!("utility-{name}"), &environment).unwrap(),

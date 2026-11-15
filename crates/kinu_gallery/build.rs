@@ -4,7 +4,7 @@ fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Gallery manifest directory"))
         .join("../../registry");
     println!("cargo:rerun-if-changed={}", root.display());
-    let environment = kinu_cli::SourceEnvironment::new("nova", "neutral", "theme", "components")
+    let environment = kinu_cli::SourceEnvironment::new("neutral", "theme", "components")
         .expect("Documentation component environment");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Build output"));
     for component in ["button", "select"] {

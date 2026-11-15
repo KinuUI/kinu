@@ -1,5 +1,5 @@
 radius = "0.625rem"
-font-sans = "Geist"
+font-sans = "Inter"
 font-mono = "JetBrains Mono"
 
 [light]

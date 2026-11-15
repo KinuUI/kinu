@@ -570,7 +570,6 @@ mod tests {
             root: "src/lib.rs".into(),
             ui: "src/ui".into(),
             theme: "src/theme.rs".into(),
-            style: crate::Style::Nova,
             base_color: crate::BaseColor::Neutral,
         }
     }

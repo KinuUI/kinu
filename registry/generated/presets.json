@@ -1,46 +1,4 @@
 {
-  "styles": {
-    "nova": {
-      "font_file": "Geist",
-      "font_folder": "geist",
-      "default_color": "neutral"
-    },
-    "vega": {
-      "font_file": "Inter",
-      "font_folder": "inter",
-      "default_color": "neutral"
-    },
-    "maia": {
-      "font_file": "Figtree",
-      "font_folder": "figtree",
-      "default_color": "neutral"
-    },
-    "lyra": {
-      "font_file": "JetBrainsMono",
-      "font_folder": "jetbrainsmono",
-      "default_color": "neutral"
-    },
-    "mira": {
-      "font_file": "Inter",
-      "font_folder": "inter",
-      "default_color": "neutral"
-    },
-    "luma": {
-      "font_file": "Inter",
-      "font_folder": "inter",
-      "default_color": "neutral"
-    },
-    "sera": {
-      "font_file": "NotoSans",
-      "font_folder": "notosans",
-      "default_color": "taupe"
-    },
-    "rhea": {
-      "font_file": "Inter",
-      "font_folder": "inter",
-      "default_color": "neutral"
-    }
-  },
   "color_names": [
     "neutral",
     "stone",

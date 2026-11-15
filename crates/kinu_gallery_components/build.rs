@@ -61,7 +61,7 @@ fn main() {
     );
     let manifest: Manifest =
         toml::from_str(kinu_cli::REGISTRY).expect("Validated component registry metadata");
-    let environment = kinu_cli::SourceEnvironment::new("nova", "neutral", "theme", "ui")
+    let environment = kinu_cli::SourceEnvironment::new("neutral", "theme", "ui")
         .expect("Gallery Flow source environment");
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Build output"));
     let ui = output.join("ui");

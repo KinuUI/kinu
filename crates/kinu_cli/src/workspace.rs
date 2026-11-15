@@ -110,7 +110,6 @@ pub fn init_shared(options: InitOptions, directory: &Path, package: &str) -> Res
     let config = Config {
         version: 2,
         sdk: options.sdk,
-        style: options.style,
         base_color: options.base_color,
         root: options.root.unwrap_or_else(|| "src/lib.rs".into()),
         ui: options.ui,
@@ -318,7 +317,6 @@ mod tests {
             sdk: crate::SdkSource::Registry {
                 version: "0.1.1".into(),
             },
-            style: crate::Style::Nova,
             base_color: crate::BaseColor::Neutral,
             root: None,
             ui: "src/ui".into(),

@@ -37,7 +37,7 @@ mod page_component_sources {
     #[test]
     fn header_components_are_the_complete_cli_generated_sources() {
         let environment =
-            kinu_cli::SourceEnvironment::new("nova", "neutral", "theme", "components")
+            kinu_cli::SourceEnvironment::new("neutral", "theme", "components")
                 .expect("Documentation component environment");
         for (name, source) in [
             (

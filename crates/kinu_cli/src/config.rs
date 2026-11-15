@@ -9,18 +9,6 @@ use toml_edit::{DocumentMut, InlineTable, value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
-pub enum Style {
-    Nova,
-    Vega,
-    Maia,
-    Lyra,
-    Mira,
-    Luma,
-    Sera,
-    Rhea,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
-#[serde(rename_all = "lowercase")]
 pub enum BaseColor {
     Neutral,
     Stone,
@@ -29,43 +17,6 @@ pub enum BaseColor {
     Olive,
     Mist,
     Taupe,
-}
-struct PresetMetadata {
-    name: &'static str,
-    font: &'static str,
-    font_folder: &'static str,
-    default_color: BaseColor,
-}
-include!(concat!(env!("OUT_DIR"), "/preset_metadata.rs"));
-
-impl Style {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Nova => "nova",
-            Self::Vega => "vega",
-            Self::Maia => "maia",
-            Self::Lyra => "lyra",
-            Self::Mira => "mira",
-            Self::Luma => "luma",
-            Self::Sera => "sera",
-            Self::Rhea => "rhea",
-        }
-    }
-    fn metadata(self) -> &'static PresetMetadata {
-        PRESETS
-            .iter()
-            .find(|p| p.name == self.name())
-            .expect("Style must have generated preset metadata")
-    }
-    pub fn font(self) -> &'static str {
-        self.metadata().font
-    }
-    pub fn font_folder(self) -> &'static str {
-        self.metadata().font_folder
-    }
-    pub fn default_color(self) -> BaseColor {
-        self.metadata().default_color
-    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
@@ -82,7 +33,6 @@ pub struct Config {
     pub root: PathBuf,
     pub ui: PathBuf,
     pub theme: PathBuf,
-    pub style: Style,
     pub base_color: BaseColor,
 }
 /// Computes a relocatable path between canonical paths on the same filesystem root.
@@ -127,15 +77,11 @@ impl BaseColor {
 }
 impl Config {
     pub fn expand(&self, path: &str) -> Result<PathBuf> {
-        expand_source(path, self.style, self.base_color)
+        expand_source(path, self.base_color)
     }
 }
-pub fn expand_source(path: &str, style: Style, base_color: BaseColor) -> Result<PathBuf> {
-    let result = path
-        .replace("{style}", style.name())
-        .replace("{base_color}", base_color.name())
-        .replace("{font}", style.font())
-        .replace("{font_folder}", style.font_folder());
+pub fn expand_source(path: &str, base_color: BaseColor) -> Result<PathBuf> {
+    let result = path.replace("{base_color}", base_color.name());
     ensure!(
         !result.contains(['{', '}']),
         "Unresolved registry source {path}"
@@ -143,6 +89,16 @@ pub fn expand_source(path: &str, style: Style, base_color: BaseColor) -> Result<
     let result = PathBuf::from(result);
     super::registry::relative(&result)?;
     Ok(result)
+}
+
+/// Removes only the retired selector; owned theme and font files are never migrated here.
+pub(crate) fn without_legacy_style(source: &str) -> Result<String> {
+    let mut document = source.parse::<DocumentMut>().context("Parse kinu.toml for legacy selector migration")?;
+    if let Some(style) = document.get("style") {
+        ensure!(style.as_str().is_some(), "Legacy kinu.toml style must be a string");
+        document.remove("style");
+    }
+    Ok(document.to_string())
 }
 
 impl SdkSource {
@@ -217,10 +173,10 @@ impl Config {
         let header: toml::Value = toml::from_str(&source)?;
         ensure!(
             header.get("version").and_then(toml::Value::as_integer) == Some(2),
-            "Unsupported kinu.toml version; version 2 requires explicit SDK source, style and base_color. Preserve your theme and update the configuration explicitly."
+            "Unsupported kinu.toml version; version 2 requires explicit SDK source and base_color. Preserve your theme and update the configuration explicitly."
         );
         let config: Self =
-            toml::from_str(&source).with_context(|| format!("Parse {}", path.display()))?;
+            toml::from_str(&without_legacy_style(&source)?).with_context(|| format!("Parse {}", path.display()))?;
         config.sdk.validate(project)?;
         Ok(config)
     }
@@ -435,8 +391,7 @@ mod tests {
             root: "src/main.rs".into(),
             ui: "src/ui".into(),
             theme: "src/theme.rs".into(),
-            style: Style::Sera,
-            base_color: Style::Sera.default_color(),
+            base_color: BaseColor::Taupe,
         };
         config.sdk.validate(project.path()).unwrap();
         fs::write(
@@ -480,7 +435,6 @@ mod tests {
             root: "src/main.rs".into(),
             ui: "src/ui".into(),
             theme: "src/theme.rs".into(),
-            style: Style::Nova,
             base_color: BaseColor::Neutral,
         };
         config.sdk.validate(project.path()).unwrap();

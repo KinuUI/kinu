@@ -4707,7 +4707,7 @@ pub(super) fn skeleton_docs() -> &'static ComponentDocs {
 pub(super) fn label_docs() -> &'static ComponentDocs {
 &ComponentDocs {
                 installation: Some(
-                    "cargo install --path <kinu>/crates/kinu_cli\ncargo kinu init --kinu-path <kinu> --style {style} --base-color {base_color}\ncargo kinu add label\ncargo kinu add checkbox\ncargo kinu add input",
+                    "cargo install --path <kinu>/crates/kinu_cli\ncargo kinu init --kinu-path <kinu> --base-color {base_color}\ncargo kinu add label\ncargo kinu add checkbox\ncargo kinu add input",
                 ),
                 manual: Some("component-label"),
                 summary: "An accessible text label for a field control.",
@@ -4907,7 +4907,7 @@ pub(super) fn kbd_docs() -> &'static ComponentDocs {
 pub(super) fn marker_docs() -> &'static ComponentDocs {
 &ComponentDocs {
                 installation: Some(
-                    "cargo install --path <kinu>/crates/kinu_cli\ncargo kinu init --kinu-path <kinu> --style {style} --base-color {base_color}\ncargo kinu add marker\ncargo kinu add icon",
+                    "cargo install --path <kinu>/crates/kinu_cli\ncargo kinu init --kinu-path <kinu> --base-color {base_color}\ncargo kinu add marker\ncargo kinu add icon",
                 ),
                 manual: Some("component-marker"),
                 summary: "Displays an inline note, bordered row, or labelled separator.",
@@ -5154,7 +5154,7 @@ pub(super) fn avatar_docs() -> &'static ComponentDocs {
 pub(super) fn alert_docs() -> &'static ComponentDocs {
 &ComponentDocs {
                 installation: Some(
-                    "cargo install --path <kinu>/crates/kinu_cli\ncargo kinu init --kinu-path <kinu> --style {style} --base-color {base_color}\ncargo kinu add alert\ncargo kinu add button",
+                    "cargo install --path <kinu>/crates/kinu_cli\ncargo kinu init --kinu-path <kinu> --base-color {base_color}\ncargo kinu add alert\ncargo kinu add button",
                 ),
                 manual: Some("component-alert"),
                 summary: "Displays a message with optional artwork and an action.",

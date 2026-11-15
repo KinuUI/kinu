@@ -1,5 +1,5 @@
 mod config;
-pub use config::{BaseColor, Config, SdkSource, Style};
+pub use config::{BaseColor, Config, SdkSource};
 mod registry;
 use registry::{FileKind, Registry, RegistryFile, Target};
 mod workspace;
@@ -17,7 +17,6 @@ pub use registry::MANIFEST as REGISTRY;
 pub struct InitOptions {
     pub project: PathBuf,
     pub sdk: SdkSource,
-    pub style: Style,
     pub base_color: BaseColor,
     pub root: Option<PathBuf>,
     pub ui: PathBuf,
@@ -160,22 +159,19 @@ fn wire(mut plan: Plan, project: &Path, config: &Config, target: &Path) -> Resul
     }
     Ok(plan)
 }
-/// The palette, style and Rust module names used when emitting editable source.
+/// The palette and Rust module names used when emitting editable source.
 pub struct SourceEnvironment {
-    pub style: Style,
     pub base_color: BaseColor,
     pub theme_module: String,
     pub ui_module: String,
 }
 impl SourceEnvironment {
-    pub fn new(style: &str, base_color: &str, theme_module: &str, ui_module: &str) -> Result<Self> {
+    pub fn new(base_color: &str, theme_module: &str, ui_module: &str) -> Result<Self> {
         use clap::ValueEnum;
-        let style = Style::from_str(style, false).map_err(anyhow::Error::msg)?;
         let base_color = BaseColor::from_str(base_color, false).map_err(anyhow::Error::msg)?;
         syn::parse_str::<syn::Path>(theme_module).context("Invalid theme module")?;
         syn::parse_str::<syn::Path>(ui_module).context("Invalid UI module")?;
         Ok(Self {
-            style,
             base_color,
             theme_module: theme_module.into(),
             ui_module: ui_module.into(),
@@ -183,7 +179,6 @@ impl SourceEnvironment {
     }
     fn from_config(config: &Config) -> Result<Self> {
         Self::new(
-            config.style.name(),
             config.base_color.name(),
             &module_segments(&config.theme, &config.root)?.join("::"),
             &module_segments(&config.ui, &config.root)?.join("::"),
@@ -233,7 +228,6 @@ fn render(
         file.source
             .to_str()
             .context("Registry source must be UTF-8")?,
-        environment.style,
         environment.base_color,
     )?;
     let mut content = String::from_utf8(registry.source(&source)?.to_vec())
@@ -250,7 +244,7 @@ fn render(
     }
     for binding in &file.bindings {
         let path =
-            config::expand_source(binding.source(), environment.style, environment.base_color)?;
+            config::expand_source(binding.source(), environment.base_color)?;
         let expression = std::str::from_utf8(registry.source(&path)?)
             .with_context(|| format!("Template expression is not UTF-8: {}", path.display()))?;
         content = registry::apply_binding(&content, binding, expression)?;
@@ -775,7 +769,6 @@ pub fn init(options: InitOptions) -> Result<Vec<PathBuf>> {
         let config = Config {
             version: 2,
             sdk: options.sdk,
-            style: options.style,
             base_color: options.base_color,
             root,
             ui: options.ui,
@@ -826,6 +819,11 @@ fn install_source(
         let items = registry.resolve(&selected)?;
         validate_required_theme_tokens(&project, &config, &registry, &items)?;
         let mut plan = ignore_metadata(Plan::default(), &project)?;
+        let config_path = project.join("kinu.toml");
+        let original = fs::read_to_string(&config_path)?;
+        let normalized = config::without_legacy_style(&original)?;
+        if normalized != original { plan = plan.stage(config_path, normalized)?; }
+
         let extension = if items.iter().any(|item| item.name.starts_with("component-")) {
             ThemeExtension::Components
         } else {

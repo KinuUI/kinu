@@ -41,7 +41,6 @@ fn options(project: &Path) -> InitOptions {
     InitOptions {
         project: project.into(),
         sdk: kinu_cli::SdkSource::local(&project.canonicalize().unwrap(), &sdk()).unwrap(),
-        style: kinu_cli::Style::Nova,
         base_color: kinu_cli::BaseColor::Neutral,
         root: None,
         ui: "src/ui".into(),
@@ -959,7 +958,7 @@ fn flow_displayed_examples_and_anatomy_compile_from_cli_installed_sources() {
         files.len()
     );
     use quote::ToTokens as _;
-    let environment = kinu_cli::SourceEnvironment::new("nova", "neutral", "theme", "ui").unwrap();
+    let environment = kinu_cli::SourceEnvironment::new("neutral", "theme", "ui").unwrap();
     let copied_component_bytes = ["breadcrumb", "calendar", "checkbox_group", "progress", "toggle", "toggle_group", "collapsible", "pagination", "resizable", "popover", "hover_card", "alert_dialog", "button_group", "input_otp", "item", "context_menu", "drawer", "sheet", "toast", "bubble", "editor", "tree"].into_iter().map(|component| {
         let original = fs::read_to_string(sdk().join("registry").join(format!("{component}.rs"))).unwrap();
         let installed = fs::read_to_string(p.path().join("src/ui").join(format!("{component}.rs"))).unwrap();
@@ -1490,83 +1489,51 @@ fn main() {{ gpui_platform::application().run(|cx: &mut App| {{
 }
 
 #[test]
-fn selected_presets_embed_literals_and_portable_sdk_paths() {
-    for style in [
-        kinu_cli::Style::Nova,
-        kinu_cli::Style::Vega,
-        kinu_cli::Style::Maia,
-        kinu_cli::Style::Lyra,
-        kinu_cli::Style::Mira,
-        kinu_cli::Style::Luma,
-        kinu_cli::Style::Sera,
-        kinu_cli::Style::Rhea,
-    ] {
-        for color in [
-            kinu_cli::BaseColor::Neutral,
-            kinu_cli::BaseColor::Stone,
-            kinu_cli::BaseColor::Zinc,
-            kinu_cli::BaseColor::Mauve,
-            kinu_cli::BaseColor::Olive,
-            kinu_cli::BaseColor::Mist,
-            kinu_cli::BaseColor::Taupe,
-        ] {
-            let p = project();
-            let mut setup = options(p.path());
-            setup.style = style;
-            setup.base_color = color;
-            kinu_cli::init(setup).unwrap();
-            kinu_cli::add_with_policy(p.path(), "button-group", kinu_cli::ExistingSource::Preserve).unwrap();
-            kinu_cli::add_with_policy(p.path(), "spinner", kinu_cli::ExistingSource::Preserve).unwrap();
-            let button = read(p.path(), "src/ui/button.rs");
-            let theme = read(p.path(), "src/theme.rs");
-            let theme_data = read(p.path(), "src/theme.toml");
-            assert!(!button.contains("include!"));
-            assert!(!theme.contains("generated/"));
+fn single_design_embeds_editable_palettes_and_portable_sdk_paths() {
+    for color in [kinu_cli::BaseColor::Neutral, kinu_cli::BaseColor::Stone, kinu_cli::BaseColor::Zinc,
+        kinu_cli::BaseColor::Mauve, kinu_cli::BaseColor::Olive, kinu_cli::BaseColor::Mist, kinu_cli::BaseColor::Taupe] {
+        let p = project();
+        let mut setup = options(p.path());
+        setup.base_color = color;
+        kinu_cli::init(setup).unwrap();
+        kinu_cli::add_with_policy(p.path(), "button-group", kinu_cli::ExistingSource::Preserve).unwrap();
+        kinu_cli::add_with_policy(p.path(), "spinner", kinu_cli::ExistingSource::Preserve).unwrap();
+        let button = read(p.path(), "src/ui/button.rs");
+        let theme = read(p.path(), "src/theme.rs");
+        let theme_data = read(p.path(), "src/theme.toml");
+        assert!(!button.contains("include!"));
+        assert!(!theme.contains("generated/"));
+        assert!(theme_data.contains("font-sans = \"Inter\""));
+        let expected = fs::read(sdk().join("registry/assets/fonts/inter/static/Inter-500.ttf")).unwrap();
+        assert_eq!(
+            fs::read(p.path().join("src/fonts/Sans-500.ttf")).unwrap(),
+            expected
+        );
+        let manifest = read(p.path(), "Cargo.toml");
+        let configuration = read(p.path(), "kinu.toml");
+        assert!(manifest.contains("gpui_platform"));
+        let manifest: toml::Value = toml::from_str(&manifest).unwrap();
+        for name in ["gpui", "kinu_ui", "gpui_platform"] {
             assert!(
-                theme_data.contains(
-                    style
-                        .font()
-                        .replace("JetBrainsMono", "JetBrains Mono")
-                        .replace("NotoSans", "Noto Sans")
-                        .as_str()
-                )
+                !Path::new(manifest["dependencies"][name]["path"].as_str().unwrap())
+                    .is_absolute()
             );
-            let expected = fs::read(sdk().join(format!(
-                "registry/assets/fonts/{}/static/{}-500.ttf",
-                style.font_folder(),
-                style.font()
-            )))
-            .unwrap();
-            assert_eq!(
-                fs::read(p.path().join("src/fonts/Sans-500.ttf")).unwrap(),
-                expected
-            );
-            let manifest = read(p.path(), "Cargo.toml");
-            let configuration = read(p.path(), "kinu.toml");
-            assert!(manifest.contains("gpui_platform"));
-            let manifest: toml::Value = toml::from_str(&manifest).unwrap();
-            for name in ["gpui", "kinu_ui", "gpui_platform"] {
-                assert!(
-                    !Path::new(manifest["dependencies"][name]["path"].as_str().unwrap())
-                        .is_absolute()
-                );
-            }
-            let config: Config = toml::from_str(&configuration).unwrap();
-            let kinu_cli::SdkSource::Local { path } = config.sdk else {
-                panic!("Expected local SDK");
-            };
-            assert!(!path.is_absolute());
-            assert!(kinu_cli::diff(p.path(), "button-group").unwrap().is_empty());
-            assert!(kinu_cli::diff(p.path(), "spinner").unwrap().is_empty());
-            for path in [
-                "src/ui/button.rs",
-                "src/ui/button_group.rs",
-                "src/ui/spinner.rs",
-                "src/ui/icon.rs",
-                "src/theme.rs",
-            ] {
-                syn::parse_file(&read(p.path(), path)).unwrap();
-            }
+        }
+        let config: Config = toml::from_str(&configuration).unwrap();
+        let kinu_cli::SdkSource::Local { path } = config.sdk else {
+            panic!("Expected local SDK");
+        };
+        assert!(!path.is_absolute());
+        assert!(kinu_cli::diff(p.path(), "button-group").unwrap().is_empty());
+        assert!(kinu_cli::diff(p.path(), "spinner").unwrap().is_empty());
+        for path in [
+            "src/ui/button.rs",
+            "src/ui/button_group.rs",
+            "src/ui/spinner.rs",
+            "src/ui/icon.rs",
+            "src/theme.rs",
+        ] {
+            syn::parse_file(&read(p.path(), path)).unwrap();
         }
     }
 }
@@ -1882,9 +1849,9 @@ fn cli_routes_application_commands_to_a_shared_ui_crate() {
 #[test]
 fn copied_input_has_no_global_style_registry_or_gallery_dependency() {
     for name in [
-        "nova", "vega", "maia", "lyra", "mira", "luma", "sera", "rhea",
+        "neutral", "stone", "zinc", "mauve", "olive", "mist", "taupe",
     ] {
-        let environment = kinu_cli::SourceEnvironment::new(name, "neutral", "theme", "ui").unwrap();
+        let environment = kinu_cli::SourceEnvironment::new(name, "theme", "ui").unwrap();
         let sources = kinu_cli::component_sources("input", &environment).unwrap();
         assert_eq!(sources.len(), 1);
         for removed in [
@@ -1903,11 +1870,11 @@ fn copied_input_has_no_global_style_registry_or_gallery_dependency() {
 }
 
 #[test]
-fn styled_selection_controls_have_editable_sources_for_every_preset() {
+fn styled_selection_controls_have_editable_sources_for_every_palette() {
     for name in [
-        "nova", "vega", "maia", "lyra", "mira", "luma", "sera", "rhea",
+        "neutral", "stone", "zinc", "mauve", "olive", "mist", "taupe",
     ] {
-        let environment = kinu_cli::SourceEnvironment::new(name, "neutral", "theme", "ui").unwrap();
+        let environment = kinu_cli::SourceEnvironment::new(name, "theme", "ui").unwrap();
         for component in ["checkbox", "switch", "toggle"] {
             let source = kinu_cli::component_sources(component, &environment).unwrap();
             assert_eq!(source.len(), 1);
@@ -2077,7 +2044,7 @@ fn all_registered_flow_components_share_public_modules_and_build_from_physical_c
             "Nested public component {module}"
         );
         let environment =
-            kinu_cli::SourceEnvironment::new("nova", "neutral", "theme", "design::controls")
+            kinu_cli::SourceEnvironment::new("neutral", "theme", "design::controls")
                 .unwrap();
         let sources =
             kinu_cli::component_sources(name, &environment)
@@ -2563,7 +2530,7 @@ fn default_cli_button_uses_common_utilities_and_shared_theme_settings() {
     assert!(kinu_cli::diff(library.path(), "icon").unwrap().is_empty());
     assert!(kinu_cli::diff(library.path(), "button").unwrap().is_empty());
     assert_eq!(read(library.path(), "src/ui/button.rs"), read(p.path(), "src/ui/button.rs"));
-    let environment = kinu_cli::SourceEnvironment::new("nova", "neutral", "theme", "ui").unwrap();
+    let environment = kinu_cli::SourceEnvironment::new("neutral", "theme", "ui").unwrap();
     assert_eq!(kinu_cli::component_sources("button", &environment).unwrap(), vec![read(p.path(), "src/ui/button.rs")]);
     let button = read(p.path(), "src/ui/button.rs");
     assert!(button.contains("utils::presentation"));
@@ -2637,7 +2604,7 @@ fn utilities_install_into_custom_shared_modules_without_changing_the_theme() {
     setup.ui = "src/design/controls".into();
     kinu_cli::init(setup).unwrap();
     let theme = ["src/theme.rs", "src/theme.toml"].map(|path| (path, fs::read(p.path().join(path)).unwrap()));
-    let environment = kinu_cli::SourceEnvironment::new("nova", "neutral", "theme", "design::controls").unwrap();
+    let environment = kinu_cli::SourceEnvironment::new("neutral", "theme", "design::controls").unwrap();
     for name in ["shimmer", "scroll-fade"] {
         let output = Command::new(env!("CARGO_BIN_EXE_cargo-kinu"))
             .args(["kinu", "add", name, "--project"]).arg(p.path()).output().unwrap();
@@ -2781,7 +2748,7 @@ fn styled_editor_installs_into_custom_modules_and_preserves_consumer_ownership()
     kinu_cli::add(project.path(), "editor").unwrap();
     let source = read(project.path(), "src/design/controls/editor.rs");
     let environment = kinu_cli::SourceEnvironment::new(
-        "nova", "neutral", "styles::palette", "design::controls",
+        "neutral", "styles::palette", "design::controls",
     ).unwrap();
     assert_eq!(kinu_cli::component_sources("editor", &environment).unwrap(), [source.clone()]);
     assert!(!source.contains("crate::ui::") && !source.contains("crate::theme::"));
@@ -2892,7 +2859,7 @@ fn code_block_installs_into_custom_modules_without_forcing_syntax_dependencies()
     kinu_cli::add(project.path(), "code-block").unwrap();
     let path = "src/design/controls/code_block.rs";
     let source = read(project.path(), path);
-    let environment = kinu_cli::SourceEnvironment::new("nova", "neutral", "styles::palette", "design::controls").unwrap();
+    let environment = kinu_cli::SourceEnvironment::new("neutral", "styles::palette", "design::controls").unwrap();
     assert_eq!(kinu_cli::component_sources("code-block", &environment).unwrap(), [source.clone()]);
     assert!(source.contains("crate::styles::palette::Theme"));
     assert!(!source.contains("crate::ui::") && !source.contains("crate::theme::"));
@@ -3079,4 +3046,28 @@ fn text_view_examples_compile_from_physical_copies() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let output = consumer_cargo().args(["check", "--lib", "--offline", "--locked", "--manifest-path"]).arg(&manifest).output().unwrap();
     assert!(output.status.success(), "Physically copied TextView examples:\n{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn single_design_initialization_has_no_style_selector() {
+    let p = project();
+    kinu_cli::init(options(p.path())).unwrap();
+    assert!(!read(p.path(), "kinu.toml").contains("style"));
+    assert!(read(p.path(), "src/theme.toml").contains("font-sans = \"Inter\""));
+    assert_eq!(fs::read(p.path().join("src/fonts/Sans-500.ttf")).unwrap(), fs::read(sdk().join("registry/assets/fonts/inter/static/Inter-500.ttf")).unwrap());
+    let help = Command::new(env!("CARGO_BIN_EXE_cargo-kinu")).args(["init", "--help"]).output().unwrap();
+    assert!(help.status.success());
+    assert!(!String::from_utf8_lossy(&help.stdout).contains("--style"));
+}
+
+#[test]
+fn legacy_style_migration_preserves_the_owned_theme() {
+    let p = project(); kinu_cli::init(options(p.path())).unwrap();
+    let configuration = read(p.path(), "kinu.toml");
+    fs::write(p.path().join("kinu.toml"), format!("style = \"nova\"\n{configuration}")).unwrap();
+    let theme = read(p.path(), "src/theme.toml").replace("font-sans = \"Inter\"", "font-sans = \"Application Sans\"");
+    fs::write(p.path().join("src/theme.toml"), &theme).unwrap();
+    kinu_cli::add(p.path(), "label").unwrap();
+    assert!(!read(p.path(), "kinu.toml").contains("style"));
+    assert_eq!(read(p.path(), "src/theme.toml"), theme);
 }

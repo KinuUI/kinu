@@ -1,20 +1,13 @@
 use serde::Deserialize;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     env, fs,
     path::{Component, Path, PathBuf},
 };
 
 #[derive(Deserialize)]
 struct Presets {
-    styles: BTreeMap<String, Preset>,
     color_names: Vec<String>,
-}
-#[derive(Deserialize)]
-struct Preset {
-    font_file: String,
-    font_folder: String,
-    default_color: String,
 }
 #[derive(Deserialize)]
 struct Manifest {
@@ -56,25 +49,11 @@ fn main() {
             for template in
                 std::iter::once(file.source).chain(file.bindings.into_iter().map(|b| b.source))
             {
-                for (style, preset) in &presets.styles {
-                    for color in &presets.color_names {
-                        let source = template
-                            .replace("{style}", style)
-                            .replace("{base_color}", color)
-                            .replace("{font}", &preset.font_file)
-                            .replace("{font_folder}", &preset.font_folder);
-                        assert!(
-                            !source.contains(['{', '}']),
-                            "Unresolved registry template: {source}"
-                        );
-                        assert!(
-                            Path::new(&source)
-                                .components()
-                                .all(|part| matches!(part, Component::Normal(_))),
-                            "Invalid registry path: {source}"
-                        );
-                        sources.insert(source);
-                    }
+                for color in &presets.color_names {
+                    let source = template.replace("{base_color}", color);
+                    assert!(!source.contains(['{', '}']), "Unresolved registry template: {source}");
+                    assert!(Path::new(&source).components().all(|part| matches!(part, Component::Normal(_))), "Invalid registry path: {source}");
+                    sources.insert(source);
                 }
             }
         }
@@ -93,19 +72,6 @@ fn main() {
         bundle.push_str(&format!("({source:?}, include_bytes!({disk:?})),\n"));
     }
     bundle.push_str("];\n");
-    let mut metadata = String::from("const PRESETS: &[PresetMetadata] = &[\n");
-    for (name, preset) in presets.styles {
-        let mut letters = preset.default_color.chars();
-        let variant = letters
-            .next()
-            .expect("Nonempty base color")
-            .to_uppercase()
-            .to_string()
-            + letters.as_str();
-        metadata.push_str(&format!("PresetMetadata {{ name: {name:?}, font: {:?}, font_folder: {:?}, default_color: BaseColor::{variant} }},\n",preset.font_file,preset.font_folder));
-    }
-    metadata.push_str("];\n");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
     fs::write(out.join("registry_bundle.rs"), bundle).expect("Write registry bundle");
-    fs::write(out.join("preset_metadata.rs"), metadata).expect("Write preset metadata");
 }

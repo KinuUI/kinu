@@ -70,13 +70,13 @@ fn quad(cx: &mut gpui::VisualTestContext) -> gpui::Quad {
 #[test]
 fn cli_and_gallery_share_the_complete_editable_source() {
     let original = include_str!("../../../registry/separator.rs");
-    let environment = kinu_cli::SourceEnvironment::new("nova", "neutral", "theme", "ui").unwrap();
+    let environment = kinu_cli::SourceEnvironment::new("neutral", "theme", "ui").unwrap();
     assert_eq!(
         kinu_cli::component_sources("separator", &environment).unwrap(),
         vec![kinu_cli::project_example_source(original, &environment).unwrap()]
     );
     let custom =
-        kinu_cli::SourceEnvironment::new("nova", "neutral", "appearance::theme", "widgets")
+        kinu_cli::SourceEnvironment::new("neutral", "appearance::theme", "widgets")
             .unwrap();
     let sources = kinu_cli::component_sources("separator", &custom).unwrap();
     assert_eq!(sources.len(), 1);
