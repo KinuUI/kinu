@@ -20,6 +20,7 @@ pub struct DataTable {
     empty: Option<TableEmpty>,
     label: Option<SharedString>,
     scrollbars: Vec<crate::scroll_area::ScrollAreaScrollbar>,
+    scroll_fade: Option<crate::scroll_area::ScrollFade>,
 }
 impl DataTable {
     pub fn new(
@@ -40,6 +41,7 @@ impl DataTable {
             empty: None,
             label: None,
             scrollbars: Vec::new(),
+            scroll_fade: None,
         }
     }
     pub fn columns(mut self, columns: impl IntoIterator<Item = TableColumn>) -> Self {
@@ -78,6 +80,13 @@ impl DataTable {
     /// Decorates the native list's existing scroll owner with a shared Scroll Area scrollbar.
     pub fn scrollbar(mut self, scrollbar: crate::scroll_area::ScrollAreaScrollbar) -> Self {
         self.scrollbars.push(scrollbar);
+        self
+    }
+    /// Fades the scrollable body with the shared Scroll Area presentation.
+    /// The header, outer surface, and scrollbar remain outside the mask.
+    /// Omit this setting to keep the viewport unfaded.
+    pub fn scroll_fade(mut self, fade: crate::scroll_area::ScrollFade) -> Self {
+        self.scroll_fade = Some(fade);
         self
     }
     pub(super) fn validate(&self) -> Pixels {
@@ -287,6 +296,9 @@ impl RenderOnce for DataTable {
                 cx,
             );
             let mut decorated = viewport.presentation(rows);
+            if let Some(fade) = self.scroll_fade {
+                decorated = decorated.scroll_fade(fade);
+            }
             for scrollbar in self.scrollbars {
                 decorated = decorated.scrollbar(scrollbar);
             }

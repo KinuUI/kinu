@@ -4475,6 +4475,7 @@ pub(super) fn data_table_docs() -> &'static ComponentDocs {
         api: &[
             ApiEntry { name: "data_table(id, row_count, row_factory, window, cx)", value_type: "kinu_ui::DataTable", default: "Required", description: "Builds visible fixed-height rows lazily with shared fixed or proportional columns." },
             ApiEntry { name: "viewport_height / track_scroll", value_type: "Pixels / UniformListScrollHandle", default: "Required / Internal", description: "Sets the body viewport and connects an application-owned scroll handle." },
+            ApiEntry { name: "scroll_fade", value_type: "ScrollFade", default: "None", description: "Optionally fades the scrollable body while keeping the header and scrollbar visible." },
             ApiEntry { name: "selected", value_type: "Row IDs", default: "Empty", description: "Displays application-owned selected row identities." },
         ],
         example: None,

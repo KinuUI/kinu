@@ -307,6 +307,7 @@ fn pointer_motion_within_one_row_updates_position_without_requesting_redraw(
 
 struct VirtualFixture {
     count: usize,
+    fade: Option<crate::ScrollFade>,
     scroll: gpui::UniformListScrollHandle,
     other_scroll: gpui::UniformListScrollHandle,
     calls: Rc<RefCell<Vec<usize>>>,
@@ -328,7 +329,7 @@ impl Render for VirtualFixture {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let calls = self.calls.clone();
         let facts = self.facts.clone();
-        let table = DataTable::new("virtual-members", self.count, move |index, _, _| {
+        let mut table = DataTable::new("virtual-members", self.count, move |index, _, _| {
             calls.borrow_mut().push(index);
             TableRow::new(
                 format!("row-{index}"),
@@ -349,6 +350,9 @@ impl Render for VirtualFixture {
             *facts.borrow_mut() = Some(current.clone());
             gpui::Empty.into_any_element()
         }));
+        if let Some(fade) = self.fade {
+            table = table.scroll_fade(fade);
+        }
         let mut root = div().w(px(500.)).flex().flex_col().child(table);
         if self.show_other {
             let facts = self.other_facts.clone();
@@ -374,6 +378,7 @@ fn virtual_fixture(
 ) -> (gpui::Entity<VirtualFixture>, &mut gpui::VisualTestContext) {
     let (view, cx) = cx.add_window_view(|_, _| VirtualFixture {
         count: 10_000,
+        fade: None,
         scroll: gpui::UniformListScrollHandle::new(),
         other_scroll: gpui::UniformListScrollHandle::new(),
         calls: Rc::new(RefCell::new(Vec::new())),
@@ -575,4 +580,43 @@ fn virtual_scroll_work_is_bounded_for_one_hundred_and_ten_thousand_rows(cx: &mut
         samples.sort_by(f64::total_cmp);
         eprintln!("DataTable count={count} scroll_samples=64 max_factory_calls={maximum_calls} headless_draw_wall_ms p50={:.3} p95={:.3} max={:.3}; GPU/display FPS not measured", samples[31],samples[60],samples[63]);
     }
+}
+
+#[gpui::test]
+fn virtual_scroll_fade_is_optional_and_preserves_body_geometry_and_lazy_rows(cx: &mut TestAppContext) {
+    let (view, cx) = virtual_fixture(cx);
+    let original = view.read_with(cx, |view, _| view.facts.borrow().clone().unwrap());
+    cx.update(|window, _| assert!(window.painted_alpha_mask_quads().is_empty()));
+    view.update(cx, |view, cx| {
+        view.fade = Some(crate::ScrollFade::new(gpui::Axis::Vertical, px(24.)));
+        view.calls.borrow_mut().clear();
+        cx.notify();
+    });
+    draw(cx);
+    let faded = view.read_with(cx, |view, _| view.facts.borrow().clone().unwrap());
+    assert_eq!(original.body_bounds, faded.body_bounds);
+    assert_eq!(original.rows[0].bounds, faded.rows[0].bounds);
+    cx.update(|window, _| {
+        let masks = window.painted_alpha_mask_quads();
+        assert!(!masks.is_empty(), "Opting in must paint the shared alpha mask");
+        let body = faded.body_bounds.unwrap();
+        let scale = window.scale_factor();
+        for quad in masks {
+            assert!(quad.bounds.origin.y.0 >= f32::from(body.origin.y) * scale - 0.01,
+                "The header must remain outside the body fade");
+            assert!(quad.bounds.bottom().0 <= f32::from(body.bottom()) * scale + 0.01,
+                "The mask must remain inside the body viewport");
+        }
+    });
+    cx.update(|window, cx| {
+        view.read(cx).scroll.scroll_to_item(5000, gpui::ScrollStrategy::Top);
+        window.refresh();
+    });
+    draw(cx);
+    view.read_with(cx, |view, _| {
+        let facts = view.facts.borrow();
+        let facts = facts.as_ref().unwrap();
+        assert_eq!(facts.rows.first().unwrap().index, 5000);
+        assert!(view.calls.borrow().len() < 40, "Fading must preserve virtualization");
+    });
 }

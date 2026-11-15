@@ -1,6 +1,6 @@
 use crate::ui::data_table::data_table;
 use gpui::{Context, IntoElement, Render, Window, px};
-use kinu_ui::{TableColumn, TableRow};
+use kinu_ui::{ScrollFade, TableColumn, TableRow};
 
 pub struct DataTablePreview;
 impl DataTablePreview {
@@ -33,5 +33,6 @@ impl Render for DataTablePreview {
         ])
         .selected(["member-2", "member-3"])
         .viewport_height(px(296.))
+        .scroll_fade(ScrollFade::new(gpui::Axis::Vertical, px(48.)))
     }
 }
