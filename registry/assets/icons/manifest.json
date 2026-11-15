@@ -43,6 +43,1017 @@
       "file": "LICENSE",
       "sha256": "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",
       "git_blob": "718bb3f0e44153809972abed31839375804bf652"
+    },
+    {
+      "source": "icons/ellipsis.svg",
+      "file": "more-horizontal.svg",
+      "sha256": "4f495cc72013ffdfec677f03b33a150f7b4dd741979283fd6853a09024bca112",
+      "git_blob": "68456c39be516d1d14aee329ca3b0056ba84d3c5"
+    },
+    {
+      "source": "icons/chevron-down.svg",
+      "file": "chevron-down.svg",
+      "sha256": "66ea878e72ed3488bb3b464c39dfdccee8d1f78e560dccea40e5e12da0e87e87",
+      "git_blob": "e70d30b88399a721cd5d20d0d26756608cf8c42b"
+    },
+    {
+      "source": "icons/chevron-up.svg",
+      "file": "chevron-up.svg",
+      "sha256": "d09f13fcbef3c493ead7e4663b5ee91804fec38d5edb5e7cc3acfbd547641cf4",
+      "git_blob": "b011f77212616bf402f6b7686ce8476f28b0edd2"
+    },
+    {
+      "source": "icons/check.svg",
+      "file": "check-stroke.svg",
+      "sha256": "7f33acc9a77a61659531044525fc008edebe215bf4dcf1c789c8674ad3277db0",
+      "git_blob": "5abe1527434e7b251bde0661f99af96178976d8c"
+    },
+    {
+      "source": "icons/x.svg",
+      "file": "x.svg",
+      "sha256": "4a9cdab38fbb96162e7dace28e33f4ca0e49d8963a6162abc3d4691b7d675117",
+      "git_blob": "e31794349d3eecea1b3ae8e974b68bb8f4becda7"
+    },
+    {
+      "source": "icons/search.svg",
+      "file": "search.svg",
+      "sha256": "283d371c2e433817bb9c0c8310caa6c77fa4177c0f4f1168d9c83b97af7389dc",
+      "git_blob": "03e442a5440cff92c219fe3a3c1f2b0788d30701"
+    },
+    {
+      "source": "icons/file-text.svg",
+      "file": "file-text.svg",
+      "sha256": "52ca55846c202335fb870c8aa23e9345630ec10489303756d62e750f7109605c",
+      "git_blob": "67dc5b9d1a07a1b501ba87d62563b914c059096e"
+    },
+    {
+      "source": "icons/book-open-check.svg",
+      "file": "book-open-check.svg",
+      "sha256": "1c637f1ef7909ed5764f546c7b01534fcfeb724706303781d083df9294fb17bf",
+      "git_blob": "03e8211d33cbaf97936d62c0cbe8d28afc6700d3"
+    },
+    {
+      "source": "icons/inbox.svg",
+      "file": "inbox.svg",
+      "sha256": "1838482c53d0846badef9be96fdcf7a167064241bd4891efa995c77ebec5f187",
+      "git_blob": "c1f68689fc1e167f3ae130040a6e83e2ae3db998"
+    },
+    {
+      "file": "checkbox-group-check.svg",
+      "source": "https://github.com/mickadesign/fluid-functionalism/blob/cc276ca0f40e5ede8cf71d96bff2c0fddf80ea96/registry/radix/checkbox-group.tsx",
+      "git_blob": "b438624b4aef1f01efcfc9eed38a3b2e57e7c637",
+      "sha256": "d20e75d9303bc5634ce412c3f3f67dafd47ec2d88f06dd7d01c08a9a8bbb33e9",
+      "license": "LICENSE-fluid-functionalism",
+      "transformation": "Extract the original check path into a named SVG asset; preserve viewBox, stroke, cap and join."
+    },
+    {
+      "source": "icons/rocket.svg",
+      "file": "rocket.svg",
+      "sha256": "1fde41e2f52d2502221a83a80d265a83c206030c027b2bd4e661560d611c8a9b",
+      "git_blob": "80af232b6fed3c452d72e4d4ab4d3e56bef1afdb"
+    },
+    {
+      "source": "icons/message-circle.svg",
+      "file": "message-circle.svg",
+      "sha256": "cacb5110abefa066da62e42538e35d7477b432d1d0db91b3ae769141a9dec829",
+      "git_blob": "ad30d64e42a82f611e4596b3f5ef432627d9e9ba"
+    },
+    {
+      "source": "icons/pipette.svg",
+      "file": "pipette.svg",
+      "sha256": "dad18ee11312000529dbfaa6c60fa8da00773eebe91e23633d8f4baca8421cdc",
+      "git_blob": "2a5e13634f51f7e77b5746501f8690be82da9f7f"
+    },
+    {
+      "source": "icons/brain.svg",
+      "file": "brain.svg",
+      "sha256": "91830115f859daa12e7f2f63fc072311329e363bb8b0b4707f510bcb60c2ab18",
+      "git_blob": "03d54dbda5ddffc34a6575a387583cca1100b73d"
+    },
+    {
+      "source": "icons/play.svg",
+      "file": "play.svg",
+      "sha256": "d7c34786135922a92b6896f6c2384ceeb0346afbf6041dc79982011411409833",
+      "git_blob": "199743ed2e546fdcef48f9ebbe4030e8f75c59c1"
+    }
+  ],
+  "additional_sources": [
+    {
+      "repository": "https://github.com/tabler/tabler-icons",
+      "revision": "v3.35.0",
+      "license": "LICENSE-tabler",
+      "files": [
+        "folder-code.svg"
+      ],
+      "source": "icons/outline/folder-code.svg",
+      "derivation": "Existing sample path data retained; relative/combined paths match the referenced outline geometry."
+    },
+    {
+      "repository": "https://github.com/lucide-icons/lucide",
+      "license": "LICENSE",
+      "files": [
+        "layout.svg",
+        "activity.svg",
+        "panel.svg",
+        "arrow-down.svg",
+        "arrow-right.svg",
+        "arrow-left.svg",
+        "chevron-right.svg",
+        "circle-alert.svg",
+        "terminal.svg",
+        "chevrons-up-down.svg",
+        "plus.svg",
+        "minus.svg",
+        "bold.svg",
+        "italic.svg",
+        "underline.svg",
+        "badge-check.svg",
+        "bookmark.svg"
+      ],
+      "derivation": "Path data moved unchanged from existing gallery samples. Directional arrows with identical geometry share a named asset."
+    },
+    {
+      "repository": "https://github.com/mui/base-ui",
+      "revision": "v1.9.0",
+      "license": "LICENSE-base-ui",
+      "files": [
+        "plus-thin.svg",
+        "minus-thin.svg",
+        "bold-filled.svg",
+        "italic-filled.svg",
+        "underline-filled.svg",
+        "triangle-right.svg",
+        "triangle-down.svg",
+        "check.svg",
+        "minus-thick.svg",
+        "heart-filled.svg",
+        "heart-outline.svg",
+        "minus-non-scaling.svg",
+        "caret-up-down.svg",
+        "triangle-up.svg",
+        "align-left.svg",
+        "align-center.svg",
+        "align-right.svg"
+      ],
+      "derivation": "Existing primitive preview SVG contents moved byte-for-byte into named local assets; 16px geometry/fill/stroke retained independently from 24px Lucide artwork."
+    },
+    {
+      "repository": "https://github.com/lucide-icons/lucide",
+      "revision": "0.577.0",
+      "commit": "0ea8780434e2b4527dc860b18ff94883d080b59c",
+      "license": "LICENSE-lucide-0.577.0",
+      "files": [
+        "bell.svg",
+        "book-open.svg",
+        "bot.svg",
+        "chart-line.svg",
+        "chart-pie.svg",
+        "circle-question-mark.svg",
+        "clipboard-paste.svg",
+        "code.svg",
+        "copy.svg",
+        "corner-down-right.svg",
+        "ellipsis-vertical.svg",
+        "file.svg",
+        "folder-plus.svg",
+        "folder.svg",
+        "frame.svg",
+        "house.svg",
+        "image.svg",
+        "layout-grid.svg",
+        "life-buoy.svg",
+        "lightbulb.svg",
+        "list.svg",
+        "map.svg",
+        "mouse-pointer-2.svg",
+        "pause.svg",
+        "scissors.svg",
+        "send.svg",
+        "settings-2.svg",
+        "shopping-bag.svg",
+        "shopping-cart.svg",
+        "shuffle.svg",
+        "sliders-horizontal.svg",
+        "square-terminal.svg",
+        "trash.svg",
+        "zoom-in.svg",
+        "zoom-out.svg"
+      ],
+      "derivation": "Official SVG files retained unchanged. Home is the upstream house alias; HelpCircle is the upstream circle-question-mark alias."
+    }
+  ],
+  "additional_files": [
+    {
+      "file": "layout.svg",
+      "sha256": "2d82e267fd7b7d0b4d440cf897344e932d787c5e695d56e6d1b1b59bebceb9fe",
+      "sample_sources": []
+    },
+    {
+      "file": "activity.svg",
+      "sha256": "1d0299ef1edf1f940cf69f1f7f1c44d511800e83cd25ce85a600bda50bbf4036",
+      "sample_sources": []
+    },
+    {
+      "file": "panel.svg",
+      "sha256": "a992643ef1a1997f39b00882ec7ca169e36303bc606c062ed0eb7464cc2c6d2f",
+      "sample_sources": []
+    },
+    {
+      "file": "arrow-down.svg",
+      "sha256": "f96b4a27b534fa0809818c36140d1aeb438183a1c35623087255051cd8bf85b5",
+      "sample_sources": [
+        "crates/kinu_gallery/src/components/kbd_icons.rs"
+      ]
+    },
+    {
+      "file": "arrow-right.svg",
+      "sha256": "6bb37652b0a3b065873f9aaa25fbec2b4bcfcfc44a67fa08fc4545df9e96ffca",
+      "sample_sources": [
+        "crates/kinu_gallery/src/components/kbd_icons.rs"
+      ]
+    },
+    {
+      "file": "arrow-left.svg",
+      "sha256": "668a677388ba02f3c27445475f15a8e48a1c41d52fdf1e5f94d2f27074fd2006",
+      "sample_sources": [
+        "crates/kinu_gallery/src/components/kbd_icons.rs"
+      ]
+    },
+    {
+      "file": "chevron-right.svg",
+      "sha256": "25097f0d049f4b24b4ba7880bbcd6853a65165c16021d3ee6f8123380aac4f80",
+      "sample_sources": []
+    },
+    {
+      "file": "folder-code.svg",
+      "sha256": "67693c0adfb5ca24dda51e98aba73537a6610de52de2bfceb45024a291fd83d7",
+      "sample_sources": [
+        "crates/kinu_gallery/src/components/empty.rs"
+      ]
+    },
+    {
+      "file": "circle-alert.svg",
+      "sha256": "7ffc2d13108d5a0ad32fd836febf0eebf74a6ab2d774db839f0e5b896da166b3",
+      "sample_sources": [
+        "crates/kinu_gallery/src/components/alert_destructive.rs"
+      ]
+    },
+    {
+      "file": "terminal.svg",
+      "sha256": "aa36df5c73e6a966ac4c442c48fb291e2e756c414355422ce7f9bfd5940a6b51",
+      "sample_sources": [
+        "crates/kinu_gallery/src/components/alert.rs"
+      ]
+    },
+    {
+      "file": "chevrons-up-down.svg",
+      "sha256": "3d78d66bc8109212e49e6e17e4e9cfc3fe1a7aeb4947aa8f920de0e5d90e2929",
+      "sample_sources": [
+        "crates/kinu_gallery/src/components/collapsible.rs"
+      ]
+    },
+    {
+      "file": "plus.svg",
+      "sha256": "ff68458b0fb4aa1de66f066190208a559fba5926b899512076ee6b4715219028",
+      "sample_sources": [
+        "crates/kinu_gallery/src/components/button_group_vertical.rs"
+      ]
+    },
+    {
+      "file": "minus.svg",
+      "sha256": "83475a045cce317d8490f84bbc266dfb00bc9f6ff2fbf030e35f3c9ca43db0dd",
+      "sample_sources": [
+        "crates/kinu_gallery/src/components/button_group_vertical.rs"
+      ]
+    },
+    {
+      "file": "bold.svg",
+      "sha256": "12a7b8d4ad5e789aedad4e406007193c9b8d028d359788f1e3820b4eb9bcc316",
+      "sample_sources": [
+        "crates/kinu_gallery/src/components/toggle_group_vertical.rs",
+        "crates/kinu_gallery/src/components/toggle_group.rs"
+      ]
+    },
+    {
+      "file": "italic.svg",
+      "sha256": "dc09c97a65a9192cfe02e5b9231a84429bfb8f24a9e71e9a2e14f50a6eb4291c",
+      "sample_sources": [
+        "crates/kinu_gallery/src/components/toggle_group_vertical.rs",
+        "crates/kinu_gallery/src/components/toggle_group.rs"
+      ]
+    },
+    {
+      "file": "underline.svg",
+      "sha256": "d46ace98c220dcbac30dc3375d154982d5c87a08a6f5d72a363985c6c34551c2",
+      "sample_sources": [
+        "crates/kinu_gallery/src/components/toggle_group_vertical.rs",
+        "crates/kinu_gallery/src/components/toggle_group.rs"
+      ]
+    },
+    {
+      "file": "badge-check.svg",
+      "sha256": "b792a15a24db08b0be1d38cb82e6c38050090b3e891f2c6e1d72b36ef493c5cd",
+      "sample_sources": []
+    },
+    {
+      "file": "bookmark.svg",
+      "sha256": "c3a2da13695a64246d9b913f804cd4103a58762000cd5c0e2083848c05aab19d",
+      "sample_sources": []
+    },
+    {
+      "file": "plus-thin.svg",
+      "sha256": "388a8608dd18684066167b54cb10cfbefbe4cfc0c09475c5f186edc4409ae573",
+      "sample_sources": [
+        "crates/kinu_gallery/src/previews/number_field/basic.rs",
+        "crates/kinu_gallery/src/previews/accordion/multiple.rs",
+        "crates/kinu_gallery/src/previews/accordion/basic.rs"
+      ]
+    },
+    {
+      "file": "minus-thin.svg",
+      "sha256": "2c47e83cee830df70c79a354604ee52c8cca97fd4d78bdd0c18ac9bb081f8ec4",
+      "sample_sources": [
+        "crates/kinu_gallery/src/previews/number_field/basic.rs"
+      ]
+    },
+    {
+      "file": "bold-filled.svg",
+      "sha256": "fddfaf94de96b17d8a7162e26646fd5f5df89f6d008da6f7aeef6903b89e4b51",
+      "sample_sources": [
+        "crates/kinu_gallery/src/previews/tooltip/basic.rs",
+        "crates/kinu_gallery/src/previews/toggle_group/multiple.rs"
+      ]
+    },
+    {
+      "file": "italic-filled.svg",
+      "sha256": "f835d1a119aa20afcc174c76642c7e2da204dff2d79440c33c68422766b0fa33",
+      "sample_sources": [
+        "crates/kinu_gallery/src/previews/tooltip/basic.rs",
+        "crates/kinu_gallery/src/previews/toggle_group/multiple.rs"
+      ]
+    },
+    {
+      "file": "underline-filled.svg",
+      "sha256": "ecc03caaa5532e36cd674b133db7f8bcb4d0778385f6a8d3ee1007ac9340f87b",
+      "sample_sources": [
+        "crates/kinu_gallery/src/previews/tooltip/basic.rs",
+        "crates/kinu_gallery/src/previews/toggle_group/multiple.rs"
+      ]
+    },
+    {
+      "file": "triangle-right.svg",
+      "sha256": "c56f8df9c8c634e4a438163d82b495597fe6ae4017d3bfbf4ed7204442788255",
+      "sample_sources": [
+        "crates/kinu_gallery/src/previews/menubar/basic.rs",
+        "crates/kinu_gallery/src/previews/collapsible/basic.rs",
+        "crates/kinu_gallery/src/previews/menu/submenu.rs",
+        "crates/kinu_gallery/src/previews/context_menu/submenu.rs"
+      ]
+    },
+    {
+      "file": "triangle-down.svg",
+      "sha256": "4b2daab51ca9c714f50a072578eb77c2cf1968f395d2d7dd879e8a08e1002136",
+      "sample_sources": [
+        "crates/kinu_gallery/src/previews/navigation_menu/basic.rs",
+        "crates/kinu_gallery/src/previews/menu/submenu.rs",
+        "crates/kinu_gallery/src/previews/menu/checkbox.rs",
+        "crates/kinu_gallery/src/previews/menu/radio.rs",
+        "crates/kinu_gallery/src/previews/menu/basic.rs",
+        "crates/kinu_gallery/src/previews/menu/long_list.rs",
+        "crates/kinu_gallery/src/previews/select/object_values.rs",
+        "crates/kinu_gallery/src/previews/select/grouped.rs",
+        "crates/kinu_gallery/src/previews/select/basic.rs"
+      ]
+    },
+    {
+      "file": "check.svg",
+      "sha256": "170441c4253b3b0be7e5fe0afc9614a4efacb350237910f1f348631db0d5fa62",
+      "sample_sources": [
+        "crates/kinu_gallery/src/previews/checkbox/mixed.rs",
+        "crates/kinu_gallery/src/previews/checkbox/basic.rs",
+        "crates/kinu_gallery/src/previews/combobox/multiple.rs",
+        "crates/kinu_gallery/src/previews/checkbox_group/parent.rs",
+        "crates/kinu_gallery/src/previews/checkbox_group/basic.rs",
+        "crates/kinu_gallery/src/previews/menu/checkbox.rs",
+        "crates/kinu_gallery/src/previews/menu/radio.rs",
+        "crates/kinu_gallery/src/previews/select/object_values.rs",
+        "crates/kinu_gallery/src/previews/select/multiple.rs",
+        "crates/kinu_gallery/src/previews/select/grouped.rs",
+        "crates/kinu_gallery/src/previews/select/basic.rs"
+      ]
+    },
+    {
+      "file": "minus-thick.svg",
+      "sha256": "3343b9acb707c8377bca5606bb3c5418fce50cf5bf6625858de320f750673d91",
+      "sample_sources": [
+        "crates/kinu_gallery/src/previews/checkbox/mixed.rs",
+        "crates/kinu_gallery/src/previews/checkbox/basic.rs"
+      ]
+    },
+    {
+      "file": "heart-filled.svg",
+      "sha256": "2f926d5bf6e5b22306bcf80ba01859e48de728070bdf0b25fe282d7af2ef6adb",
+      "sample_sources": [
+        "crates/kinu_gallery/src/previews/toggle/basic.rs"
+      ]
+    },
+    {
+      "file": "heart-outline.svg",
+      "sha256": "413e209f14847f27f58734b762a98d93610896e7f84d3da1dc9b231cd7a60385",
+      "sample_sources": [
+        "crates/kinu_gallery/src/previews/toggle/basic.rs"
+      ]
+    },
+    {
+      "file": "minus-non-scaling.svg",
+      "sha256": "00d255eefefde9826b602c12b29457ce2aeef618638b51095f4a82df993b84b9",
+      "sample_sources": [
+        "crates/kinu_gallery/src/previews/checkbox_group/parent.rs"
+      ]
+    },
+    {
+      "file": "caret-up-down.svg",
+      "sha256": "7dc588ed0b6c58a3e1bc6b9c10254f75737a352270d399fe7bae311712e16f05",
+      "sample_sources": [
+        "crates/kinu_gallery/src/previews/select/object_values.rs",
+        "crates/kinu_gallery/src/previews/select/multiple.rs",
+        "crates/kinu_gallery/src/previews/select/grouped.rs",
+        "crates/kinu_gallery/src/previews/select/basic.rs"
+      ]
+    },
+    {
+      "file": "triangle-up.svg",
+      "sha256": "cfc33295509577d2a589a74a18af4fcabec44b8e8a90ee3f902dc406a306ba0c",
+      "sample_sources": [
+        "crates/kinu_gallery/src/previews/select/object_values.rs",
+        "crates/kinu_gallery/src/previews/select/grouped.rs",
+        "crates/kinu_gallery/src/previews/select/basic.rs"
+      ]
+    },
+    {
+      "file": "align-left.svg",
+      "sha256": "2f323b9b736806101d3aa1194cef552e20f81c8fb5680ec9ea955a09b009176d",
+      "sample_sources": [
+        "crates/kinu_gallery/src/previews/toggle_group/basic.rs"
+      ]
+    },
+    {
+      "file": "align-center.svg",
+      "sha256": "d1e34662e83706cb92c64b747690361b554f8dea808a8bedf365951f8399e079",
+      "sample_sources": [
+        "crates/kinu_gallery/src/previews/toggle_group/basic.rs"
+      ]
+    },
+    {
+      "file": "align-right.svg",
+      "sha256": "1e71a7fb518d5132b0f3fda8ed0187a663dd800a07a6f7c5ae1129ceb1dfbf9c",
+      "sample_sources": [
+        "crates/kinu_gallery/src/previews/toggle_group/basic.rs"
+      ]
+    },
+    {
+      "file": "LICENSE-base-ui",
+      "sha256": "07fc1b39d69d14bc7d40482a628f47226258eb01265db68ae684944b916beb2a"
+    },
+    {
+      "file": "LICENSE-tabler",
+      "sha256": "5a3b65e1ad6a081759fde376fe14e2cd88552a9ebea89a8168f34eab1e96109f"
+    },
+    {
+      "file": "calendar.svg",
+      "sha256": "c5c59382ebf9c3c2ce6426bd9f36fdda7ef8f0a96bffb8d8316ab38dc4dcc982",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/calendar.svg",
+      "sample_sources": [
+        "crates/kinu_gallery/src/components/command.rs"
+      ]
+    },
+    {
+      "file": "smile.svg",
+      "sha256": "e9b9aa831b0491cfc08c41fe72c41a4815456fc1421b19a0c7f7378efd4c9d29",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/smile.svg",
+      "sample_sources": []
+    },
+    {
+      "file": "calculator.svg",
+      "sha256": "a6b191250b1ffabdf9fc9536662309f1b0f65336aa681d75bae9f1708baaefd0",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/calculator.svg",
+      "sample_sources": []
+    },
+    {
+      "file": "user.svg",
+      "sha256": "eae3b3b2400031ddd5ec869327d127a96014e5f63aa6e06658dd5d4e90661aa8",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/user.svg",
+      "sample_sources": []
+    },
+    {
+      "file": "credit-card.svg",
+      "sha256": "b2066277e6e47eb114113305a2b8c6649453ba52830a323e0e2ad9b5b664f609",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/credit-card.svg",
+      "sample_sources": []
+    },
+    {
+      "file": "settings.svg",
+      "sha256": "0ae27fd0f81999229e3127ac96c5b32edfea448e291d509e76212b917551d66b",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/settings.svg",
+      "sample_sources": [
+        "crates/kinu_gallery/src/components/command.rs"
+      ]
+    },
+    {
+      "file": "circle-check.svg",
+      "sha256": "3e519680ab8e2a8ad8f56a340c10d61957d872237aaa868cf324b0900a74f384",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/circle-check.svg",
+      "sample_sources": [
+        "registry/toast.rs"
+      ]
+    },
+    {
+      "file": "info.svg",
+      "sha256": "bc977a64eb96f3e9c1041ffd09a3fceb70e3e65c02b571f76064062ed31f3cb9",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/info.svg",
+      "sample_sources": [
+        "registry/toast.rs"
+      ]
+    },
+    {
+      "file": "triangle-alert.svg",
+      "sha256": "4866f38b8560d410f21e3226413e0b77997b6dfbb6931fadfe0a0d5aef9ffeb4",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/triangle-alert.svg",
+      "sample_sources": [
+        "registry/toast.rs"
+      ]
+    },
+    {
+      "file": "octagon-x.svg",
+      "sha256": "6ca17c136a1a8ae4c62449cfaf36b432f49f43c57d3f25b8ac61cfc60673c116",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/octagon-x.svg",
+      "sample_sources": [
+        "registry/toast.rs"
+      ]
+    },
+    {
+      "file": "house.svg",
+      "sha256": "28216c479005731ef5e382e7d8627eda2b129b019eb1f3d9de9f5915576d448e",
+      "git_blob": "10e4097e290fdb2f1f919b264bf4e3095348de7c",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/house.svg",
+      "sample_sources": [
+        "crates/kinu_gallery/src/components/command.rs"
+      ]
+    },
+    {
+      "file": "folder.svg",
+      "sha256": "f0d92b94b797a8ab7d4c4ae33c3236c47f64068351b4e14bdb5014ee42898a39",
+      "git_blob": "ef69b345f200f1542ad9a2dfca7d41d036910f4b",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/folder.svg",
+      "sample_sources": []
+    },
+    {
+      "file": "folder-plus.svg",
+      "sha256": "76d62eb7796ce6c7e303c437464923de2d1ae19a5c8d010f8b36dfc1d6180890",
+      "git_blob": "661ebf4d8254e17cd0f0147c5c9f6a45bbfe9fe3",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/folder-plus.svg",
+      "sample_sources": []
+    },
+    {
+      "file": "copy.svg",
+      "sha256": "ea80e566c7a12628a447cb53179b19aea4f60b9143e2becd0d0f20bf260e5718",
+      "git_blob": "f62ce99c1f34989a5f70cd15192f8adf9140f4ed",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/copy.svg",
+      "sample_sources": []
+    },
+    {
+      "file": "scissors.svg",
+      "sha256": "4c831fc2c903825f68565c28ffab945c34b2c60b6c564e2ae54250e1099fa550",
+      "git_blob": "f87bf20b71a29cf4f4039cf0c8b001010310c1c2",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/scissors.svg",
+      "sample_sources": []
+    },
+    {
+      "file": "clipboard-paste.svg",
+      "sha256": "d2e4e6df0b2fecf97a95ef244f9031fb7c1deae0c9401df2a11d93379e8d361f",
+      "git_blob": "6ac593359c8fdf1d334954cb098ef7900b5521cb",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/clipboard-paste.svg",
+      "sample_sources": []
+    },
+    {
+      "file": "trash.svg",
+      "sha256": "a38b5b9f55c5258ed1096b9d6bab414cce64a72a1213bf9f9b515e7b583ae3fc",
+      "git_blob": "690270a5f4858b1f05ac9c07e6a54d8fa97e21ea",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/trash.svg",
+      "sample_sources": []
+    },
+    {
+      "file": "layout-grid.svg",
+      "sha256": "b8903f61d09b1d75e55c71158277d26570962f69c2099446a251871e0a2d6678",
+      "git_blob": "f8eca3a721201b652dbbc3b76c15e92fd271c9f9",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/layout-grid.svg",
+      "sample_sources": []
+    },
+    {
+      "file": "list.svg",
+      "sha256": "ff97a7379eb962ddc3863bb59f0f45875ac8da91aac8a38a67361e7118d2d627",
+      "git_blob": "0d88fb189cde6db143ee290aa12c255d7344f13c",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/list.svg",
+      "sample_sources": []
+    },
+    {
+      "file": "zoom-in.svg",
+      "sha256": "91206ae20013e2c84f2f5d09db5a7200f11698a84fc4e857b06fab2ce7c933f1",
+      "git_blob": "11173c0e1cefd42bd41d37536a7296245855c437",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/zoom-in.svg",
+      "sample_sources": []
+    },
+    {
+      "file": "zoom-out.svg",
+      "sha256": "28e7849b55bb9b34cb24be83b4e8ef58f2ae164fc451fbd60e026bfb507d2921",
+      "git_blob": "70abec44b4647eb59c065455841e6baeeb57503b",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/zoom-out.svg",
+      "sample_sources": []
+    },
+    {
+      "file": "bell.svg",
+      "sha256": "394889e9631fe3a9a63be9a479a95b451b708e432d895978d21d9130b5ee5dbe",
+      "git_blob": "0345ca35bc8cead87cf05857545e24de031e7779",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/bell.svg",
+      "sample_sources": []
+    },
+    {
+      "file": "circle-question-mark.svg",
+      "sha256": "975db087da041530dbf59ba1e61a7b99c3519fad43dae6375e42ccc74ba63924",
+      "git_blob": "cf7e6efe84c4ff48cc150cccd1e7a0f2aabf3402",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/circle-question-mark.svg",
+      "sample_sources": []
+    },
+    {
+      "file": "image.svg",
+      "sha256": "619c9db58c879dce6250376ba67d9c9102ca6dbb3b1efb9294c9f180e22273a5",
+      "git_blob": "3241134c018d44660a5af9453925118d7a95dae5",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/image.svg",
+      "sample_sources": [
+        "crates/kinu_gallery/src/components/command.rs"
+      ]
+    },
+    {
+      "file": "code.svg",
+      "sha256": "83235d4a0352d74234f949c9fc23f89c65ff165f1b6d54a90e5f0ea5bfc2c3d7",
+      "git_blob": "fe2378380d5d57637278b515cd15e9312a053833",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/code.svg",
+      "sample_sources": []
+    },
+    {
+      "file": "LICENSE-lucide-0.577.0",
+      "sha256": "668dcc52803480e0a026b31140a4cae668772663cd764e5991d252eef03f98db",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/LICENSE",
+      "sample_sources": [
+        "registry/icon.rs"
+      ]
+    },
+    {
+      "file": "circle.svg",
+      "source": "lucide-react@0.564.0/dist/esm/icons/circle.js",
+      "source_sha256": "dc879044f4edd2575e16b5302251e06259b9cdbd3afb3ce840ce448bc3f331ea",
+      "sha256": "14f3d5c76c916c6c96a4861f8d00374cc78f2dc604a505c8eab72d469bef7530",
+      "license": "LICENSE-lucide-0.564.0",
+      "transformation": "Serialize __iconNode entries without React keys into the standard SVG root."
+    },
+    {
+      "file": "shield.svg",
+      "source": "lucide-react@0.564.0/dist/esm/icons/shield.js",
+      "source_sha256": "6deca096c75626d7ff1f68bbae9df91944e0f3372db7fe09434cc19cb8cba7b5",
+      "sha256": "c8e7c9c75f8a94b8a6726a163716f5bd51e700c76d5d4bb7d8702a8ed327fba1",
+      "license": "LICENSE-lucide-0.564.0",
+      "transformation": "Serialize __iconNode entries without React keys into the standard SVG root."
+    },
+    {
+      "file": "palette.svg",
+      "source": "lucide-react@0.564.0/dist/esm/icons/palette.js",
+      "source_sha256": "82e7905f7ad56d6a0ae329c961ad018072b6bc72810d4f06e0e429e039d1a5c8",
+      "sha256": "4f1aa9383973380b11823b5638ce1f5560050a9077d20c46edb26d51ce7780da",
+      "license": "LICENSE-lucide-0.564.0",
+      "transformation": "Serialize __iconNode entries without React keys into the standard SVG root."
+    },
+    {
+      "file": "moon.svg",
+      "source": "lucide-react@0.564.0/dist/esm/icons/moon.js",
+      "source_sha256": "c76355c6b591eac6b19fdb7da4189dbfc76083490f746c80eeb757594cccc8be",
+      "sha256": "8b53be0d677b8a13a2ea153b63627263ba66252661295f999bd43670e144cb22",
+      "license": "LICENSE-lucide-0.564.0",
+      "transformation": "Serialize __iconNode entries without React keys into the standard SVG root."
+    },
+    {
+      "file": "square-library.svg",
+      "source": "lucide-react@0.564.0/dist/esm/icons/square-library.js",
+      "source_sha256": "e097324c040d14ae7e7b072a1e00539c11e58b108b25f8e7f224f164c6162c1d",
+      "sha256": "49520d68e90aa23bcce8b5899c8654e9f48d3a3fff9d8db219a1af820b1f7b33",
+      "license": "LICENSE-lucide-0.564.0",
+      "transformation": "Serialize __iconNode entries without React keys into the standard SVG root."
+    },
+    {
+      "file": "clock.svg",
+      "source": "lucide-react@0.564.0/dist/esm/icons/clock.js",
+      "source_sha256": "ad585dee1bc36c5694d10ced10d403b07d3fe3b9882a64042b3ca417af62f075",
+      "sha256": "aed6685b383dcd63a69e1543772e44556e5ff34457e1281421ddf51fd1c8abc3",
+      "license": "LICENSE-lucide-0.564.0",
+      "transformation": "Serialize __iconNode entries without React keys into the standard SVG root."
+    },
+    {
+      "file": "star.svg",
+      "source": "lucide-react@0.564.0/dist/esm/icons/star.js",
+      "source_sha256": "fd574eec1c7f1b2081677b545cc8c1169723c8da43dc7442b4597ad90ad221b2",
+      "sha256": "05f48b04336d9fdb673477e27fa4975279a0b1d82704a3069296c9f20e66bd0b",
+      "license": "LICENSE-lucide-0.564.0",
+      "transformation": "Serialize __iconNode entries without React keys into the standard SVG root."
+    },
+    {
+      "file": "users.svg",
+      "source": "lucide-react@0.564.0/dist/esm/icons/users.js",
+      "source_sha256": "b28b9983632c9680d2e31df167f86768dedc39ed3e05ec49df1704093a0c55c1",
+      "sha256": "4c83ba70b1856811c81670d74f2c529326131ef119b877e91a7b075914f252b7",
+      "license": "LICENSE-lucide-0.564.0",
+      "transformation": "Serialize __iconNode entries without React keys into the standard SVG root."
+    },
+    {
+      "file": "LICENSE-lucide-0.564.0",
+      "source": "lucide-react@0.564.0/LICENSE",
+      "sha256": "668dcc52803480e0a026b31140a4cae668772663cd764e5991d252eef03f98db"
+    },
+    {
+      "file": "mail.svg",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/mail.svg",
+      "git_blob": "4cff729d97c4b4daacb4d86220bf45b8e5c199fe",
+      "sha256": "3236a51d5b8ce9b0528cf2e6ad07e527bd636dded6f5a9d656072052b99caea8",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "None; original SVG source."
+    },
+    {
+      "file": "sun.svg",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/sun.svg",
+      "git_blob": "3ecadd68c530e3124e6378f32954c27659b79c11",
+      "sha256": "a3955c8b0425fcc5c9ba12d2bdd77fe53b2cd5dd05e7742a56f342e996fb2ef8",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "None; original SVG source."
+    },
+    {
+      "file": "monitor.svg",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/monitor.svg",
+      "git_blob": "e869f2f27acef115bc121a0bf62e1d01834c6b17",
+      "sha256": "d1a443233345724859de8e4fb48968ba91e885e12ddbd710701548bd91b39428",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "None; original SVG source."
+    },
+    {
+      "file": "globe.svg",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/globe.svg",
+      "git_blob": "53c80ee35dd294b0193642f0731010e033ba0618",
+      "sha256": "82c6b8fa0b8e8d775ec9becd86f74a4e50bff7bee4c81f7362de45348504f14d",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "None; original SVG source."
+    },
+    {
+      "file": "lock.svg",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/lock.svg",
+      "git_blob": "b2b32d1293ad7b767e5b7907daaa2846e3898910",
+      "sha256": "d2cfe60cac8deaef36442b5c8218c1e61abe18222784b2a370ea090d13fca840",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "None; original SVG source."
+    },
+    {
+      "file": "link.svg",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/link.svg",
+      "git_blob": "645e746a888689bb7b37e35b39873037d6b9f6be",
+      "sha256": "4f3237183dcaabfac92f4e94c776a9a9e45c3c5e77a921061a6b34b61eb5413f",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "None; original SVG source."
+    },
+    {
+      "file": "pencil.svg",
+      "source": "https://github.com/lucide-icons/lucide/blob/0.577.0/icons/pencil.svg",
+      "git_blob": "7384498e8679ff3c60effccb5723ed1672544e27",
+      "sha256": "7e1ca7a6f5c1eb949671df762f2baadd32f5bd841d43153c3a15279af7d78d0c",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "None; original SVG source."
+    },
+    {
+      "file": "banner-circle-filled.svg",
+      "source": "https://github.com/mickadesign/fluid-functionalism/blob/cc276ca0f40e5ede8cf71d96bff2c0fddf80ea96/registry/default/banner.tsx",
+      "git_blob": "9de586958d7f752d3d18fb4f96c941b83976cac1",
+      "sha256": "4ee43a01fcb476cb28ff094d04c6ea7e23805f6bb423a39a288f66f5fa94dfdb",
+      "license": "LICENSE-fluid-functionalism",
+      "transformation": "Extract one StatusGlyph shape or mark into a named SVG layer; preserve original geometry, fill, stroke width, cap, and join."
+    },
+    {
+      "file": "banner-error-mark.svg",
+      "source": "https://github.com/mickadesign/fluid-functionalism/blob/cc276ca0f40e5ede8cf71d96bff2c0fddf80ea96/registry/default/banner.tsx",
+      "git_blob": "9de586958d7f752d3d18fb4f96c941b83976cac1",
+      "sha256": "e8beaeba42a937361dd69775f45472aa9dd5b8f00349711da1eab277e751993d",
+      "license": "LICENSE-fluid-functionalism",
+      "transformation": "Extract one StatusGlyph shape or mark into a named SVG layer; preserve original geometry, fill, stroke width, cap, and join."
+    },
+    {
+      "file": "banner-info-mark.svg",
+      "source": "https://github.com/mickadesign/fluid-functionalism/blob/cc276ca0f40e5ede8cf71d96bff2c0fddf80ea96/registry/default/banner.tsx",
+      "git_blob": "9de586958d7f752d3d18fb4f96c941b83976cac1",
+      "sha256": "545c5fdeea7da1501e37a72326c420faa473be49c137bde63e9d81b27d703909",
+      "license": "LICENSE-fluid-functionalism",
+      "transformation": "Extract one StatusGlyph shape or mark into a named SVG layer; preserve original geometry, fill, stroke width, cap, and join."
+    },
+    {
+      "file": "banner-success-mark.svg",
+      "source": "https://github.com/mickadesign/fluid-functionalism/blob/cc276ca0f40e5ede8cf71d96bff2c0fddf80ea96/registry/default/banner.tsx",
+      "git_blob": "9de586958d7f752d3d18fb4f96c941b83976cac1",
+      "sha256": "ed86ddaaa452ba8a62fa35bd49054277bc498b16cca486bb1a1f226ad66267f3",
+      "license": "LICENSE-fluid-functionalism",
+      "transformation": "Extract one StatusGlyph shape or mark into a named SVG layer; preserve original geometry, fill, stroke width, cap, and join."
+    },
+    {
+      "file": "banner-warning-filled.svg",
+      "source": "https://github.com/mickadesign/fluid-functionalism/blob/cc276ca0f40e5ede8cf71d96bff2c0fddf80ea96/registry/default/banner.tsx",
+      "git_blob": "9de586958d7f752d3d18fb4f96c941b83976cac1",
+      "sha256": "76405fe110c6882e8871f44b2d5eac1661af8a59eed6103ddf5909d198029c0f",
+      "license": "LICENSE-fluid-functionalism",
+      "transformation": "Extract one StatusGlyph shape or mark into a named SVG layer; preserve original geometry, fill, stroke width, cap, and join."
+    },
+    {
+      "file": "banner-warning-mark.svg",
+      "source": "https://github.com/mickadesign/fluid-functionalism/blob/cc276ca0f40e5ede8cf71d96bff2c0fddf80ea96/registry/default/banner.tsx",
+      "git_blob": "9de586958d7f752d3d18fb4f96c941b83976cac1",
+      "sha256": "e28db27558cb5ec69864502ba5ee2019d190d709a05cca77b4a8fcf178a4acdb",
+      "license": "LICENSE-fluid-functionalism",
+      "transformation": "Extract one StatusGlyph shape or mark into a named SVG layer; preserve original geometry, fill, stroke width, cap, and join."
+    },
+    {
+      "file": "LICENSE-fluid-functionalism",
+      "source": "https://github.com/mickadesign/fluid-functionalism/blob/cc276ca0f40e5ede8cf71d96bff2c0fddf80ea96/LICENSE",
+      "git_blob": "399b2fbbe6b1094ed721f41a59b95ada49a19366",
+      "sha256": "3dc44f653f431ac7920c70f6f064a55a8852e6b7544499bb8506dfbfd351d2e1"
+    },
+    {
+      "file": "color-scrub-cursor.svg",
+      "source": "https://github.com/mickadesign/fluid-functionalism/blob/cc276ca0f40e5ede8cf71d96bff2c0fddf80ea96/registry/default/color-picker.tsx",
+      "git_blob": "7159403741e4cd35420375bf9eee3663940ce7fc",
+      "sha256": "26ae77e9763a1ca194e6f597814c5343823c9e641163de09aeb9ca68c8c0021f",
+      "license": "LICENSE-fluid-functionalism",
+      "transformation": "Extract ScrubAreaCursor arrow with original 24x14 geometry, black fill and white 1px stroke; encode the CSS 0 1px 1px rgba(0,0,0,0.4) drop shadow as an SVG filter with a padded raster viewport. Draw at 32x22 with offset (-4,-3) inside a 24x14 cursor slot."
+    },
+    {
+      "file": "book-open.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/0ea8780434e2b4527dc860b18ff94883d080b59c/icons/book-open.svg",
+      "git_blob": "6906352100b65a53ff9572db0e8695c89d79d61c",
+      "sha256": "a5eb669f66989fdbc003b1689ebc93769b3b9d680f840573f2a3ac268756f894",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "Official SVG retained byte-for-byte."
+    },
+    {
+      "file": "bot.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/0ea8780434e2b4527dc860b18ff94883d080b59c/icons/bot.svg",
+      "git_blob": "1a622f9d3aae90506fabea0f428ac38233864ef0",
+      "sha256": "e46fe72fc5b33d7a17b0112df85da9ded851860312e8353f4fe23d87a4ce77f5",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "Official SVG retained byte-for-byte."
+    },
+    {
+      "file": "chart-line.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/0ea8780434e2b4527dc860b18ff94883d080b59c/icons/chart-line.svg",
+      "git_blob": "e5fc87c5480da9dbd42c800057a90f0f595648c1",
+      "sha256": "8736da84214736c4fd579b52b8a41f454cddf0dba9578618eee5ae8e22f40645",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "Official SVG retained byte-for-byte."
+    },
+    {
+      "file": "chart-pie.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/0ea8780434e2b4527dc860b18ff94883d080b59c/icons/chart-pie.svg",
+      "git_blob": "264a0b0e051e924bdf031cd53bd2cfde552a6da2",
+      "sha256": "1ae765b638fe588b392f7da6e2c274fb438b257d936f9f4c7d548c73d5f9d8a1",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "Official SVG retained byte-for-byte."
+    },
+    {
+      "file": "corner-down-right.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/0ea8780434e2b4527dc860b18ff94883d080b59c/icons/corner-down-right.svg",
+      "git_blob": "b11ef9d6bbfedb8d95cb1d14042c1800f4ae6151",
+      "sha256": "f98c133c2b934e75566c00f9c012cb84c5ce57d83bf3a595fd7abe653d0d1fde",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "Official SVG retained byte-for-byte."
+    },
+    {
+      "file": "ellipsis-vertical.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/0ea8780434e2b4527dc860b18ff94883d080b59c/icons/ellipsis-vertical.svg",
+      "git_blob": "1de61600dd58dae78ff16549ce7ab62b54afba5c",
+      "sha256": "655ee2104d9540cc9377c83f3b9fea628d78d9f4e1cdca7c1b36e952599944d7",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "Official SVG retained byte-for-byte."
+    },
+    {
+      "file": "file.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/0ea8780434e2b4527dc860b18ff94883d080b59c/icons/file.svg",
+      "git_blob": "161be7a29fb7c7b808eb57722fc544231a5aa5e4",
+      "sha256": "499039795d7412d67664ff79d2eb6b7412e746b24c18c8fd8aba383c24ddada0",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "Official SVG retained byte-for-byte."
+    },
+    {
+      "file": "frame.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/0ea8780434e2b4527dc860b18ff94883d080b59c/icons/frame.svg",
+      "git_blob": "d96e85ec5944e1dddc65fb13883fa42d243c8056",
+      "sha256": "d00e5a3a53eb36555af8b76cd21e87751f39e4a65f5d440fea88e760e9b65f16",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "Official SVG retained byte-for-byte."
+    },
+    {
+      "file": "life-buoy.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/0ea8780434e2b4527dc860b18ff94883d080b59c/icons/life-buoy.svg",
+      "git_blob": "f60395f986b7015bb8bbf2fec61ff0a665f55d5b",
+      "sha256": "6f6280c32ee414ef191ce98b58213b56d1317b25000e17785ede1125b7a37701",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "Official SVG retained byte-for-byte."
+    },
+    {
+      "file": "lightbulb.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/0ea8780434e2b4527dc860b18ff94883d080b59c/icons/lightbulb.svg",
+      "git_blob": "3f4e40913a27ed3362721dc71aef68be66757b6a",
+      "sha256": "e33bbec15b1e64cca958e086850f951c0dc2201cd5778bb3695fda3cb6ea457d",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "Official SVG retained byte-for-byte."
+    },
+    {
+      "file": "map.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/0ea8780434e2b4527dc860b18ff94883d080b59c/icons/map.svg",
+      "git_blob": "8a8525602d77ba562b8cf57adbd3fb0403133fdb",
+      "sha256": "41300a8ef2c2a4cf36ec3f8a730bcb4754543889eb23b98e7435de7a0757752d",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "Official SVG retained byte-for-byte."
+    },
+    {
+      "file": "mouse-pointer-2.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/0ea8780434e2b4527dc860b18ff94883d080b59c/icons/mouse-pointer-2.svg",
+      "git_blob": "b881f79518d2ae5012aaa81792cb4dd075548771",
+      "sha256": "a87128b1d33024c22ab598d1ce313081ce8942efd1a70274215bcc53421b7c7e",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "Official SVG retained byte-for-byte."
+    },
+    {
+      "file": "pause.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/0ea8780434e2b4527dc860b18ff94883d080b59c/icons/pause.svg",
+      "git_blob": "ea5762fdbcccbf1f73bb2b46178bb1bafd1e373f",
+      "sha256": "f122ec4ea7f5693a0b1baafa9c708b53980dc87b4aacb297c6e6f71c1a4c115c",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "Official SVG retained byte-for-byte."
+    },
+    {
+      "file": "send.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/0ea8780434e2b4527dc860b18ff94883d080b59c/icons/send.svg",
+      "git_blob": "001843b91e1052d66954f95d48cfd332536cfeb7",
+      "sha256": "a489257f447b808ab6b258ae888fa49686885bbc30a7a2774d97a01f11f9cd5e",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "Official SVG retained byte-for-byte."
+    },
+    {
+      "file": "settings-2.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/0ea8780434e2b4527dc860b18ff94883d080b59c/icons/settings-2.svg",
+      "git_blob": "0a9d29d77781e7d2f7f6db6a8fe4371ae6ff4f84",
+      "sha256": "06d06c191bd7eb28afaf9d40acb5c49ef69448fdeda91801d9823d7c440a4e10",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "Official SVG retained byte-for-byte."
+    },
+    {
+      "file": "shopping-bag.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/0ea8780434e2b4527dc860b18ff94883d080b59c/icons/shopping-bag.svg",
+      "git_blob": "fb82cd355eb5f7d300e6a6eb91ae31ca2481fb21",
+      "sha256": "24a161961b559234b7a31af904dab18b437507336ba2decff3fe6b7772495896",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "Official SVG retained byte-for-byte."
+    },
+    {
+      "file": "shopping-cart.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/0ea8780434e2b4527dc860b18ff94883d080b59c/icons/shopping-cart.svg",
+      "git_blob": "6d9f8844ee351169fdba5fea3a1c1d6106ab912b",
+      "sha256": "f0e802256fcfac4ed69780fadf4c910f938ea6274ff61a2b4d525f6365e6a5c5",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "Official SVG retained byte-for-byte."
+    },
+    {
+      "file": "shuffle.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/0ea8780434e2b4527dc860b18ff94883d080b59c/icons/shuffle.svg",
+      "git_blob": "0abb32419f56fbc4f55e8b67470132413b86721a",
+      "sha256": "7051f9ba993df6e7fefd9e3ffccb5d812e0f83c89e1287a850111295202edee0",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "Official SVG retained byte-for-byte."
+    },
+    {
+      "file": "sliders-horizontal.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/0ea8780434e2b4527dc860b18ff94883d080b59c/icons/sliders-horizontal.svg",
+      "git_blob": "819f80c1f0cc7fade2088fb776030e348657a486",
+      "sha256": "e43a00e5eb684e6cbb61083bed2528d7a3fa5f265693eb2b5f314cd432aa65f4",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "Official SVG retained byte-for-byte."
+    },
+    {
+      "file": "square-terminal.svg",
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/0ea8780434e2b4527dc860b18ff94883d080b59c/icons/square-terminal.svg",
+      "git_blob": "1c6a0f3c19c69cacfc567d87b26dee18a2e904dc",
+      "sha256": "1fd2b783881ed8b0675995910fe98625789119e390420931eca6ddbc91c17932",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "Official SVG retained byte-for-byte."
     }
   ]
 }
