@@ -391,3 +391,9 @@ pub fn popup_motion(profile: MotionProfile, offset: gpui::Pixels) -> kinu_ui::Po
         origin: kinu_ui::PopupTransformOrigin::Aligned,
     }
 }
+
+/// Shares desktop region enter/exit motion between Sidebar, Resizable and Dock.
+pub fn resize_motion(profile: MotionProfile) -> kinu_ui::ResizeMotion {
+    let motion = popup_motion(profile, gpui::px(0.));
+    kinu_ui::ResizeMotion { enter: motion.enter, exit: motion.exit }
+}

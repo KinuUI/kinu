@@ -4,7 +4,7 @@ use gpui::{
     Refineable, RenderOnce, Role, Stateful, StatefulInteractiveElement, StyleRefinement, Styled,
     Window, div, px,
 };
-use std::rc::Rc;
+use std::{rc::Rc, time::Instant};
 
 gpui::actions!(
     resizable,
@@ -77,11 +77,107 @@ fn effective_panel_limits(sizes: &[f32], limits: &[PanelLimits], handle: usize) 
         handle + 1 < sizes.len(),
         "Resize handle {handle} must refer to an adjacent panel pair in {sizes:?}"
     );
-    let total = sizes[handle] + sizes[handle + 1];
+    pair_limits(sizes, limits, handle, handle + 1)
+}
+/// Shared enter/exit timing for panel-size motion; pointer resizing remains direct.
+#[derive(Clone)]
+pub struct ResizeMotion {
+    pub enter: gpui::Animation,
+    pub exit: gpui::Animation,
+}
+
+/// The edge a collapsing panel slides toward within its allocated space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResizeCollapseEdge {
+    Start,
+    End,
+}
+
+fn expanded_layout(sizes: &[f32], collapsed: &[bool]) -> Vec<f32> {
+    assert_eq!(
+        sizes.len(),
+        collapsed.len(),
+        "Each resizable panel needs a collapse state"
+    );
+    let mut result = sizes.to_vec();
+    let mut left = vec![None; sizes.len()];
+    let mut nearest = None;
+    for (index, hidden) in collapsed.iter().enumerate() {
+        left[index] = nearest;
+        if !hidden {
+            nearest = Some(index);
+        }
+    }
+    let mut right = None;
+    for index in (0..sizes.len()).rev() {
+        if !collapsed[index] {
+            right = Some(index);
+            continue;
+        }
+        let recipient = match (left[index], right) {
+            (Some(l), Some(r)) if index - l < r - index => Some(l),
+            (_, Some(r)) => Some(r),
+            (l, None) => l,
+        };
+        result[index] = 0.;
+        if let Some(recipient) = recipient {
+            result[recipient] += sizes[index];
+        }
+    }
+    result
+}
+fn next_open(collapsed: &[bool], left: usize) -> Option<usize> {
+    if collapsed[left] {
+        None
+    } else {
+        (left + 1..collapsed.len()).find(|&i| !collapsed[i])
+    }
+}
+fn pair_limits(sizes: &[f32], limits: &[PanelLimits], left: usize, right: usize) -> PanelLimits {
+    let total = sizes[left] + sizes[right];
     PanelLimits::new(
-        limits[handle].min.max(total - limits[handle + 1].max),
-        limits[handle].max.min(total - limits[handle + 1].min),
+        limits[left].min.max(total - limits[right].max),
+        limits[left].max.min(total - limits[right].min),
     )
+}
+struct CollapseTween {
+    from: Vec<f32>,
+    to: Vec<f32>,
+    progress: crate::popup::PopupMotionState,
+}
+impl CollapseTween {
+    fn new(from: Vec<f32>, to: Vec<f32>, animation: gpui::Animation, now: Instant) -> Self {
+        let value = |amount| crate::popup::PopupMotionValue {
+            opacity: 1.,
+            scale: 1.,
+            offset: px(amount),
+            offset_fraction: 0.,
+        };
+        Self {
+            from,
+            to,
+            progress: crate::popup::PopupMotionState::new(value(0.), value(1.), animation, now),
+        }
+    }
+    fn sample(&self, now: Instant, reduced: bool) -> Vec<f32> {
+        let progress = f32::from(self.progress.value(now, reduced).offset);
+        let mut values: Vec<f32> = self
+            .from
+            .iter()
+            .zip(&self.to)
+            .map(|(from, to)| (from + (to - from) * progress).max(0.))
+            .collect();
+        let expected = (self.from.iter().sum::<f32>()
+            + (self.to.iter().sum::<f32>() - self.from.iter().sum::<f32>()) * progress)
+            .clamp(0., 100.);
+        let total: f32 = values.iter().sum();
+        if total > 0. {
+            for value in &mut values {
+                *value = *value / total * expected;
+            }
+        }
+        values
+    }
 }
 #[derive(Clone, Copy)]
 struct PanelGeometry {
@@ -138,13 +234,26 @@ pub struct ResizableAppearance {
 pub struct ResizablePanel {
     content: AnyElement,
     limits: PanelLimits,
+    collapsed: bool,
+    collapse_edge: ResizeCollapseEdge,
 }
 impl ResizablePanel {
     pub fn new(content: impl IntoElement) -> Self {
         Self {
             content: content.into_any_element(),
             limits: PanelLimits::new(0., 100.),
+            collapsed: false,
+            collapse_edge: ResizeCollapseEdge::Start,
         }
+    }
+    /// Hides this region without overwriting its caller-owned expanded percentage.
+    pub fn collapsed(mut self, collapsed: bool) -> Self {
+        self.collapsed = collapsed;
+        self
+    }
+    pub fn collapse_edge(mut self, edge: ResizeCollapseEdge) -> Self {
+        self.collapse_edge = edge;
+        self
     }
     pub fn limits(mut self, limits: PanelLimits) -> Self {
         self.limits = limits;
@@ -156,6 +265,7 @@ struct Drag {
     origin_fraction: f32,
     initial: Vec<f32>,
     capture: gpui::HitboxId,
+    display_initial: Vec<f32>,
 }
 struct Runtime {
     sizes: Vec<f32>,
@@ -166,8 +276,48 @@ struct Runtime {
     focus: Vec<FocusHandle>,
     on_change: Option<OnChange>,
     disabled: bool,
+    collapsed: Vec<bool>,
+    display: Vec<f32>,
+    tween: Option<CollapseTween>,
+    motion: Option<ResizeMotion>,
+    resume: Option<Vec<f32>>,
+    measured_extents: Vec<Pixels>,
+    held_extents: Vec<Pixels>,
+    sliding: Vec<bool>,
 }
 impl Runtime {
+    fn sample(&self, now: Instant, reduced: bool) -> Vec<f32> {
+        self.tween
+            .as_ref()
+            .map(|t| t.sample(now, reduced))
+            .unwrap_or_else(|| self.display.clone())
+    }
+    fn retarget(
+        &mut self,
+        from: Vec<f32>,
+        to: Vec<f32>,
+        opening: bool,
+        now: Instant,
+        reduced: bool,
+    ) {
+        self.tween = self
+            .motion
+            .as_ref()
+            .filter(|_| !reduced && from != to)
+            .map(|motion| {
+                CollapseTween::new(
+                    from.clone(),
+                    to.clone(),
+                    if opening {
+                        motion.enter.clone()
+                    } else {
+                        motion.exit.clone()
+                    },
+                    now,
+                )
+            });
+        self.display = if self.tween.is_some() { from } else { to };
+    }
     fn propose(
         &self,
         handle: usize,
@@ -179,7 +329,18 @@ impl Runtime {
         if self.disabled {
             return;
         }
-        let next = resize_panels(&self.sizes, &self.limits, handle, target);
+        let Some(right) = next_open(&self.collapsed, handle) else {
+            return;
+        };
+        let initial = self
+            .drag
+            .as_ref()
+            .map(|drag| drag.initial.clone())
+            .unwrap_or_else(|| self.sizes.clone());
+        let effective = pair_limits(&initial, &self.limits, handle, right);
+        let mut next = initial.clone();
+        next[handle] = target.clamp(effective.min, effective.max);
+        next[right] = initial[handle] + initial[right] - next[handle];
         if next != self.sizes {
             if let Some(change) = &self.on_change {
                 change(
@@ -196,6 +357,7 @@ impl Runtime {
     }
     fn stop(&mut self, window: &mut Window) {
         if let Some(drag) = self.drag.take() {
+            self.resume = Some(self.display.clone());
             if window.captured_hitbox() == Some(drag.capture) {
                 window.release_pointer();
             }
@@ -232,6 +394,7 @@ pub struct Resizable {
     style: StyleRefinement,
     on_change: Option<OnChange>,
     with_handle: bool,
+    collapse_motion: Option<ResizeMotion>,
 }
 impl Resizable {
     pub fn new(id: impl Into<ElementId>, sizes: Vec<f32>) -> Self {
@@ -245,6 +408,7 @@ impl Resizable {
             style: StyleRefinement::default(),
             on_change: None,
             with_handle: false,
+            collapse_motion: None,
         }
     }
     pub fn panel(mut self, panel: ResizablePanel) -> Self {
@@ -257,6 +421,11 @@ impl Resizable {
     }
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+    /// Animates only collapse-state changes; controlled resize updates remain immediate.
+    pub fn collapse_motion(mut self, motion: ResizeMotion) -> Self {
+        self.collapse_motion = Some(motion);
         self
     }
     pub fn with_handle(mut self, with_handle: bool) -> Self {
@@ -286,6 +455,9 @@ impl RenderOnce for Resizable {
         let limits: Vec<_> = self.panels.iter().map(|p| p.limits).collect();
         validate_layout(&self.sizes, &limits);
         let count = self.panels.len();
+        let collapsed: Vec<_> = self.panels.iter().map(|panel| panel.collapsed).collect();
+        let now = cx.background_executor().now();
+        let reduced = cx.reduce_motion();
         let state = window.use_keyed_state((self.id.clone(), "resize-state"), cx, |window, cx| {
             cx.on_release_in(window, |state: &mut Runtime, window, _| state.stop(window))
                 .detach();
@@ -298,74 +470,199 @@ impl RenderOnce for Resizable {
                 focus: (0..count - 1).map(|_| cx.focus_handle()).collect(),
                 on_change: None,
                 disabled: self.disabled,
+                display: expanded_layout(&self.sizes, &collapsed),
+                collapsed: collapsed.clone(),
+                tween: None,
+                motion: None,
+                resume: None,
+                measured_extents: vec![px(0.); count],
+                held_extents: vec![px(0.); count],
+                sliding: vec![false; count],
             }
         });
-        state.update(cx, |state, cx| {
-            if state.axis != self.axis || state.focus.len() != count - 1 || self.disabled {
+        let (display, holding) = state.update(cx, |state, cx| {
+            let reset = state.axis != self.axis || state.collapsed.len() != count;
+            if reset || self.disabled || state.collapsed != collapsed {
                 state.stop(window);
             }
+            let before = if reset {
+                expanded_layout(&self.sizes, &collapsed)
+            } else {
+                state.sample(now, reduced)
+            };
+            let changed = state.collapsed != collapsed;
+            if changed {
+                state.sliding = state
+                    .collapsed
+                    .iter()
+                    .zip(&collapsed)
+                    .map(|(old, new)| old != new)
+                    .collect();
+            }
+            let resized = state.sizes != self.sizes;
+            let opening = state
+                .collapsed
+                .iter()
+                .zip(&collapsed)
+                .any(|(was, next)| *was && !*next);
             if state.focus.len() != count - 1 {
                 state.focus = (0..count - 1).map(|_| cx.focus_handle()).collect();
             }
+            let previous_sizes = state.sizes.clone();
             state.sizes = self.sizes.clone();
             state.limits = limits;
             state.axis = self.axis;
             state.on_change = self.on_change;
             state.disabled = self.disabled;
+            state.motion = self.collapse_motion;
+            state.collapsed = collapsed.clone();
+            let target = expanded_layout(&self.sizes, &collapsed);
+            if reset {
+                state.tween = None;
+                state.resume = None;
+                state.display = target.clone();
+                state.held_extents = vec![px(0.); count];
+                state.sliding = vec![false; count];
+            } else if state.drag.is_some() {
+                if resized {
+                    let drag = state.drag.as_ref().expect("Active panel drag");
+                    state.display = drag
+                        .display_initial
+                        .iter()
+                        .enumerate()
+                        .map(|(i, size)| {
+                            if collapsed[i] {
+                                *size
+                            } else {
+                                *size + self.sizes[i] - drag.initial[i]
+                            }
+                        })
+                        .collect();
+                }
+            } else if changed || state.resume.is_some() {
+                let from = state.resume.take().unwrap_or(before);
+                if state.tween.is_none() {
+                    state.held_extents = state.measured_extents.clone();
+                }
+                if let Some(geometry) = state.geometry {
+                    for (index, extent) in state.held_extents.iter_mut().enumerate() {
+                        if *extent <= px(0.) {
+                            *extent = geometry.extent * target[index] / 100.;
+                        }
+                    }
+                }
+                state.retarget(from, target, opening, now, reduced);
+            } else if resized {
+                if state.tween.is_some() {
+                    let from = before
+                        .iter()
+                        .enumerate()
+                        .map(|(i, size)| {
+                            if collapsed[i] {
+                                *size
+                            } else {
+                                *size + self.sizes[i] - previous_sizes[i]
+                            }
+                        })
+                        .collect();
+                    state.retarget(from, target, opening, now, reduced);
+                } else {
+                    state.display = target;
+                }
+            }
+            if state
+                .tween
+                .as_ref()
+                .is_some_and(|t| t.progress.finished(now))
+                || reduced
+            {
+                state.tween = None;
+                state.display = expanded_layout(&self.sizes, &collapsed);
+            }
+            let display = state.sample(now, reduced);
+            state.display = display.clone();
+            (display, state.tween.is_some())
         });
+        if holding {
+            let weak = state.downgrade();
+            window.on_next_frame(move |_, cx| {
+                if let Some(state) = weak.upgrade() {
+                    state.update(cx, |_, cx| cx.notify());
+                }
+            });
+        }
         let measured = state.clone();
         let mut group = div()
             .flex()
             .size_full()
             .min_w(px(0.))
             .min_h(px(0.))
-            .on_children_prepainted(move |children, window, cx| {
-                assert_eq!(
-                    children.len(),
-                    count * 2 - 1,
-                    "Resizable panel and handle layout order must be preserved"
-                );
-                let first = window.element_to_window(children[0]);
-                let extent = children
-                    .into_iter()
-                    .step_by(2)
-                    .map(|bounds| axis_extent(window.element_to_window(bounds), self.axis))
-                    .fold(px(0.), |total, length| total + length);
-                measured.update(cx, |state, _| {
-                    state.geometry = Some(PanelGeometry {
-                        origin: first.origin,
-                        extent,
-                    });
-                    if extent <= px(0.) {
-                        state.stop(window);
-                    }
-                });
-            })
             .id(self.id.clone());
         if self.axis == Axis::Vertical {
             group = group.flex_col();
         }
         group.style().refine(&self.appearance.group);
         group.style().refine(&self.style);
+        let mut panel_positions = Vec::with_capacity(count);
+        let mut child_count = 0;
         for (index, panel) in self.panels.into_iter().enumerate() {
+            panel_positions.push(child_count);
+            child_count += 1;
+            let rendered = display[index].max(0.);
+            let body = if rendered > 0. {
+                let body = if holding && state.read(cx).sliding[index] {
+                    let extent = state.read(cx).held_extents[index];
+                    let displacement = state
+                        .read(cx)
+                        .geometry
+                        .map(|g| g.extent * rendered / 100. - extent)
+                        .unwrap_or(px(0.));
+                    let mut inner = div().absolute().top_0().left_0();
+                    if panel.collapse_edge == ResizeCollapseEdge::Start
+                        && state.read(cx).sliding[index]
+                    {
+                        inner = match self.axis {
+                            Axis::Horizontal => inner.left(displacement),
+                            Axis::Vertical => inner.top(displacement),
+                        };
+                    }
+                    match self.axis {
+                        Axis::Horizontal => inner.w(extent).h_full(),
+                        Axis::Vertical => inner.h(extent).w_full(),
+                    }
+                    .child(panel.content)
+                    .into_any_element()
+                } else {
+                    panel.content
+                };
+                Some(if panel.collapsed {
+                    crate::popup::InertContent { child: body }.into_any_element()
+                } else {
+                    body
+                })
+            } else {
+                None
+            };
             let mut content = div()
                 .id(("panel", index))
-                .flex_grow(self.sizes[index])
+                .relative()
+                .flex_grow(rendered)
                 .flex_basis(px(0.))
                 .min_w(px(0.))
                 .min_h(px(0.))
                 .overflow_hidden()
-                .child(panel.content);
+                .children(body);
             content = match self.axis {
                 Axis::Horizontal => content.h_full(),
                 Axis::Vertical => content.w_full(),
             };
             group = group.child(content);
-            if index + 1 == count {
+            let Some(right) = next_open(&collapsed, index) else {
                 continue;
-            }
+            };
+            child_count += 1;
             let focus = state.read(cx).focus[index].clone().tab_stop(!self.disabled);
-            let effective = effective_panel_limits(&self.sizes, &state.read(cx).limits, index);
+            let effective = pair_limits(&self.sizes, &state.read(cx).limits, index, right);
             let mut handle = div()
                 .id(("separator", index))
                 .flex_none()
@@ -390,8 +687,8 @@ impl RenderOnce for Resizable {
                 })
                 .focus_visible(|_| self.appearance.focus.clone());
             handle = match self.axis {
-                Axis::Horizontal => handle.w(px(1.)).h_full().cursor_col_resize(),
-                Axis::Vertical => handle.h(px(1.)).w_full().cursor_row_resize(),
+                Axis::Horizontal => handle.w(px(1.)).h_full(),
+                Axis::Vertical => handle.h(px(1.)).w_full(),
             };
             handle.style().refine(&self.appearance.handle);
             if self.with_handle {
@@ -425,13 +722,56 @@ impl RenderOnce for Resizable {
             action!(LargeIncrease, |s: &[f32], i| s[i] + 10.);
             action!(Minimum, |_: &[f32], _| 0.);
             action!(Maximum, |_: &[f32], _| 100.);
-            group = group.child(Handle {
-                element: handle,
-                state: state.clone(),
-                index,
-            });
+            group = group.child(
+                gpui::deferred(Handle {
+                    element: handle,
+                    state: state.clone(),
+                    index,
+                })
+                .with_priority(1),
+            );
         }
-        group
+        let vacant = (100. - display.iter().sum::<f32>()).max(0.);
+        let spacer = if vacant > 0.0001 {
+            let position = child_count;
+            child_count += 1;
+            group = group.child(
+                div()
+                    .flex_grow(vacant)
+                    .flex_basis(px(0.))
+                    .min_w_0()
+                    .min_h_0(),
+            );
+            Some(position)
+        } else {
+            None
+        };
+        group.on_children_prepainted(move |children, window, cx| {
+            assert_eq!(
+                children.len(),
+                child_count,
+                "Resizable panel and handle layout order must be preserved"
+            );
+            let first = window.element_to_window(children[panel_positions[0]]);
+            let extents: Vec<_> = panel_positions
+                .iter()
+                .map(|&i| axis_extent(window.element_to_window(children[i]), self.axis))
+                .collect();
+            let vacant = spacer
+                .map(|i| axis_extent(window.element_to_window(children[i]), self.axis))
+                .unwrap_or(px(0.));
+            let extent = extents.iter().copied().fold(vacant, |a, b| a + b);
+            measured.update(cx, |state, _| {
+                state.geometry = Some(PanelGeometry {
+                    origin: first.origin,
+                    extent,
+                });
+                state.measured_extents = extents;
+                if extent <= px(0.) {
+                    state.stop(window);
+                }
+            });
+        })
     }
 }
 /// Pixel limits for a controlled single-edge resize handle.
@@ -670,10 +1010,6 @@ impl RenderOnce for ResizeHandle {
                 Axis::Horizontal => "KinuResizableHorizontal",
                 Axis::Vertical => "KinuResizableVertical",
             });
-        handle = match self.axis {
-            Axis::Horizontal => handle.cursor_col_resize(),
-            Axis::Vertical => handle.cursor_row_resize(),
-        };
         handle.style().refine(&self.style);
         macro_rules! action {
             ($ty:ty, $target:expr) => {{
@@ -696,11 +1032,12 @@ impl RenderOnce for ResizeHandle {
         action!(LargeIncrease, |s: &EdgeRuntime| s.value + s.step);
         action!(Minimum, |s: &EdgeRuntime| s.limits.min);
         action!(Maximum, |s: &EdgeRuntime| s.limits.max);
-        Handle {
+        gpui::deferred(Handle {
             element: handle,
             state,
             index: 0,
-        }
+        })
+        .with_priority(1)
     }
 }
 
@@ -723,7 +1060,7 @@ trait ResizeRuntime: 'static {
 }
 impl ResizeRuntime for Runtime {
     fn hit_slop(&self) -> Pixels {
-        px(1.5)
+        px(3.5)
     }
     fn axis(&self) -> Axis {
         self.axis
@@ -754,13 +1091,29 @@ impl ResizeRuntime for Runtime {
         if geometry.extent <= px(0.) {
             return;
         }
+        let display = self.sample(cx.background_executor().now(), cx.reduce_motion());
+        let display_total: f32 = display
+            .iter()
+            .zip(&self.collapsed)
+            .filter(|(_, closed)| !**closed)
+            .map(|(size, _)| size)
+            .sum();
+        if display_total <= 0. {
+            return;
+        }
+        let initial = self.sizes.clone();
+        let display_initial = display.clone();
+        self.display = display;
+        self.tween = None;
+        self.resume = None;
         self.focus[index].focus(window, cx);
         self.drag = Some(Drag {
             handle: index,
             origin_fraction: (axis_position(position, self.axis)
                 - axis_position(geometry.origin, self.axis))
                 / geometry.extent,
-            initial: self.sizes.clone(),
+            initial,
+            display_initial,
             capture,
         });
     }
@@ -831,7 +1184,12 @@ impl<S: ResizeRuntime> Element for Handle<S> {
                 gpui::size(bounds.size.width, bounds.size.height + slop * 2.),
             ),
         };
-        let hitbox = window.insert_hitbox(band, gpui::HitboxBehavior::Normal);
+        let behavior = if self.state.read(cx).disabled() {
+            gpui::HitboxBehavior::Normal
+        } else {
+            gpui::HitboxBehavior::BlockMouse
+        };
+        let hitbox = window.insert_hitbox(band, behavior);
         self.state.update(cx, |state, _| {
             if let Some(old) = state.capture(self.index) {
                 if window.captured_hitbox() == Some(old) {
@@ -858,6 +1216,13 @@ impl<S: ResizeRuntime> Element for Handle<S> {
             .paint(id, inspector, bounds, layout, &mut prepaint.0, window, cx);
         let state = self.state.clone();
         let hitbox = prepaint.1.clone();
+        if !state.read(cx).disabled() {
+            let cursor = match state.read(cx).axis() {
+                Axis::Horizontal => gpui::CursorStyle::ResizeColumn,
+                Axis::Vertical => gpui::CursorStyle::ResizeRow,
+            };
+            window.set_cursor_style(self.element.style().mouse_cursor.unwrap_or(cursor), &hitbox);
+        }
         let index = self.index;
         window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, window, cx| {
             if !phase.bubble()
@@ -887,13 +1252,19 @@ impl<S: ResizeRuntime> Element for Handle<S> {
                 .capture(index)
                 .is_some_and(|capture| window.captured_hitbox() != Some(capture))
             {
-                state.update(cx, |state, _| state.stop(window));
+                state.update(cx, |state, cx| {
+                    state.stop(window);
+                    cx.notify();
+                });
                 return;
             }
             if event.pressed_button == Some(MouseButton::Left) {
                 state.update(cx, |state, cx| state.pointer(event.position, window, cx));
             } else {
-                state.update(cx, |state, _| state.stop(window));
+                state.update(cx, |state, cx| {
+                    state.stop(window);
+                    cx.notify();
+                });
             }
             window.prevent_default();
             cx.stop_propagation();
@@ -911,11 +1282,17 @@ impl<S: ResizeRuntime> Element for Handle<S> {
                 .capture(index)
                 .is_some_and(|capture| window.captured_hitbox() != Some(capture))
             {
-                state.update(cx, |state, _| state.stop(window));
+                state.update(cx, |state, cx| {
+                    state.stop(window);
+                    cx.notify();
+                });
                 return;
             }
             state.update(cx, |state, cx| state.pointer(event.position, window, cx));
-            state.update(cx, |state, _| state.stop(window));
+            state.update(cx, |state, cx| {
+                state.stop(window);
+                cx.notify();
+            });
             window.prevent_default();
             cx.stop_propagation();
         });

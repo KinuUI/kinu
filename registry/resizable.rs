@@ -1,7 +1,7 @@
 use crate::theme::Theme;
 use crate::ui::utils::presentation::{ComponentTheme, ControlSize, TextRole};
 use gpui::{App, BoxShadow, ElementId, StyleRefinement, Styled, Window, point, px};
-pub use kinu_ui::{PanelLimits, ResizablePanel, ResizeChange, ResizeReason};
+pub use kinu_ui::{PanelLimits, ResizablePanel, ResizeChange, ResizeReason, ResizeCollapseEdge, ResizeMotion};
 
 /// Creates an editable separator appearance over native controlled panel resizing.
 pub fn resizable(
@@ -11,6 +11,7 @@ pub fn resizable(
     cx: &App,
 ) -> kinu_ui::Resizable {
     kinu_ui::Resizable::new(id, sizes).appearance(presentation(window, cx))
+        .collapse_motion(crate::ui::utils::motion::resize_motion(ComponentTheme::current(cx).motion.slow))
 }
 pub(crate) fn presentation(window: &Window, cx: &App) -> kinu_ui::ResizableAppearance {
     let theme = Theme::current(window, cx);

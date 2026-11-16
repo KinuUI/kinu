@@ -90,10 +90,7 @@ pub fn sidebar(
             .bg(surface.elevated(1).color(scheme, tokens)).shadow(SurfaceLevel::Three.shadows(scheme, tokens)),
         backdrop: Some(PopupBackdrop { color: gpui::black().opacity(if scheme == ThemeScheme::Dark { 0.8 } else { 0.4 }), blur_radius: px(0.) }),
         motion: Some(crate::ui::utils::motion::popup_motion(tokens.motion.moderate, px(0.))),
-        desktop_motion: Some({
-            let motion = crate::ui::utils::motion::popup_motion(tokens.motion.slow, px(0.));
-            SidebarMotion { enter: motion.enter, exit: motion.exit }
-        }),
+        desktop_motion: Some(crate::ui::utils::motion::resize_motion(tokens.motion.slow)),
         transition: None,
     };
     let rail_id = id.clone();

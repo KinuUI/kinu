@@ -63,7 +63,7 @@ pub use toast::{Toast, ToastActionError, ToastActions, ToastOpenChangeReason, To
     ToastAction, ToastActionBehavior, ToastDismissReason, ToastId, ToastKind, ToastManager,
     ToastManagerError, ToastMessage, ToastMotion, ToastSwipeDirection, ToastAppearance, ToastGlyph, ToastStack, ToastPriority};
 mod resizable;
-pub use resizable::{ResizeHandle, ResizeLimits, PanelLimits, Resizable, ResizableAppearance, ResizablePanel, ResizeChange, ResizeReason, resize_panels};
+pub use resizable::{ResizeMotion, ResizeCollapseEdge, ResizeHandle, ResizeLimits, PanelLimits, Resizable, ResizableAppearance, ResizablePanel, ResizeChange, ResizeReason, resize_panels};
 mod color_picker;
 pub use color_picker::{ColorFormat, ColorPickerError, ColorPickerValue, ColorPicker, ColorPickerChange, ColorPickerChangeReason, ColorPickerChannel, ColorPickerSwatch, ColorPickerSwatchItem, ColorPickerPresentation, ColorPlaneFacts, ColorPlanePresentation};
 mod command;

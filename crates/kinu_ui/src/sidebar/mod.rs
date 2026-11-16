@@ -142,12 +142,8 @@ pub struct SidebarAppearance {
     pub transition: Option<StyleTransition>,
     pub desktop_motion: Option<SidebarMotion>,
 }
-/// Native presentation timing for the whole desktop column; drag tracking remains immediate.
-#[derive(Clone)]
-pub struct SidebarMotion {
-    pub enter: gpui::Animation,
-    pub exit: gpui::Animation,
-}
+/// Native presentation timing shared with controlled resizable panel collapse.
+pub type SidebarMotion = crate::ResizeMotion;
 type Change = Rc<dyn Fn(&SidebarChange, &mut Window, &mut App)>;
 type Slot = Box<dyn FnOnce(&SidebarFacts, SidebarActions, &mut Window, &mut App) -> AnyElement>;
 type SlotContext =
