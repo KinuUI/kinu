@@ -1,6 +1,7 @@
 // todo("windows"): remove
 #![cfg_attr(windows, allow(dead_code))]
 
+use collections::FxHashMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -82,6 +83,7 @@ fn sort_with_axes<T, K: Ord>(items: &mut Vec<T>, axes: &mut Vec<Point<f32>>, key
 #[derive(Default)]
 #[expect(missing_docs)]
 pub struct Scene {
+    paint_scope: u64,
     axes: PrimitiveAxes,
     pub(crate) paint_operations: Vec<PaintOperation>,
     primitive_bounds: BoundsTree<ScaledPixels>,
@@ -104,6 +106,30 @@ pub struct Scene {
 
 #[expect(missing_docs)]
 impl Scene {
+    pub(crate) fn with_paint_scope(paint_scope: u64) -> Self {
+        Self { paint_scope, ..Self::default() }
+    }
+
+    pub(crate) fn paint_scope(&self) -> u64 { self.paint_scope }
+
+    /// Index existing isolated scenes without copying their paint operations.
+    pub(crate) fn collect_paint_scopes(&self, scopes: &mut FxHashMap<u64, Arc<Scene>>) {
+        for operation in &self.paint_operations {
+            let children: &[&Arc<Scene>] = match operation {
+                PaintOperation::AlphaMask { content, mask } => &[content, mask],
+                PaintOperation::Blend { content, .. } => &[content],
+                _ => &[],
+            };
+            for child in children {
+                if child.paint_scope != 0 {
+                    if scopes.contains_key(&child.paint_scope) { continue; }
+                    scopes.insert(child.paint_scope, Arc::clone(child));
+                }
+                child.collect_paint_scopes(scopes);
+            }
+        }
+    }
+
     /// Returns painted content scenes recursively, excluding alpha-mask geometry.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn painted_contents(&self) -> Vec<&Self> {
@@ -614,6 +640,32 @@ mod tests {
         });
 
         assert!(!scene.is_empty());
+    }
+
+    #[test]
+    fn isolated_paint_scope_index_reuses_existing_scene_arcs() {
+        let mut nested = Scene::with_paint_scope(2);
+        let mut content = Scene::with_paint_scope(1);
+        nested.push_layer(Bounds::default());
+        nested.pop_layer();
+        content.insert_blend(nested, BlendMode::Lighten);
+        let mut root = Scene::default();
+        root.insert_alpha_mask(content, Scene::with_paint_scope(3));
+        let mut scopes = FxHashMap::default();
+        root.collect_paint_scopes(&mut scopes);
+        assert_eq!(scopes.len(), 3);
+        let PaintOperation::AlphaMask { content, mask } = &root.paint_operations[0] else { unreachable!() };
+        let PaintOperation::Blend { content: nested, .. } = &content.paint_operations[0] else { unreachable!() };
+        assert!(Arc::ptr_eq(&scopes[&1], content));
+        assert!(Arc::ptr_eq(&scopes[&2], nested));
+        assert!(Arc::ptr_eq(&scopes[&3], mask));
+        let mut replayed = Scene::default();
+        replayed.replay(0..root.len(), &root);
+        replayed.replay(0..root.len(), &root);
+        let mut reused = FxHashMap::default();
+        replayed.collect_paint_scopes(&mut reused);
+        assert_eq!(reused.len(), 3, "Replayed scopes share the original command storage");
+        assert!(Arc::ptr_eq(&reused[&2], nested));
     }
 
     #[test]

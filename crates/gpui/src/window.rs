@@ -1230,6 +1230,7 @@ pub(crate) struct Frame {
     pub(crate) mouse_listeners: Vec<Option<AnyMouseListener>>,
     pub(crate) dispatch_tree: DispatchTree,
     pub(crate) scene: Scene,
+    paint_scopes: FxHashMap<u64, Arc<Scene>>,
     pub(crate) composition_surface_starts: Vec<(crate::CompositionSurfaceId, usize)>,
     pub(crate) hitboxes: Vec<Hitbox>,
     pub(crate) window_control_hitboxes: Vec<(WindowControlArea, Hitbox)>,
@@ -1262,6 +1263,7 @@ pub(crate) struct PrepaintStateIndex {
 
 #[derive(Clone, Default)]
 pub(crate) struct PaintIndex {
+    scene_scope: u64,
     scene_index: usize,
     #[cfg(any(test, feature = "test-support"))]
     debug_bounds_index: usize,
@@ -1289,6 +1291,7 @@ impl Frame {
             mouse_listeners: Vec::new(),
             dispatch_tree,
             scene: Scene::default(),
+            paint_scopes: FxHashMap::default(),
             composition_surface_starts: Vec::new(),
             hitboxes: Vec::new(),
             window_control_hitboxes: Vec::new(),
@@ -1317,6 +1320,7 @@ impl Frame {
         self.mouse_listeners.clear();
         self.dispatch_tree.clear();
         self.scene.clear();
+        self.paint_scopes.clear();
         self.composition_surface_starts.clear();
         self.input_handlers.clear();
         self.tooltip_requests.clear();
@@ -1404,6 +1408,7 @@ impl Frame {
         }
 
         self.scene.finish();
+        self.scene.collect_paint_scopes(&mut self.paint_scopes);
     }
 }
 
@@ -1887,6 +1892,7 @@ pub struct Window {
     pub(crate) image_cache_stack: Vec<AnyImageCache>,
     pub(crate) rendered_frame: Frame,
     pub(crate) next_frame: Frame,
+    next_paint_scope: u64,
     next_hitbox_id: HitboxId,
     pub(crate) next_tooltip_id: TooltipId,
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
@@ -2825,6 +2831,7 @@ impl Window {
             action_invocation: None,
             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
+            next_paint_scope: 1,
             next_frame_callbacks,
             next_hitbox_id: HitboxId(0),
             next_tooltip_id: TooltipId::default(),
@@ -5205,6 +5212,7 @@ impl Window {
 
     pub(crate) fn paint_index(&self) -> PaintIndex {
         PaintIndex {
+            scene_scope: self.next_frame.scene.paint_scope(),
             scene_index: self.next_frame.scene.len(),
             #[cfg(any(test, feature = "test-support"))]
             debug_bounds_index: self.next_frame.debug_bounds_records.len(),
@@ -5257,9 +5265,16 @@ impl Window {
 
         self.text_system
             .reuse_layouts(range.start.line_layout_index..range.end.line_layout_index);
+        assert_eq!(range.start.scene_scope, range.end.scene_scope,
+            "A cached paint range must begin and end in the same scene");
+        let source = if range.start.scene_scope == self.rendered_frame.scene.paint_scope() {
+            &self.rendered_frame.scene
+        } else {
+            self.rendered_frame.paint_scopes.get(&range.start.scene_scope)
+                .expect("Cached paint scene must remain reachable in the rendered frame")
+        };
         self.next_frame.scene.replay(
-            range.start.scene_index..range.end.scene_index,
-            &self.rendered_frame.scene,
+            range.start.scene_index..range.end.scene_index, source,
         );
     }
 
@@ -5454,13 +5469,20 @@ impl Window {
         }
     }
 
+    /// Starts an isolated paint stream while retaining the parent stream's identity.
+    fn begin_paint_scene(&mut self) -> Scene {
+        let scope = self.next_paint_scope;
+        self.next_paint_scope = scope.checked_add(1).expect("Window paint scope identity exhausted");
+        std::mem::replace(&mut self.next_frame.scene, Scene::with_paint_scope(scope))
+    }
+
     /// Blends an isolated source group against the content already painted behind it.
     pub fn paint_blend(&mut self, mode: crate::BlendMode, draw: impl FnOnce(&mut Self)) {
         self.invalidator.debug_assert_paint();
         let text_mode = self
             .text_rendering_mode
             .replace(TextRenderingMode::Grayscale);
-        let parent = std::mem::take(&mut self.next_frame.scene);
+        let parent = self.begin_paint_scene();
         draw(self);
         let content = std::mem::replace(&mut self.next_frame.scene, parent);
         self.text_rendering_mode.set(text_mode);
@@ -5493,9 +5515,9 @@ impl Window {
         let text_mode = self
             .text_rendering_mode
             .replace(TextRenderingMode::Grayscale);
-        let parent = std::mem::take(&mut self.next_frame.scene);
+        let parent = self.begin_paint_scene();
         content(self);
-        let content = std::mem::take(&mut self.next_frame.scene);
+        let content = self.begin_paint_scene();
         let opacity = std::mem::replace(&mut self.element_opacity, 1.0);
         mask(self);
         self.element_opacity = opacity;
