@@ -1815,6 +1815,18 @@ kind = "rust"
 bindings = []
 
 [[items]]
+name = "component-dock"
+required_theme_tokens = ["border", "brand", "foreground"]
+registry_dependencies = ["component-tabs", "component-button", "component-resizable", "icon"]
+[[items.files]]
+source = "dock.rs"
+target = "ui"
+destination = "components/dock.rs"
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::button::{Button, ButtonVariant};", target = "ui" }, { statement = "use crate::ui::icon::{Icon, IconName};", target = "ui" }, { statement = "use crate::ui::resizable;", target = "ui" }, { statement = "use crate::ui::tabs::{TabStripItem, tab_strip, tab_strip_label};", target = "ui" }, { statement = "use crate::ui::utils::presentation::{ComponentTheme, SurfaceLevel, ThemeScheme};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
 name = "component-resizable"
 required_theme_tokens = ["border", "brand", "foreground"]
 registry_dependencies = ["component-foundation"]

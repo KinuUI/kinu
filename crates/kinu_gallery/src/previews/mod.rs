@@ -24,6 +24,7 @@ pub mod toggle;
 pub mod toggle_group;
 pub mod toolbar;
 
+pub mod dock;
 pub mod dialog;
 
 pub mod alert_dialog;

@@ -792,9 +792,9 @@ pub fn tab_strip_label_with_tokens(
 }
 
 /// Decorates an existing native strip with the same selection, hover and focus motion as Tabs.
-pub fn tab_strip_with_tokens(
+pub fn tab_strip_with_tokens<T: Clone + Eq + 'static>(
     id: ElementId,
-    primitive: kinu_ui::Tabs<ElementId>,
+    primitive: kinu_ui::Tabs<T>,
     items: Vec<TabStripItem>,
     tokens: ComponentTheme,
     window: &mut Window,
@@ -852,9 +852,9 @@ pub fn tab_strip_label(
 }
 
 /// Uses the application theme without requiring an explicit presentation configuration.
-pub fn tab_strip(
+pub fn tab_strip<T: Clone + Eq + 'static>(
     id: ElementId,
-    primitive: kinu_ui::Tabs<ElementId>,
+    primitive: kinu_ui::Tabs<T>,
     items: Vec<TabStripItem>,
     window: &mut Window,
     cx: &mut App,

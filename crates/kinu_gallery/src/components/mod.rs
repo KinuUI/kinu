@@ -5837,6 +5837,8 @@ pub(super) fn resizable_docs() -> &'static ComponentDocs {
                 ],
                 anatomy: include_str!("resizable_anatomy.rs"),
                 api: &[
+                    ApiEntry { name: "ResizablePanel::collapsed / collapse_edge", value_type: "Controlled visibility", default: "Expanded", description: "Collapses a region toward an edge without overwriting its expanded percentage." },
+                    ApiEntry { name: "collapse_motion", value_type: "ResizeMotion", default: "Shared theme", description: "Configures enter and exit timing; pointer resizing remains immediate." },
                     ApiEntry {
                         name: "resizable(id, sizes, window, cx)",
                         value_type: "Resizable",
@@ -7190,6 +7192,35 @@ pub(super) fn tree_docs() -> &'static ComponentDocs {
                 source: include_str!("tree_context_menu.rs"), create: |window, cx| {
                     window.use_keyed_state("component-tree_context_menu", cx, |_, cx| tree_context_menu::TreeContextMenuPreview::new(cx)).into()
                 } },
+        ],
+    }
+}
+
+
+pub(super) fn dock_docs() -> &'static ComponentDocs {
+    &ComponentDocs {
+        installation: Some("cargo kinu add dock\ncargo kinu add toggle"),
+        manual: Some("component-dock"),
+        summary: "Arrange retained panels in draggable tabs and nested resizable splits.",
+        guidelines: &[
+            "Keep DockState and panel entities in the application.",
+            "Handle CloseRequested to confirm or close a panel. Save snapshots to restore placement.",
+        ],
+        anatomy: include_str!("dock_anatomy.rs"),
+        api: &[
+            ApiEntry { name: "DockState::set_collapsed / is_collapsed", value_type: "Region visibility", default: "Expanded", description: "Animates existing resizable regions while retaining panel contents, selected tabs and saved percentages. Visibility is included in layout snapshots." },
+            ApiEntry { name: "dock(&state, window, cx)", value_type: "kinu_ui::Dock", default: "Required", description: "Applies the project theme and shared tab, button and separator presentation." },
+            ApiEntry { name: "DockNode::Tabs / Split", value_type: "Placement tree", default: "Application owned", description: "Combines tab groups with nested horizontal or vertical splits." },
+            ApiEntry { name: "select / place / resize", value_type: "DockState methods", default: "Application owned", description: "Changes active tabs, moves panels or updates split percentages." },
+            ApiEntry { name: "snapshot / restore", value_type: "DockSnapshot", default: "Placement only", description: "Stores placement without serializing or recreating panel contents." },
+        ],
+        example: None,
+        previews: &[
+            PreviewDefinition {
+                frame: PreviewFrame::Standard, id: "main-preview", title: "Workspace", description: "",
+                source: include_str!("dock.rs"), max_width: 900.,
+                create: |window, cx| window.use_keyed_state("component-dock", cx, |window, cx| kinu_gallery_components::dock::DockExample::new(window, cx)).into(),
+            },
         ],
     }
 }

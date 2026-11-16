@@ -1834,7 +1834,8 @@ fn key(button: crate::ui::button::Button) {
      {
         let registry = Registry::bundled().unwrap();
         let components = registry.public_component_modules().unwrap();
-        assert_eq!(components.len(), 61);
+        assert_eq!(components.len(), 62);
+        assert_eq!(components.get("dock"), Some(&"dock".to_owned()));
         assert_eq!(components.get("text_view"), Some(&"text_view".to_owned()));
         assert_eq!(components.get("table"), Some(&"table".to_owned()));
         assert_eq!(components.get("data_table"), Some(&"data_table".to_owned()));

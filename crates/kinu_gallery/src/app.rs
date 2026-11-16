@@ -28,6 +28,7 @@ enum GalleryPage {
     Combobox,
     ContextMenu,
     Dialog,
+    Dock,
     Drawer,
     Editor,
     Tree,
@@ -79,6 +80,7 @@ enum GalleryPage {
     ComponentAccordion,
     ComponentCard,
     ComponentDialog,
+    ComponentDock,
     ComponentDropdown,
     ComponentField,
     ComponentScrollArea,
@@ -123,7 +125,7 @@ enum GalleryPage {
     Rendering,
 }
 impl GalleryPage {
-    const COMPONENTS: [Self; 39] = [
+    const COMPONENTS: [Self; 40] = [
         Self::Accordion,
         Self::AlertDialog,
         Self::Avatar,
@@ -135,6 +137,7 @@ impl GalleryPage {
         Self::Combobox,
         Self::ContextMenu,
         Self::Dialog,
+        Self::Dock,
         Self::Drawer,
         Self::Editor,
         Self::Tree,
@@ -197,6 +200,7 @@ impl GalleryPage {
             Self::Dialog => "Dialog",
             Self::Drawer => "Drawer",
             Self::Editor => "Editor",
+            Self::Dock => "Dock",
             Self::Tree => "Tree",
             Self::TextView | Self::ComponentTextView => "Text View",
             Self::Field => "Field",
@@ -239,6 +243,7 @@ impl GalleryPage {
             Self::ComponentAccordion => "Accordion",
             Self::ComponentCard => "Card",
             Self::ComponentDialog => "Dialog",
+            Self::ComponentDock => "Dock",
             Self::ComponentDropdown => "Dropdown",
             Self::ComponentField => "Field",
             Self::ComponentScrollArea => "Scroll Area",
@@ -307,6 +312,7 @@ impl GalleryPage {
             | Self::ComponentAccordion
             | Self::ComponentCard
             | Self::ComponentDialog
+            | Self::ComponentDock
             | Self::ComponentDropdown
             | Self::ComponentField
             | Self::ComponentScrollArea
@@ -373,6 +379,7 @@ impl GalleryPage {
             | Self::ComponentAccordion
             | Self::ComponentCard
             | Self::ComponentDialog
+            | Self::ComponentDock
             | Self::ComponentDropdown
             | Self::ComponentField
             | Self::ComponentScrollArea
@@ -470,6 +477,7 @@ impl GalleryLayer {
                 GalleryPage::ComponentAccordion,
                 GalleryPage::ComponentCard,
                 GalleryPage::ComponentDialog,
+                GalleryPage::ComponentDock,
                 GalleryPage::ComponentDropdown,
                 GalleryPage::ComponentField,
                 GalleryPage::ComponentInput,
@@ -799,6 +807,7 @@ impl GalleryPage {
             Self::ComponentAccordion => Some(components::accordion_docs()),
             Self::ComponentCard => Some(components::card_docs()),
             Self::ComponentDialog => Some(components::dialog_docs()),
+            Self::ComponentDock => Some(components::dock_docs()),
             Self::ComponentDropdown => Some(components::dropdown_docs()),
             Self::ComponentField => Some(components::field_docs()),
             Self::ComponentScrollArea => Some(components::scroll_area_docs()),
@@ -1561,6 +1570,22 @@ impl GalleryPage {
                     source: include_str!("previews/text_view.rs"), create: |window, cx| {
                         window.use_keyed_state("primitive-text-view", cx, |_, cx| crate::previews::text_view::BasicTextView::new(cx)).into()
                     } }],
+            }),
+            Self::Dock => Some(&ComponentDocs {
+                installation: None, manual: None,
+                summary: "Retained panels arranged as draggable tabs and resizable nested splits.",
+                guidelines: &["Retain Entity<DockState> in the application.", "Persist DockSnapshot separately from panel contents and sessions.", "Approve CloseRequested before removing a panel from the layout."],
+                anatomy: include_str!("previews/dock.rs"), api: &[
+                    ApiEntry { name: "Dock::new", value_type: "&Entity<DockState>", default: "Required", description: "Presents retained application panels." },
+                    ApiEntry { name: "appearance", value_type: "DockAppearance", default: "Unstyled", description: "Sets tab, panel, drop indicator, and resize presentation." },
+                    ApiEntry { name: "DockState::new", value_type: "DockNode, Vec<DockPanel>", default: "Required", description: "Validates the initial layout and panel identities." },
+                    ApiEntry { name: "place", value_type: "DockPanelId, DockPlacement", default: "Application-controlled", description: "Moves a panel to a tab position or split edge." },
+                    ApiEntry { name: "snapshot / restore", value_type: "DockSnapshot", default: "Application-owned", description: "Saves and restores placement without replacing panel entities." },
+                    ApiEntry { name: "CloseRequested / close_panel", value_type: "DockEvent", default: "Request only", description: "Lets the application approve closing before removing placement." },
+                    ApiEntry { name: "unregister_panel", value_type: "Result<DockPanel, DockError>", default: "Retained", description: "Releases the dock's reference to an already closed panel." },
+                ], example: None,
+                previews: &[PreviewDefinition { frame: PreviewFrame::Standard, id: "main-preview", title: "Default", description: "", max_width: 900., source: include_str!("previews/dock.rs"),
+                    create: |window, cx| { window.use_keyed_state("primitive-dock", cx, |window, cx| crate::previews::dock::BasicDock::new(window, cx)).into() } }],
             }),
             Self::Tree => Some(&ComponentDocs {
                 installation: Some(PRIMITIVE_ICON_INSTALLATION), manual: None,
@@ -6053,6 +6078,7 @@ mod gallery_tests {
             GalleryPage::ComponentSelect,
             GalleryPage::ComponentCombobox,
             GalleryPage::ComponentDialog,
+            GalleryPage::ComponentDock,
             GalleryPage::ComponentScrollArea,
             GalleryPage::ComponentBubble,
             GalleryPage::ComponentButton,
@@ -7018,7 +7044,7 @@ mod gallery_tests {
     #[test]
     fn component_catalog_has_one_public_implementation_per_name() {
         let pages = GalleryLayer::Components.pages();
-        assert_eq!(pages.len(), 60);
+        assert_eq!(pages.len(), 61);
         let mut names = std::collections::HashSet::new();
         for page in &pages {
             assert_eq!(page.navigation_group(), "Components");
@@ -7042,7 +7068,7 @@ mod gallery_tests {
     fn utility_catalog_is_separate_and_searchable() {
         let pages = GalleryLayer::Utilities.pages();
         assert_eq!(pages.len(), 2);
-        assert_eq!(GalleryLayer::Components.pages().len(), 60);
+        assert_eq!(GalleryLayer::Components.pages().len(), 61);
         for page in &pages {
             assert!(page.layer() == GalleryLayer::Utilities);
             assert_eq!(page.navigation_group(), "Utilities");
@@ -7063,6 +7089,317 @@ mod gallery_tests {
         assert!(data.previews.iter().any(|preview| preview.source.contains("crate::ui::data_table::data_table")));
         assert!(data.anatomy.contains("crate::ui::data_table::data_table"));
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn dock_metal_text_under_rounded_overflow_matches_square_overflow() {
+        struct Frame {
+            child: gpui::Entity<crate::previews::dock::BasicDock>,
+            radius: f32,
+        }
+        impl Render for Frame {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .bg(gpui::black())
+                    .text_color(gpui::white())
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .p(px(40.))
+                    .child(gpui::blend_mode(
+                        gpui::BlendMode::Lighten,
+                        div()
+                            .w(px(600.))
+                            .h(px(430.))
+                            .rounded(px(self.radius))
+                            .overflow_hidden()
+                            .child(self.child.clone()),
+                    ))
+            }
+        }
+        let mut raster = gpui::HeadlessAppContext::with_platform(
+            std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
+            std::sync::Arc::new(()),
+            || {
+                Ok(Some(
+                    Box::new(gpui_apple::metal_renderer::MetalHeadlessRenderer::new())
+                        as Box<dyn gpui::PlatformHeadlessRenderer>,
+                ))
+            },
+        );
+        raster.update(|cx| {
+            crate::theme::install(cx).unwrap();
+            components::tokens::install_fonts(cx).unwrap();
+            kinu_ui::ColorScheme::set_override(Some(kinu_ui::ColorScheme::Dark), cx);
+        });
+        let mut counts = Vec::new();
+        for radius in [0., 12.] {
+            let handle = raster
+                .open_window(size(px(700.), px(500.)), move |window, cx| {
+                    cx.new(|cx| Frame {
+                        radius,
+                        child: cx.new(|cx| crate::previews::dock::BasicDock::new(window, cx)),
+                    })
+                })
+                .unwrap();
+            for _ in 0..3 {
+                raster
+                    .update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx))
+                    .unwrap();
+                raster.run_until_parked();
+            }
+            let image = raster.capture_screenshot(handle.into()).unwrap();
+            let scale = raster
+                .update_window(handle.into(), |_, window, _| window.scale_factor() as u32)
+                .unwrap();
+            let bright = (110 * scale..178 * scale)
+                .flat_map(|y| (70 * scale..220 * scale).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    let p = image.get_pixel(x, y);
+                    p[0] > 180 && p[1] > 180 && p[2] > 180
+                })
+                .count();
+            counts.push(bright);
+        }
+        assert!(
+            counts[0] > 80,
+            "Square clipped panel must paint text: {counts:?}"
+        );
+        assert!(
+            counts[1] > counts[0] / 2,
+            "Rounded overflow must preserve interior panel text: {counts:?}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn actual_gallery_dock_resize_keeps_metal_text_pixels_visible() {
+        let mut raster = gpui::HeadlessAppContext::with_platform(
+            std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
+            std::sync::Arc::new(()),
+            || {
+                Ok(Some(
+                    Box::new(gpui_apple::metal_renderer::MetalHeadlessRenderer::new())
+                        as Box<dyn gpui::PlatformHeadlessRenderer>,
+                ))
+            },
+        );
+        raster.update(|cx| {
+            crate::theme::install(cx).unwrap();
+            components::tokens::install_fonts(cx).unwrap();
+            cx.text_system()
+                .add_fonts(crate::component_catalog::font_bytes())
+                .unwrap();
+            kinu_ui::ColorScheme::set_override(Some(kinu_ui::ColorScheme::Dark), cx);
+        });
+        let handle = raster
+            .open_window(size(px(1000.), px(740.)), |_, cx| {
+                cx.new(|_| {
+                    let mut gallery = Gallery::new();
+                    gallery.page = GalleryPage::Dock;
+                    gallery
+                })
+            })
+            .unwrap();
+        raster
+            .update_window(handle.into(), |_, window, cx| {
+                window.simulate_a11y_activation().unwrap();
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        raster.run_until_parked();
+        raster
+            .update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        let accessible_bounds = |window: &Window, label: &str| {
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let node = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|node| node["aria"]["label"] == label)
+                .unwrap_or_else(|| panic!("Missing native control {label}"));
+            let id =
+                gpui::accesskit::NodeId(node["accesskit_id"].as_str().unwrap().parse().unwrap());
+            window.debug_a11y_node(id).unwrap().bounds().unwrap()
+        };
+        let (split, button, scale) = raster
+            .update_window(handle.into(), |_, window, _| {
+                (
+                    accessible_bounds(window, "Resize panel 1"),
+                    accessible_bounds(window, "Increment"),
+                    f64::from(window.scale_factor()),
+                )
+            })
+            .unwrap();
+        let mut image = raster.capture_screenshot(handle.into()).unwrap();
+        let region = (
+            button.x0 as u32,
+            (button.y0 - 70. * scale).max(0.) as u32,
+            button.x1 as u32,
+            (button.y0 - 4. * scale) as u32,
+        );
+        let bright = |bytes: &[u8], width: u32| {
+            (region.1..region.3)
+                .flat_map(|y| {
+                    (region.0..region.2).map(move |x| {
+                        let offset = ((y * width + x) * 4) as usize;
+                        &bytes[offset..offset + 4]
+                    })
+                })
+                .filter(|p| p[0] > 180 && p[1] > 180 && p[2] > 180 && p[3] > 180)
+                .count()
+        };
+        let baseline = bright(image.as_raw(), image.width());
+        assert!(
+            baseline > 80,
+            "Actual dark gallery must initially paint title/count text, got {baseline}; region={region:?}"
+        );
+        let origin = point(
+            px(((split.x0 + split.x1) / 2. / scale) as f32),
+            px(((split.y0 + split.y1) / 2. / scale) as f32),
+        );
+        raster
+            .update_window(handle.into(), |_, window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                        position: origin,
+                        button: gpui::MouseButton::Left,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+        for frame in 0..20 {
+            let x = origin.x + px(if frame % 2 == 0 { -100. } else { 0. });
+            raster
+                .update_window(handle.into(), |_, window, cx| {
+                    window.dispatch_event(
+                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                            position: point(x, origin.y),
+                            pressed_button: Some(gpui::MouseButton::Left),
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                    window.draw(cx).clear(cx);
+                })
+                .unwrap();
+            raster.run_until_parked();
+            image = raster.capture_screenshot(handle.into()).unwrap();
+            let visible = bright(image.as_raw(), image.width());
+            assert!(
+                visible > baseline / 2,
+                "Metal frame {frame} lost Notes title/count: {visible} vs {baseline}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn resized_dock_retains_real_text_sprites_across_cached_frames() {
+        use kinu_ui::{Dock, DockAxis, DockNode, DockNodeId, DockPanel, DockState};
+        struct Panel {
+            focus: gpui::FocusHandle,
+            label: &'static str,
+        }
+        impl gpui::Focusable for Panel {
+            fn focus_handle(&self, _: &App) -> gpui::FocusHandle {
+                self.focus.clone()
+            }
+        }
+        impl Render for Panel {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.label)
+            }
+        }
+        struct Fixture {
+            state: gpui::Entity<DockState>,
+        }
+        impl Render for Fixture {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(div().h(px(30.)).child("Outside dock"))
+                    .child(Dock::new(&self.state).w(px(600.)).h(px(270.)))
+            }
+        }
+        let dispatcher = gpui::TestDispatcher::new(0);
+        let mut app = gpui::TestAppContext::build_with_text_system(
+            dispatcher,
+            None,
+            std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
+        );
+        let (view, cx) = app.add_window_view(|_, cx| {
+            let a = cx.new(|cx| Panel {
+                focus: cx.focus_handle(),
+                label: "Left content",
+            });
+            let b = cx.new(|cx| Panel {
+                focus: cx.focus_handle(),
+                label: "Right content",
+            });
+            let panels = vec![
+                DockPanel::new("a", "Alpha", a, cx),
+                DockPanel::new("b", "Beta", b, cx),
+            ];
+            Fixture {
+                state: cx.new(|_| {
+                    DockState::new(
+                        DockNode::Split {
+                            id: DockNodeId(3),
+                            axis: DockAxis::Horizontal,
+                            sizes: vec![50., 50.],
+                            children: vec![
+                                DockNode::tabs(DockNodeId(1), vec!["a".into()], Some("a".into())),
+                                DockNode::tabs(DockNodeId(2), vec!["b".into()], Some("b".into())),
+                            ],
+                        },
+                        panels,
+                    )
+                    .unwrap()
+                }),
+            }
+        });
+        cx.simulate_resize(size(px(600.), px(300.)));
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let glyphs = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| {
+                window.painted_monochrome_sprites().len() + window.painted_subpixel_sprites().len()
+            })
+        };
+        draw(cx);
+        let baseline = glyphs(cx);
+        assert!(
+            baseline > 20,
+            "The regression must render real Apple glyphs, got {baseline}"
+        );
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        for frame in 0..60 {
+            if frame % 3 == 0 {
+                let left = 35. + (frame % 20) as f32;
+                cx.update(|_, cx| {
+                    state.update(cx, |state, cx| {
+                        state
+                            .resize(DockNodeId(3), vec![left, 100. - left], cx)
+                            .unwrap()
+                    })
+                });
+            }
+            draw(cx);
+            assert_eq!(
+                glyphs(cx),
+                baseline,
+                "Frame {frame} lost text after a dock resize"
+            );
+        }
+    }
+
     #[test]
     fn navigation_names_are_alphabetical_within_each_group() {
         assert!(!GalleryPage::COMPONENTS.contains(&GalleryPage::Menubar));

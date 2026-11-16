@@ -23,6 +23,7 @@ syntax-tsx = ["syntax", "dep:tree-sitter-typescript"]
 syntax-languages = ["syntax-rust", "syntax-json", "syntax-javascript", "syntax-typescript", "syntax-tsx", "syntax-python", "syntax-go", "syntax-bash", "syntax-css", "syntax-html", "syntax-toml", "syntax-yaml", "syntax-markdown"]
 
 [dependencies]
+serde = { workspace = true, features = ["derive"] }
 gpui.workspace = true
 chrono.workspace = true
 unicode-segmentation.workspace = true
@@ -49,6 +50,7 @@ tree-sitter-yaml = { version = "=0.7.2", optional = true }
 tree-sitter-md = { version = "=0.5.3", optional = true }
 
 [dev-dependencies]
+serde_json.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 serde = { workspace = true, features = ["derive"] }
 toml = "=0.9.8"

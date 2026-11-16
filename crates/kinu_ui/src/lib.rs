@@ -62,6 +62,9 @@ mod live_region;
 pub use toast::{Toast, ToastActionError, ToastActions, ToastOpenChangeReason, ToastTimeout,
     ToastAction, ToastActionBehavior, ToastDismissReason, ToastId, ToastKind, ToastManager,
     ToastManagerError, ToastMessage, ToastMotion, ToastSwipeDirection, ToastAppearance, ToastGlyph, ToastStack, ToastPriority};
+pub mod dock;
+pub use dock::{Dock, DockAppearance, DockAxis, DockError, DockEvent, DockNode, DockNodeId, DockPanel, DockPanelId, DockPlacement, DockSide, DockSnapshot, DockState, DockTabPresentation};
+
 mod resizable;
 pub use resizable::{ResizeMotion, ResizeCollapseEdge, ResizeHandle, ResizeLimits, PanelLimits, Resizable, ResizableAppearance, ResizablePanel, ResizeChange, ResizeReason, resize_panels};
 mod color_picker;

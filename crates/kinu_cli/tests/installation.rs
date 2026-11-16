@@ -748,6 +748,60 @@ fn copied_bubble_preserves_native_message_action_reaction_and_accessible_feedbac
     assert!(tree(cx)["nodes"].as_object().unwrap().values().any(|node|node["aria"]["label"]=="Reaction: thumbs up"));
 }
 
+struct CopiedDockPanel { focus: gpui::FocusHandle }
+impl gpui::Focusable for CopiedDockPanel {
+    fn focus_handle(&self, _: &gpui::App) -> gpui::FocusHandle { self.focus.clone() }
+}
+impl Render for CopiedDockPanel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use gpui::Styled;
+        gpui::div().size_full()
+    }
+}
+struct CopiedDock { state: gpui::Entity<kinu_ui::DockState> }
+impl Render for CopiedDock {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui::Styled;
+        crate::ui::dock::dock(&self.state, window, cx).w(gpui::px(600.)).h(gpui::px(300.))
+    }
+}
+#[gpui::test]
+fn copied_dock_keeps_tab_ax_panel_identity_and_host_owned_close(cx: &mut TestAppContext) {
+    use crate::ui::dock::{DockEvent,DockNode,DockNodeId,DockPanel,DockState};
+    use gpui::AppContext;
+    cx.update(|cx| { crate::theme::load(include_str!("theme.toml"),"src/theme.toml").unwrap().apply(cx); cx.set_reduce_motion(true); });
+    let (view,cx)=cx.add_window_view(|_,cx| {
+        let a=cx.new(|cx|CopiedDockPanel {focus:cx.focus_handle()});
+        let b=cx.new(|cx|CopiedDockPanel {focus:cx.focus_handle()});
+        let side=cx.new(|cx|CopiedDockPanel {focus:cx.focus_handle()});
+        let panels=vec![DockPanel::new("a","Alpha",a,cx),DockPanel::new("b","Beta",b,cx),DockPanel::new("side","Side",side,cx).closable(false)];
+        let root=DockNode::Split {id:DockNodeId(3),axis:kinu_ui::DockAxis::Horizontal,sizes:vec![75.,25.],children:vec![DockNode::tabs(DockNodeId(1),vec!["a".into(),"b".into()],Some("a".into())),DockNode::tabs(DockNodeId(2),vec!["side".into()],Some("side".into()))]};
+        CopiedDock {state:cx.new(|_|DockState::new(root,panels).unwrap())}
+    });
+    cx.update(|window,_|window.simulate_a11y_activation().unwrap());
+    let state=view.read_with(cx,|view,_|view.state.clone());
+    let original=state.read_with(cx,|state,_|state.panel(&"a".into()).unwrap().entity_id());
+    activate_named(cx,"Beta");
+    let selected=state.read_with(cx,|state,_|state.region(DockNodeId(1)).unwrap().clone());
+    assert!(matches!(selected,DockNode::Tabs {selected:Some(ref id),..} if id == &kinu_ui::DockPanelId::from("b")));
+    assert_eq!(state.read_with(cx,|state,_|state.panel(&"a".into()).unwrap().entity_id()),original);
+    cx.update(|window,cx|state.update(cx,|state,cx|state.set_collapsed(DockNodeId(1),true,window,cx).unwrap()));
+    let hidden=tree(cx);assert!(!hidden["nodes"].as_object().unwrap().values().any(|node|node["aria"]["label"]=="Beta"));
+    assert_eq!(state.read_with(cx,|state,_|state.region(DockNodeId(1)).unwrap().clone()),selected);
+    cx.update(|window,cx|state.update(cx,|state,cx|state.set_collapsed(DockNodeId(1),false,window,cx).unwrap()));
+    let shown=tree(cx);assert!(shown["nodes"].as_object().unwrap().values().any(|node|node["aria"]["label"]=="Beta"));
+    assert_eq!(state.read_with(cx,|state,_|state.panel(&"a".into()).unwrap().entity_id()),original);
+    let requests=std::rc::Rc::new(std::cell::Cell::new(0));
+    let observed=requests.clone();
+    let _subscription=cx.update(|_,cx|cx.subscribe(&state,move|_,event,_| {
+        if matches!(event,DockEvent::CloseRequested(id) if id == &kinu_ui::DockPanelId::from("b")) {observed.set(observed.get()+1);}
+    }));
+    activate_named(cx,"Beta");
+    activate_named(cx,"Close active panel");
+    assert_eq!(requests.get(),1);
+    assert_eq!(state.read_with(cx,|state,_|state.region(DockNodeId(1)).unwrap().clone()),selected,"The copied component must not approve closing on the host's behalf");
+}
+
 "##;
 
 #[test]
@@ -803,6 +857,7 @@ fn flow_displayed_examples_and_anatomy_compile_from_cli_installed_sources() {
         "component-collapsible",
         "component-pagination",
         "component-resizable",
+        "component-dock",
         "component-popover",
         "component-hover-card",
         "component-alert-dialog",
@@ -959,7 +1014,7 @@ fn flow_displayed_examples_and_anatomy_compile_from_cli_installed_sources() {
     );
     use quote::ToTokens as _;
     let environment = kinu_cli::SourceEnvironment::new("neutral", "theme", "ui").unwrap();
-    let copied_component_bytes = ["breadcrumb", "calendar", "checkbox_group", "progress", "toggle", "toggle_group", "collapsible", "pagination", "resizable", "popover", "hover_card", "alert_dialog", "button_group", "input_otp", "item", "context_menu", "drawer", "sheet", "toast", "bubble", "editor", "tree"].into_iter().map(|component| {
+    let copied_component_bytes = ["breadcrumb", "calendar", "checkbox_group", "progress", "toggle", "toggle_group", "collapsible", "pagination", "resizable", "popover", "hover_card", "alert_dialog", "button_group", "input_otp", "item", "context_menu", "drawer", "sheet", "toast", "bubble", "editor", "tree", "dock"].into_iter().map(|component| {
         let original = fs::read_to_string(sdk().join("registry").join(format!("{component}.rs"))).unwrap();
         let installed = fs::read_to_string(p.path().join("src/ui").join(format!("{component}.rs"))).unwrap();
         let projected = kinu_cli::project_example_source(&original, &environment).unwrap();
@@ -1021,13 +1076,13 @@ fn flow_displayed_examples_and_anatomy_compile_from_cli_installed_sources() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
-    assert!(String::from_utf8_lossy(&output.stdout).contains("22 passed; 0 failed"), "All twenty-two copied component runtime contracts must execute: {}", String::from_utf8_lossy(&output.stdout));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("23 passed; 0 failed"), "All twenty-three copied component runtime contracts must execute: {}", String::from_utf8_lossy(&output.stdout));
     for file in &files {
         assert_eq!(fs::read(gallery.join(file)).unwrap(), fs::read(examples.join(file)).unwrap(), "Runtime verification must preserve copied example bytes: {}", file.display());
     }
     verify_component_bytes();
     assert_eq!(fs::read(&editor_contract).unwrap(), fs::read(&copied_editor_contract).unwrap());
-    println!("Executed 22 copied component input/AX contracts against the current local SDK after the normal dependency build");
+    println!("Executed 23 copied component input/AX contracts against the current local SDK after the normal dependency build");
 
 }
 
