@@ -400,6 +400,7 @@ debug = "full"
 gpui = { opt-level = 1 }
 kinu_gallery = { opt-level = 1 }
 kinu_gallery_components = { opt-level = 1 }
+kinu_ui = { opt-level = 1 }
 gpui_macros = { opt-level = 3 }
 derive_refineable = { opt-level = 3 }
 util_macros = { opt-level = 3 }
