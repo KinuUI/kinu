@@ -11,7 +11,7 @@ test-support = ["gpui/test-support"]
 [dependencies]
 rand.workspace = true
 gpui.workspace = true
-kinu_ui = { path = "../kinu_ui", features = ["syntax-languages"] }
+kinu_ui = { path = "../kinu_ui", features = ["syntax-languages", "block-editor"] }
 kinu_gallery_theme = { path = "../kinu_gallery_theme" }
 
 [build-dependencies]

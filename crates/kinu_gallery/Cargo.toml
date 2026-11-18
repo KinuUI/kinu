@@ -16,7 +16,7 @@ kinu_gallery_theme = { path = "../kinu_gallery_theme" }
 kinu_gallery_components = { path = "../kinu_gallery_components" }
 url.workspace = true
 gpui.workspace = true
-kinu_ui = { path = "../kinu_ui", features = ["syntax-rust"] }
+kinu_ui = { path = "../kinu_ui", features = ["syntax-rust", "block-editor"] }
 gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
 
 [dev-dependencies]

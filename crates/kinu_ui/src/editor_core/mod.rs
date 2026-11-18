@@ -36,6 +36,21 @@ pub struct DocumentEditSpan {
     pub new_range: Range<usize>,
 }
 
+/// A history group's identity within one editing core. Coalescing and movement
+/// between undo and redo retain the identity; discarded identities are not reused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct HistoryEntryId(u64);
+
+/// The retained history groups, in storage order (the next undo or redo is last).
+/// Hosts can associate typed bookmarks with these identities without maintaining
+/// another undo stack. A pending composition is not yet a committed undo group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditorHistoryState {
+    pub undo: Vec<HistoryEntryId>,
+    pub redo: Vec<HistoryEntryId>,
+    pub composition: Option<HistoryEntryId>,
+}
+
 struct CoalescingEdit {
     intent: EditIntent,
     old_range: Range<usize>,
@@ -71,15 +86,40 @@ pub struct EditorTransaction {
 #[derive(Clone)]
 pub struct EditorSnapshot {
     text: Rope,
+    lines: SumTree<Line>,
     selection: Selection,
     marked: Option<Range<usize>>,
     revision: u64,
+    last_edit: Option<DocumentEdit>,
+    last_edits: Vec<DocumentEditSpan>,
+    can_undo: bool,
+    can_redo: bool,
 }
 impl EditorSnapshot {
     pub fn text(&self) -> &Rope { &self.text }
     pub fn selection(&self) -> Selection { self.selection }
     pub fn marked(&self) -> Option<Range<usize>> { self.marked.clone() }
     pub fn revision(&self) -> u64 { self.revision }
+    pub fn can_undo(&self) -> bool { self.can_undo }
+    pub fn can_redo(&self) -> bool { self.can_redo }
+
+    /// Pair this immutable revision with a view-local scalar selection and mark.
+    /// This changes neither the document nor its shared history.
+    pub fn for_view(&self, selection: Selection, marked: Option<Range<usize>>)
+        -> Result<Self, EditorCompositionError> {
+        if !is_scalar_offset(&self.text, selection.anchor) || !is_scalar_offset(&self.text, selection.head) {
+            return Err(EditorCompositionError::Transaction(EditorTransactionError::InvalidSelection {
+                selection, length: self.text.len() }));
+        }
+        if let Some(range) = &marked
+            && (range.start > range.end || !is_scalar_offset(&self.text, range.start) || !is_scalar_offset(&self.text, range.end)) {
+            return Err(EditorCompositionError::InvalidMarkedRange { range: range.clone(), length: self.text.len() });
+        }
+        let mut snapshot = self.clone();
+        snapshot.selection = selection;
+        snapshot.marked = marked;
+        Ok(snapshot)
+    }
 }
 
 /// Immutable notification payload. Spans use sequential application coordinates
@@ -115,6 +155,27 @@ impl fmt::Display for EditorTransactionError {
     }
 }
 impl std::error::Error for EditorTransactionError {}
+
+/// A projected composition rejected before changing text, selection or history.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditorCompositionError {
+    Transaction(EditorTransactionError),
+    InvalidMarkedRange { range: Range<usize>, length: usize },
+}
+impl fmt::Display for EditorCompositionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Transaction(error) => error.fmt(f),
+            Self::InvalidMarkedRange { range, length } => write!(f,
+                "Editor composition has invalid resulting UTF-8 marked range {range:?}, document length={length}"),
+        }
+    }
+}
+impl std::error::Error for EditorCompositionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self { Self::Transaction(error) => Some(error), Self::InvalidMarkedRange { .. } => None }
+    }
+}
 
 #[derive(Clone)]
 struct Line {
@@ -173,6 +234,7 @@ impl<'a> Dimension<'a, LineSummary> for Rows {
 /// enumerate lines. The live revision is deliberately not restored by history.
 #[derive(Clone)]
 struct HistorySnapshot {
+    id: HistoryEntryId,
     text: Rope,
     lines: SumTree<Line>,
     selection: Selection,
@@ -190,6 +252,7 @@ pub struct EditorCore {
     revision: u64,
     undo: VecDeque<HistorySnapshot>,
     redo: Vec<HistorySnapshot>,
+    next_history_id: u64,
     composition: Option<HistorySnapshot>,
     coalescing: Option<CoalescingEdit>,
     last_edit: Option<DocumentEdit>,
@@ -199,22 +262,46 @@ pub struct EditorCore {
 }
 
 impl EditorCore {
+    /// Inspect identities only; text snapshots and renderer state stay private.
+    /// Comparing successive states reveals newly retained or discarded groups.
+    pub fn history_state(&self) -> EditorHistoryState {
+        EditorHistoryState {
+            undo: self.undo.iter().map(|entry| entry.id).collect(),
+            redo: self.redo.iter().map(|entry| entry.id).collect(),
+            composition: self.composition.as_ref().map(|entry| entry.id),
+        }
+    }
+
     /// Capture the current revision without copying the document's text.
     pub fn snapshot(&self) -> EditorSnapshot {
-        EditorSnapshot { text: self.text.clone(), selection: self.selection,
-            marked: self.marked.clone(), revision: self.revision }
+        EditorSnapshot { text: self.text.clone(), lines: self.lines.clone(), selection: self.selection,
+            marked: self.marked.clone(), revision: self.revision, last_edit: self.last_edit.clone(),
+            last_edits: self.last_edits.clone(), can_undo: self.can_undo(), can_redo: self.can_redo() }
+    }
+
+    /// A source view's read cache. Its commands are dispatched to the owner;
+    /// no retained undo, redo or composition history is copied into the view.
+    pub(crate) fn read_projection(snapshot: &EditorSnapshot) -> Self {
+        Self { text: snapshot.text.clone(), lines: snapshot.lines.clone(),
+            selection: snapshot.selection, marked: snapshot.marked.clone(), revision: snapshot.revision,
+            undo: VecDeque::new(), redo: Vec::new(), next_history_id: 0,
+            composition: None, coalescing: None, last_edit: snapshot.last_edit.clone(),
+            last_edits: snapshot.last_edits.clone(), #[cfg(test)] rebuilt_rows: 0 }
     }
 
     /// Validate the entire batch before changing text, composition or history.
     /// External commands cannot silently interrupt native composition. Selection
     /// endpoints must be scalar boundaries and are then normalized to graphemes.
     pub fn validate_transaction(&self, transaction: &EditorTransaction) -> Result<(), EditorTransactionError> {
-        if transaction.revision != self.revision {
-            return Err(EditorTransactionError::StaleRevision { expected: self.revision, received: transaction.revision });
-        }
+        self.validate_revision(transaction.revision)?;
         if let Some(marked) = &self.marked {
             return Err(EditorTransactionError::CompositionActive { marked: marked.clone() });
         }
+        self.validate_transaction_content(transaction)
+    }
+
+    fn validate_transaction_content(&self, transaction: &EditorTransaction) -> Result<(), EditorTransactionError> {
+        self.validate_revision(transaction.revision)?;
         let mut previous_end = 0;
         for (edit, replacement) in transaction.edits.iter().enumerate() {
             let range = &replacement.range;
@@ -228,18 +315,67 @@ impl EditorCore {
             previous_end = range.end;
         }
         if let Some(selection) = transaction.selection {
-            let mut text = self.text.clone();
-            for edit in transaction.edits.iter().rev() {
-                text.remove(edit.range.clone());
-                text.insert(edit.range.start, &edit.text);
-            }
-            let valid = |byte: usize| byte <= text.len()
-                && text.char_to_byte_idx(text.byte_to_char_idx(byte)) == byte;
-            if !valid(selection.anchor) || !valid(selection.head) {
+            let text = self.text_after_edits(&transaction.edits);
+            if !is_scalar_offset(&text, selection.anchor) || !is_scalar_offset(&text, selection.head) {
                 return Err(EditorTransactionError::InvalidSelection { selection, length: text.len() });
             }
         }
         Ok(())
+    }
+
+    /// Validate source edits before a host explicitly commits its own composition.
+    /// Composition ownership and the decision to commit remain host policy.
+    pub fn validate_source_transaction(&self, transaction: &EditorTransaction) -> Result<(), EditorTransactionError> {
+        self.validate_transaction_content(transaction)
+    }
+
+    /// Apply source-mapped marked text, including multiple disjoint raw edits,
+    /// to one pending composition group. Marked and selected ranges use resulting
+    /// source-byte coordinates. Validation leaves an existing composition intact
+    /// on failure; the caller owns the native input context and composition owner.
+    pub fn apply_composition_transaction(&mut self, transaction: &EditorTransaction,
+        marked: Range<usize>) -> Result<EditorCoreChange, EditorCompositionError> {
+        self.validate_composition_transaction(transaction, marked.clone())?;
+        let before_revision = self.revision;
+        self.break_coalescing();
+        if self.composition.is_none() { self.composition = Some(self.history_snapshot()); }
+        let edits = self.apply_edit_batch(transaction.edits.iter().map(|edit| (edit.range.clone(), edit.text.as_str())));
+        if !edits.is_empty() {
+            self.composition.as_mut().expect("Composition group must exist").edits.extend(edits.clone());
+            self.last_edits = edits;
+            self.redo.clear();
+            self.last_edit = Some(DocumentEdit::Reset { before_revision, revision: self.revision });
+        }
+        self.marked = Some(marked);
+        if let Some(selection) = transaction.selection { self.set_composition_selection(selection); }
+        Ok(self.change_since(before_revision))
+    }
+
+    /// Validate a projected composition before a host changes its active view.
+    pub fn validate_composition_transaction(&self, transaction: &EditorTransaction,
+        marked: Range<usize>) -> Result<(), EditorCompositionError> {
+        self.validate_transaction_content(transaction).map_err(EditorCompositionError::Transaction)?;
+        let result = self.text_after_edits(&transaction.edits);
+        if marked.start > marked.end || !is_scalar_offset(&result, marked.start) || !is_scalar_offset(&result, marked.end) {
+            return Err(EditorCompositionError::InvalidMarkedRange { range: marked, length: result.len() });
+        }
+        Ok(())
+    }
+
+    fn validate_revision(&self, received: u64) -> Result<(), EditorTransactionError> {
+        if received != self.revision {
+            return Err(EditorTransactionError::StaleRevision { expected: self.revision, received });
+        }
+        Ok(())
+    }
+
+    fn text_after_edits(&self, edits: &[TextEdit]) -> Rope {
+        let mut text = self.text.clone();
+        for edit in edits.iter().rev() {
+            text.remove(edit.range.clone());
+            text.insert(edit.range.start, &edit.text);
+        }
+        text
     }
 
     /// Apply one command as one history entry. A selection-only transaction
@@ -358,6 +494,7 @@ impl EditorCore {
             revision: 0,
             undo: VecDeque::new(),
             redo: Vec::new(),
+            next_history_id: 0,
             composition: None,
             coalescing: None,
             last_edit: None,
@@ -392,12 +529,18 @@ impl EditorCore {
     /// Clamp both endpoints to preceding extended grapheme boundaries. Selection
     /// direction is retained; offsets inside a UTF-8 code point never escape.
     pub fn set_selection(&mut self, selection: Selection) {
-        let selection = Selection {
-            anchor: self.floor_grapheme(selection.anchor),
-            head: self.floor_grapheme(selection.head),
-        };
+        let selection = self.normalize_selection(selection);
         if self.selection != selection { self.break_coalescing(); }
         self.selection = selection;
+    }
+
+    /// Align view-local selections after mapping edits without changing the
+    /// active selection or interrupting another view's typing group.
+    pub fn normalize_selection(&self, selection: Selection) -> Selection {
+        Selection {
+            anchor: self.floor_grapheme(selection.anchor),
+            head: self.floor_grapheme(selection.head),
+        }
     }
 
     /// IME selection offsets may lie between scalars in a combining grapheme.
@@ -493,18 +636,25 @@ impl EditorCore {
         }
         let before_revision = self.revision;
         let mut before = self.history_snapshot();
-        for (range, replacement) in edits.rev() {
-            if !self.text.slice(range.clone()).chars().eq(replacement.chars()) {
-                self.apply_replace(range, replacement);
-                before.edits.push(self.last_edits[0].clone());
-            }
-        }
+        before.edits = self.apply_edit_batch(edits);
         if !before.edits.is_empty() {
             self.last_edits = before.edits.clone();
             self.push_undo(before);
             self.redo.clear();
             self.last_edit = Some(DocumentEdit::Reset { before_revision, revision: self.revision });
         }
+    }
+
+    fn apply_edit_batch<'a>(&mut self, edits: impl DoubleEndedIterator<Item = (Range<usize>, &'a str)>)
+        -> Vec<DocumentEditSpan> {
+        let mut spans = Vec::new();
+        for (range, replacement) in edits.rev() {
+            if !self.text.slice(range.clone()).chars().eq(replacement.chars()) {
+                self.apply_replace(range, replacement);
+                spans.push(self.last_edits[0].clone());
+            }
+        }
+        spans
     }
 
     /// Repeated marked replacements belong to one history entry until committed.
@@ -540,7 +690,7 @@ impl EditorCore {
         let Some(previous) = self.undo.pop_back() else {
             return false;
         };
-        let mut next = self.history_snapshot();
+        let mut next = self.snapshot_for_history(previous.id);
         next.edits = previous.edits.clone();
         let inverse = previous.edits.iter().rev().map(|edit| DocumentEditSpan {
             old_range: edit.new_range.clone(), new_range: edit.old_range.clone(),
@@ -557,7 +707,7 @@ impl EditorCore {
         let Some(next) = self.redo.pop() else {
             return false;
         };
-        let mut previous = self.history_snapshot();
+        let mut previous = self.snapshot_for_history(next.id);
         previous.edits = next.edits.clone();
         let edits = next.edits.clone();
         self.push_undo(previous);
@@ -643,8 +793,16 @@ impl EditorCore {
         start..self.floor_scalar(range.end).max(start)
     }
 
-    fn history_snapshot(&self) -> HistorySnapshot {
+    fn history_snapshot(&mut self) -> HistorySnapshot {
+        let id = HistoryEntryId(self.next_history_id);
+        self.next_history_id = self.next_history_id.checked_add(1)
+            .expect("Editor history identity exhausted");
+        self.snapshot_for_history(id)
+    }
+
+    fn snapshot_for_history(&self, id: HistoryEntryId) -> HistorySnapshot {
         HistorySnapshot {
+            id,
             text: self.text.clone(),
             lines: self.lines.clone(),
             selection: self.selection,
@@ -712,6 +870,10 @@ impl EditorCore {
         #[cfg(test)]
         { self.rebuilt_rows = new_rows; }
     }
+}
+
+fn is_scalar_offset(text: &Rope, offset: usize) -> bool {
+    offset <= text.len() && text.char_to_byte_idx(text.byte_to_char_idx(offset)) == offset
 }
 
 fn line_metadata(text: &Rope, rows: Range<usize>) -> SumTree<Line> {

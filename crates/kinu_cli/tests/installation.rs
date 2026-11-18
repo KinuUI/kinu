@@ -748,6 +748,7 @@ fn copied_bubble_preserves_native_message_action_reaction_and_accessible_feedbac
     assert!(tree(cx)["nodes"].as_object().unwrap().values().any(|node|node["aria"]["label"]=="Reaction: thumbs up"));
 }
 
+
 struct CopiedDockPanel { focus: gpui::FocusHandle }
 impl gpui::Focusable for CopiedDockPanel {
     fn focus_handle(&self, _: &gpui::App) -> gpui::FocusHandle { self.focus.clone() }
@@ -831,6 +832,8 @@ fn flow_displayed_examples_and_anatomy_compile_from_cli_installed_sources() {
         "component-slider",
         "component-textarea",
         "component-editor",
+        "component-block-editor",
+        "component-text-view",
         "component-code-block",
         "component-tree",
         "component-dialog",
@@ -976,7 +979,10 @@ fn flow_displayed_examples_and_anatomy_compile_from_cli_installed_sources() {
     if files.contains(Path::new("code_block_syntax.rs")) {
         let manifest = p.path().join("Cargo.toml");
         let mut document = fs::read_to_string(&manifest).unwrap().parse::<toml_edit::DocumentMut>().unwrap();
-        let mut features = toml_edit::Array::new();
+        let mut features = match document["dependencies"]["kinu_ui"].get("features") {
+            Some(features) => features.as_array().unwrap().clone(),
+            None => toml_edit::Array::new(),
+        };
         features.push("syntax-rust");
         document["dependencies"]["kinu_ui"]["features"] = toml_edit::value(features);
         fs::write(manifest, document.to_string()).unwrap();
@@ -1045,11 +1051,14 @@ fn flow_displayed_examples_and_anatomy_compile_from_cli_installed_sources() {
     verify_component_bytes();
     // The normal dependency build above finishes before test-only support is added.
     let manifest = p.path().join("Cargo.toml");
+    let installed_manifest: toml_edit::DocumentMut = fs::read_to_string(&manifest).unwrap().parse().unwrap();
+    let installed_gpui = installed_manifest["dependencies"]["gpui"]["path"].as_str().unwrap();
+    let installed_crates = Path::new(installed_gpui).parent().unwrap();
     let support = format!(
         "\n[dev-dependencies]\ngpui = {{ path = {:?}, features = [\"test-support\"] }}\n\n[target.'cfg(target_os = \"macos\")'.dev-dependencies]\ngpui_apple = {{ path = {:?}, features = [\"font-kit\", \"test-support\"] }}\n\n[target.'cfg(target_os = \"linux\")'.dev-dependencies]\ngpui_wgpu = {{ path = {:?}, features = [\"test-support\"] }}\n",
-        sdk().join("crates/gpui").to_str().unwrap(),
-        sdk().join("crates/gpui_apple").to_str().unwrap(),
-        sdk().join("crates/gpui_wgpu").to_str().unwrap(),
+        installed_gpui,
+        installed_crates.join("gpui_apple").to_str().unwrap(),
+        installed_crates.join("gpui_wgpu").to_str().unwrap(),
     );
     fs::write(&manifest, fs::read_to_string(&manifest).unwrap() + &support).unwrap();
     fs::write(&root, fs::read_to_string(&root).unwrap() + "\n#[cfg(test)] mod copied_flow_contract;\n").unwrap();
@@ -2766,6 +2775,7 @@ pub fn displayed_editors(window: &mut gpui::Window, cx: &mut gpui::App) -> Vec<g
     let manifest = project.path().join("Cargo.toml");
     let mut manifest_document: toml_edit::DocumentMut = fs::read_to_string(&manifest).unwrap().parse().unwrap();
     let mut features = toml_edit::Array::new();
+    features.push("editor");
     features.push("syntax-rust");
     manifest_document["dependencies"]["kinu_ui"]["features"] = toml_edit::value(features);
     fs::write(&manifest, manifest_document.to_string()).unwrap();
@@ -3094,7 +3104,7 @@ fn text_view_examples_compile_from_physical_copies() {
     fs::write(&lib, fs::read_to_string(&lib).unwrap() + &declarations).unwrap();
     let manifest = project.path().join("Cargo.toml");
     let mut document = fs::read_to_string(&manifest).unwrap().parse::<toml_edit::DocumentMut>().unwrap();
-    document["dependencies"]["kinu_ui"]["features"] = toml_edit::value(toml_edit::Array::from_iter(["syntax-rust"]));
+    document["dependencies"]["kinu_ui"]["features"].as_array_mut().unwrap().push("syntax-rust");
     fs::write(&manifest, document.to_string()).unwrap();
     assert!(!fs::read_to_string(&manifest).unwrap().contains("test-support"));
     let output = consumer_cargo().args(["generate-lockfile", "--offline", "--manifest-path"]).arg(&manifest).output().unwrap();
@@ -3125,4 +3135,88 @@ fn legacy_style_migration_preserves_the_owned_theme() {
     kinu_cli::add(p.path(), "label").unwrap();
     assert!(!read(p.path(), "kinu.toml").contains("style"));
     assert_eq!(read(p.path(), "src/theme.toml"), theme);
+}
+
+#[test]
+fn installing_components_enables_only_declared_sdk_features_and_preserves_existing_flags() {
+    let p = project();
+    kinu_cli::init(options(p.path())).unwrap();
+    let manifest = || read(p.path(), "Cargo.toml").parse::<toml_edit::DocumentMut>().unwrap();
+    assert_eq!(manifest()["dependencies"]["kinu_ui"]["default-features"].as_bool(), Some(false));
+    kinu_cli::add(p.path(), "button").unwrap();
+    assert!(manifest()["dependencies"]["kinu_ui"].get("features").is_none());
+    kinu_cli::add(p.path(), "editor").unwrap();
+    let features = |document: &toml_edit::DocumentMut| document["dependencies"]["kinu_ui"]["features"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(features(&manifest()), std::collections::BTreeSet::from(["editor".to_owned()]));
+    let mut owned = manifest();
+    owned["dependencies"]["kinu_ui"]["features"].as_array_mut().unwrap().push("syntax-rust");
+    fs::write(p.path().join("Cargo.toml"), owned.to_string()).unwrap();
+    kinu_cli::add(p.path(), "text-view").unwrap();
+    kinu_cli::add(p.path(), "date-picker").unwrap();
+    kinu_cli::add(p.path(), "block-editor").unwrap();
+    assert_eq!(features(&manifest()), std::collections::BTreeSet::from(["editor", "syntax-rust", "text-view", "calendar", "block-editor"].map(str::to_owned)));
+    let installed = read(p.path(), "Cargo.toml");
+    kinu_cli::add(p.path(), "editor").unwrap();
+    assert_eq!(read(p.path(), "Cargo.toml"), installed);
+    assert!(p.path().join("src/ui/block_editor.rs").exists());
+}
+
+#[test]
+fn sdk_feature_failure_does_not_install_files_or_change_the_manifest() {
+    let p = project();
+    kinu_cli::init(options(p.path())).unwrap();
+    let mut manifest: toml_edit::DocumentMut = read(p.path(), "Cargo.toml").parse().unwrap();
+    manifest["dependencies"]["kinu_ui"]["features"] = toml_edit::value(toml_edit::Array::from_iter([42]));
+    let before = manifest.to_string();
+    fs::write(p.path().join("Cargo.toml"), &before).unwrap();
+    assert!(kinu_cli::add(p.path(), "editor").is_err());
+    assert_eq!(read(p.path(), "Cargo.toml"), before);
+    assert!(!p.path().join("src/ui/editor.rs").exists());
+}
+
+#[test]
+fn optional_sdk_dependency_matrix_compiles_normal_consumers_without_feature_leakage() {
+    for (component, required, forbidden, api) in [
+        ("button", vec![], vec!["ropey", "sum_tree", "aho-corasick", "lsp-types", "markdown", "html5ever", "markup5ever_rcdom", "unicase", "chrono"], "pub fn primitive() { let _ = kinu_ui::Button::new(\"test\"); }"),
+        ("editor", vec!["ropey", "sum_tree", "aho-corasick", "lsp-types"], vec!["markdown", "html5ever", "markup5ever_rcdom", "unicase", "chrono", "tree-sitter", "tree-sitter-rust"], "pub fn source(state: &gpui::Entity<kinu_ui::EditorState>) -> impl gpui::IntoElement { kinu_ui::Editor::new(state) }"),
+        ("text-view", vec!["markdown", "html5ever", "markup5ever_rcdom", "unicase"], vec!["ropey", "sum_tree", "aho-corasick", "lsp-types", "chrono"], "pub fn parsed() { let _ = std::mem::size_of::<kinu_ui::TextViewState>(); }"),
+        ("block-editor", vec!["ropey", "sum_tree", "aho-corasick", "lsp-types", "markdown", "html5ever"], vec!["chrono", "tree-sitter", "tree-sitter-rust"], "pub fn document() -> String { let doc = kinu_ui::block_editor::MarkdownDocument::new(\"# Source\"); doc.snapshot().text().to_string() }"),
+        ("calendar", vec!["chrono"], vec!["ropey", "sum_tree", "aho-corasick", "lsp-types", "markdown", "html5ever"], "pub fn date() { let _ = kinu_ui::CalendarDate::from_ymd_opt(2026, 11, 16).unwrap(); }"),
+    ] {
+        let p = project();
+        kinu_cli::init(options(p.path())).unwrap();
+        kinu_cli::add(p.path(), component).unwrap();
+        let manifest = p.path().join("Cargo.toml");
+        let tree = consumer_cargo().args(["tree", "--offline", "--edges", "normal", "--prefix", "none", "--depth", "1", "-p", "kinu_ui", "--manifest-path"]).arg(&manifest).output().unwrap();
+        assert!(tree.status.success(), "{component}: {}", String::from_utf8_lossy(&tree.stderr));
+        let dependencies = String::from_utf8(tree.stdout).unwrap().lines().skip(1).filter_map(|line| line.split_whitespace().next()).map(str::to_owned).collect::<std::collections::BTreeSet<_>>();
+        for name in required { assert!(dependencies.contains(name), "{component} missing {name}: {dependencies:?}"); }
+        for name in forbidden { assert!(!dependencies.contains(name), "{component} pulled unrelated {name}: {dependencies:?}"); }
+        let root = p.path().join("src/lib.rs");
+        fs::write(&root, format!("{}\n{api}\n", fs::read_to_string(&root).unwrap())).unwrap();
+        let output = consumer_cargo().args(["check", "--offline", "--locked", "--lib", "--manifest-path"]).arg(&manifest).output().unwrap();
+        assert!(output.status.success(), "{component} normal consumer: {}", String::from_utf8_lossy(&output.stderr));
+        assert!(!read(p.path(), "Cargo.toml").contains("test-support"));
+    }
+}
+
+#[test]
+fn block_editor_examples_compile_from_physical_copies_with_normal_dependencies() {
+    let project=project();kinu_cli::init(options(project.path())).unwrap();kinu_cli::add(project.path(),"block-editor").unwrap();
+    let manifest=project.path().join("Cargo.toml");
+    let source=fs::read_to_string(&manifest).unwrap();assert!(source.contains("block-editor"));assert!(!source.contains("test-support"));
+    // The Rust example opts into its grammar; installing BlockEditor alone remains syntax-free.
+    let mut example_manifest=source.parse::<toml_edit::DocumentMut>().unwrap();
+    example_manifest["dependencies"]["kinu_ui"]["features"].as_array_mut().unwrap().push("syntax-rust");
+    fs::write(&manifest,example_manifest.to_string()).unwrap();
+    let mut declarations=String::new();
+    for module in ["block_editor","block_editor_compact","block_editor_anatomy"]{
+        let filename=format!("{module}.rs");let original=sdk().join("crates/kinu_gallery/src/components").join(&filename);let target=project.path().join("src").join(&filename);fs::copy(&original,&target).unwrap();assert_eq!(fs::read(original).unwrap(),fs::read(target).unwrap());declarations.push_str(&format!("pub mod {module};\n"));
+    }
+    for (filename,module) in [("block_editor.rs","native_block_editor"),("block_editor_anatomy.rs","native_block_editor_anatomy")]{
+        fs::copy(sdk().join("crates/kinu_gallery/src/previews").join(filename),project.path().join(format!("src/{module}.rs"))).unwrap();declarations.push_str(&format!("pub mod {module};\n"));
+    }
+    let config:Config=toml::from_str(&read(project.path(),"kinu.toml")).unwrap();let lib=project.path().join(config.root);fs::write(&lib,fs::read_to_string(&lib).unwrap()+&declarations).unwrap();
+    let output=consumer_cargo().args(["generate-lockfile","--offline","--manifest-path"]).arg(&manifest).output().unwrap();assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+    let output=consumer_cargo().args(["check","--lib","--offline","--locked","--manifest-path"]).arg(&manifest).output().unwrap();assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
 }

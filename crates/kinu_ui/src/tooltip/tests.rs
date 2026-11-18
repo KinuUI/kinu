@@ -1330,7 +1330,9 @@ fn closed_owner_redraw_during_hover_delay_preserves_the_pending_request(cx: &mut
     assert!(open, "A closed owner's redraw must preserve its pending hover request: {:?}", probe(cx));
 }
 
+#[cfg(feature = "editor")]
 struct EditorDiagnosticDelayProbe { state: Entity<crate::EditorState> }
+#[cfg(feature = "editor")]
 impl Render for EditorDiagnosticDelayProbe {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         crate::Editor::new(&self.state).w(px(400.)).h(px(180.)).text_size(px(14.)).line_height(px(20.))
@@ -1338,6 +1340,7 @@ impl Render for EditorDiagnosticDelayProbe {
                 .w(px(180.)).h(px(40.)).child(diagnostic.message.clone()))
     }
 }
+#[cfg(feature = "editor")]
 #[gpui::test]
 fn editor_diagnostic_delay_uses_the_same_pending_condition_contract(cx: &mut TestAppContext) {
     use gpui::{EntityInputHandler as _, Focusable as _};

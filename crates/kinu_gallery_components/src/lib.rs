@@ -569,7 +569,7 @@ mod source_contract {
                 .iter()
                 .filter(|(_, kind, path, _)| kind.is_some() && !path.starts_with("utils/"))
                 .count(),
-            62 // The 61 displayed components and the shared icon module.
+            63 // The 62 displayed components and the shared icon module.
         );
         let utilities = sources.iter().filter_map(|(_, public, path, _)| {
             public.filter(|_| path.starts_with("utils/")).map(|name| (name, *path))
@@ -1022,6 +1022,13 @@ pub mod tree_disabled;
 pub mod tree_long;
 #[path = "../../kinu_gallery/src/components/tree_context_menu.rs"]
 pub mod tree_context_menu;
+
+#[path = "../../kinu_gallery/src/components/block_editor.rs"]
+pub mod block_editor;
+#[path = "../../kinu_gallery/src/components/block_editor_compact.rs"]
+pub mod block_editor_compact;
+#[path = "../../kinu_gallery/src/components/block_editor_anatomy.rs"]
+pub mod block_editor_anatomy;
 
 #[path = "../../kinu_gallery/src/components/dock.rs"]
 pub mod dock;

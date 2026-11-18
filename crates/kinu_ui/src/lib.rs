@@ -1,16 +1,27 @@
 //! Presentation-independent controls for Kinu applications.
+#[cfg(feature = "text-view")]
 pub mod text_view;
+#[cfg(feature = "text-view")]
 pub use text_view::{TextView,TextViewState,TextViewAppearance,TextViewTextAppearance,TextViewDocument,TextViewFormat,TextViewAlignment,TextViewNode,TextViewNodeKind,TextViewLink,TextViewParseError};
 mod tree;
 pub use tree::{Tree, TreeState, TreeItem, TreeEntry, TreeRowFacts, TreeVisibleRow, TreeListFacts, TreeEvent, TreeError};
 
 #[cfg(feature = "syntax")]
 pub mod syntax;
+pub mod document_host;
 mod code_block;
 pub use code_block::{CodeBlock, CodeBlockState, CodeBlockFacts, CodeBlockLineVariant};
+#[cfg(feature = "editor-core")]
 pub mod editor_core;
+#[cfg(feature = "block-editor")]
+pub mod block_editor;
+#[cfg(feature = "editor")]
 mod editor;
+#[cfg(feature = "editor")]
+pub use editor::{BoundEditorState, EditorBindingError, EditorDocumentHost, EditorSession, EditorSourceCommand};
+#[cfg(feature = "editor")]
 pub use editor::{Editor, EditorState, EditorAppearance, EditorEvent, EditorTabSize, EditorSearchState, EditorSearchError, EditorSearchPart, EditorFoldRange, EditorFoldIndicatorState, EditorFoldIndicatorRenderer, EditorTextDecoration, EditorDecorationCollection, EditorAnnotationError, EditorDiagnostic, EditorDiagnosticSeverity, EditorDiagnosticColors, EditorDiagnosticHover, EditorCompletionProvider, EditorCompletionState, EditorDefinitionProvider, EditorHoverProvider, EditorHoverState, EditorLanguageProviders, EditorProviderEvent, EditorProviderFailure, EditorProviderRequest, EditorAffordanceAppearance, EditorContextMenu, EditorContextMenuCapabilities, EditorCodeActionProvider, EditorCodeActionItem, EditorCodeActionState, EditorSemanticTokensProvider, EditorSemanticToken, EditorDocumentColorsProvider, EditorDocumentColor};
+#[cfg(feature = "editor")]
 pub use editor::protocol as editor_protocol;
 pub mod table;
 pub use table::{DataTable, Table, TableColumn, TableColumnWidth, TableRow, TableEmpty, TableAppearance, TableFacts, TableRowFacts, TablePresentation};
@@ -71,7 +82,7 @@ mod color_picker;
 pub use color_picker::{ColorFormat, ColorPickerError, ColorPickerValue, ColorPicker, ColorPickerChange, ColorPickerChangeReason, ColorPickerChannel, ColorPickerSwatch, ColorPickerSwatchItem, ColorPickerPresentation, ColorPlaneFacts, ColorPlanePresentation};
 mod command;
 pub use command::{CommandDialogShortcut, CommandDialogShortcutError, CommandTab, CommandTabs, CommandTabFacts, CommandHeaderFacts, CommandEnvironment};
-pub use command::{Command, CommandAppearance, CommandItem, CommandNavigation,
+pub use command::{CommandInputHost,CommandInputAction,Command, CommandAppearance, CommandItem, CommandNavigation,
     CommandSearch, CommandSuggestions, CommandBoundaryPolicy, CommandEscapePolicy, CommandPointerPolicy,
     CommandInputFacts, CommandRowFacts, CommandListRow, CommandListFacts, CommandFooterFacts,
     CommandFrameFacts, CommandPartsPresentation, CommandRevealPolicy, CommandListLayout, CommandListState};
@@ -148,10 +159,15 @@ pub use input::{
     InputGroupAddonKind, InputGroupAddonAlign, InputGroupState, InputGroupControlAppearance,
     InputGroupAppearance,
 };
+#[cfg(feature = "calendar")]
 mod calendar;
+#[cfg(feature = "calendar")]
 pub use chrono::Datelike;
+#[cfg(feature = "calendar")]
 pub use calendar::{Calendar, CalendarAppearance, CalendarChangeReason, CalendarDate, CalendarDayState, CalendarNavigation, CalendarRange, CalendarValue, CalendarWeekday, CalendarCaptionLayout, CalendarHeaderLayout, CalendarDayDetail, CalendarDayContentFacts, CalendarOrientation, CalendarPresentation, CalendarVisualFacts, CalendarDayVisual, CalendarNavigationVisual, CalendarMonthMotion, CalendarMonthCompletion, CalendarCaptionFrame, CalendarGridFrame, CalendarMonthSize, CalendarHeaderPresentation, CalendarStripFrame, CalendarStripVisual, CalendarHeaderFacts};
+#[cfg(feature = "calendar")]
 mod date_picker;
+#[cfg(feature = "calendar")]
 pub use date_picker::{
     DatePicker, DatePickerPreset, DatePickerOpenChangeReason, DatePickerSelectionBehavior,
     DatePickerTimeValue, DatePickerTimePart, DatePickerLayout,

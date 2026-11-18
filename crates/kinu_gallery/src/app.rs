@@ -33,6 +33,7 @@ enum GalleryPage {
     Editor,
     Tree,
     TextView,
+    BlockEditor,
     Field,
     Fieldset,
     Form,
@@ -70,6 +71,7 @@ enum GalleryPage {
     ComponentEditor,
     ComponentTree,
     ComponentTextView,
+    ComponentBlockEditor,
     ComponentCombobox,
     ComponentCommand,
     ComponentRadioGroup,
@@ -125,7 +127,7 @@ enum GalleryPage {
     Rendering,
 }
 impl GalleryPage {
-    const COMPONENTS: [Self; 40] = [
+    const COMPONENTS: [Self; 41] = [
         Self::Accordion,
         Self::AlertDialog,
         Self::Avatar,
@@ -142,6 +144,7 @@ impl GalleryPage {
         Self::Editor,
         Self::Tree,
         Self::TextView,
+        Self::BlockEditor,
         Self::Field,
         Self::Fieldset,
         Self::Form,
@@ -203,6 +206,7 @@ impl GalleryPage {
             Self::Dock => "Dock",
             Self::Tree => "Tree",
             Self::TextView | Self::ComponentTextView => "Text View",
+            Self::BlockEditor | Self::ComponentBlockEditor => "Block Editor",
             Self::Field => "Field",
             Self::Fieldset => "Fieldset",
             Self::Form => "Form",
@@ -302,6 +306,7 @@ impl GalleryPage {
             | Self::ComponentEditor
             | Self::ComponentTree
             | Self::ComponentTextView
+            | Self::ComponentBlockEditor
             | Self::ComponentCombobox
             | Self::ComponentCommand
             | Self::ComponentRadioGroup
@@ -369,6 +374,7 @@ impl GalleryPage {
             | Self::ComponentEditor
             | Self::ComponentTree
             | Self::ComponentTextView
+            | Self::ComponentBlockEditor
             | Self::ComponentCombobox
             | Self::ComponentCommand
             | Self::ComponentRadioGroup
@@ -462,6 +468,7 @@ impl GalleryLayer {
                 GalleryPage::ComponentEditor,
                 GalleryPage::ComponentTree,
                 GalleryPage::ComponentTextView,
+                GalleryPage::ComponentBlockEditor,
                 GalleryPage::ComponentCombobox,
                 GalleryPage::ComponentCommand,
                 GalleryPage::ComponentRadioGroup,
@@ -797,6 +804,7 @@ impl GalleryPage {
             Self::ComponentEditor => Some(components::editor_docs()),
             Self::ComponentTree => Some(components::tree_docs()),
             Self::ComponentTextView => Some(components::text_view_docs()),
+            Self::ComponentBlockEditor => Some(components::block_editor_docs()),
             Self::ComponentCombobox => Some(components::combobox_docs()),
             Self::ComponentCommand => Some(components::command_docs()),
             Self::ComponentRadioGroup => Some(components::radio_group_docs()),
@@ -1555,6 +1563,13 @@ impl GalleryPage {
                     },
                 ],
                 example: None,
+            }),
+            Self::BlockEditor => Some(&ComponentDocs {
+                installation: Some("cargo kinu add block-editor"), manual: None,
+                summary: "Edit structured Markdown through a shared document session.",
+                guidelines: &["Retain the session and state between renders. Save the canonical source snapshot."],
+                anatomy: include_str!("previews/block_editor_anatomy.rs"), api: &[], example: None,
+                previews: &[PreviewDefinition { frame: PreviewFrame::Standard, id: "main-preview", title: "Default", description: "", max_width: 640., source: include_str!("previews/block_editor.rs"), create: |window,cx| window.use_keyed_state("primitive-block-editor",cx,|window,cx|crate::previews::block_editor::BasicBlockEditor::new(window,cx)).into() }],
             }),
             Self::TextView => Some(&ComponentDocs {
                 installation: Some(PRIMITIVE_INSTALLATION), manual: None,
@@ -7044,7 +7059,7 @@ mod gallery_tests {
     #[test]
     fn component_catalog_has_one_public_implementation_per_name() {
         let pages = GalleryLayer::Components.pages();
-        assert_eq!(pages.len(), 61);
+        assert_eq!(pages.len(), 62);
         let mut names = std::collections::HashSet::new();
         for page in &pages {
             assert_eq!(page.navigation_group(), "Components");

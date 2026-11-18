@@ -42,7 +42,11 @@ fn visibility_animation(
     }
 }
 
-fn thumb_style(state: &ScrollAreaScrollbarState, overlay: Hsla, radius: f32) -> StyleRefinement {
+/// Placement of the visible thumb inside the shared edge hit target.
+#[derive(Clone, Copy)]
+pub enum ScrollbarPlacement { Inset, Edge }
+
+fn thumb_style(state: &ScrollAreaScrollbarState, overlay: Hsla, radius: f32, placement: ScrollbarPlacement) -> StyleRefinement {
     let dragging = state.area.dragging == Some(state.orientation);
     let opacity = if dragging {
         0.16
@@ -56,20 +60,26 @@ fn thumb_style(state: &ScrollAreaScrollbarState, overlay: Hsla, radius: f32) -> 
         .relative()
         .bg(overlay.opacity(opacity))
         .rounded(px(radius));
+    let offset = match placement { ScrollbarPlacement::Inset => -2., ScrollbarPlacement::Edge => (10. - thickness) / 2. };
     match state.orientation {
-        Axis::Vertical => style.w(px(thickness)).translate_x(px(-2.)),
-        Axis::Horizontal => style.h(px(thickness)).translate_y(px(-2.)),
+        Axis::Vertical => style.w(px(thickness)).translate_x(px(offset)),
+        Axis::Horizontal => style.h(px(thickness)).translate_y(px(offset)),
     }
 }
 
 /// Shares scrollbar appearance with an existing native scrolling viewport.
 pub fn scrollbar(orientation: Axis, tokens: ComponentTheme, scheme: ThemeScheme) -> ScrollAreaScrollbar {
+    scrollbar_with_placement(orientation, tokens, scheme, ScrollbarPlacement::Inset)
+}
+
+/// Preserves the shared scrollbar interaction and motion with explicit thumb placement.
+pub fn scrollbar_with_placement(orientation: Axis, tokens: ComponentTheme, scheme: ThemeScheme, placement: ScrollbarPlacement) -> ScrollAreaScrollbar {
     let overlay = gpui::Hsla::from((tokens.extras(scheme)).overlay);
     let radius = tokens.shape.radii(&tokens).item;
     let timing = tokens.settings.timings;
     let animations = tokens.motion.animations;
     let thumb = ScrollAreaThumb::new()
-        .state_style(move |state| thumb_style(state, overlay, radius))
+        .state_style(move |state| thumb_style(state, overlay, radius, placement))
         .transition(StyleTransition::new(
             Animation::new(Duration::from_millis(animations.scrollbar_enter.duration_ms))
                 .with_easing(tokens.motion.curves.in_out.curve()),

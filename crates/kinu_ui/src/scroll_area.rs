@@ -937,7 +937,7 @@ impl Runtime {
         });
     }
 }
-fn reveal_delta(
+pub(crate) fn reveal_delta(
     start: Pixels,
     end: Pixels,
     viewport_start: Pixels,
@@ -5549,4 +5549,10 @@ mod list_scroll_adapter_tests {
         draw(cx);
         assert!(!view.read_with(cx, |view, _| view.observed.get().unwrap().area.scrolling_y));
     }
+}
+
+/// Shared pointer-driven selection and block-drag scrolling velocity.
+pub(crate) fn pointer_scroll_delta(position: gpui::Pixels, start: gpui::Pixels, end: gpui::Pixels, elapsed: f32) -> gpui::Pixels {
+    let distance=if position<start {position-start} else if position>end {position-end} else {gpui::px(0.)};
+    gpui::px((f32::from(distance)*12.).clamp(-1200.,1200.)*elapsed.min(0.05))
 }

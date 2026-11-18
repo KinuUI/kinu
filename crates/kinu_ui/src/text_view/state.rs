@@ -23,6 +23,8 @@ pub struct TextViewState {
     pub(super) focus: FocusHandle,
     pub(super) regions: Rc<RefCell<Vec<ReadOnlyTextRegion>>>,
     pub(super) list: ListState,
+    pub(super) rows: Arc<[super::view::DocumentRow]>,
+    pub(super) measure_block: Option<usize>,
     pub(super) list_height_hint: Option<gpui::Pixels>,
     pub(super) cache: HashMap<usize,NodeCache>,
     pub(super) revision: u64,
@@ -42,10 +44,16 @@ impl TextViewState {
         let document=Arc::new(TextViewDocument::parse("",format).expect("An empty document is valid"));
         let mut state=Self{source:String::new(),format,document:Ok(document),selection:Buffer::new("".into()),selecting:false,drag_selection:None,drag_position:None,viewport_geometry:None,drag_frame:None,
             pressed_link:None,hovered_link:None,link_regions:Rc::default(),focus:cx.focus_handle(),regions:Rc::default(),list:ListState::new(0,ListAlignment::Top,px(200.)),
-            cache:HashMap::new(),revision:0,task:None,list_height_hint:None,
+            rows:Arc::from([]),cache:HashMap::new(),measure_block:None,revision:0,task:None,list_height_hint:None,
             #[cfg(feature="syntax")] languages:None,
         };
         state.set_text(source,cx);state
+    }
+    /// Installs an already parsed immutable document without a second parse or
+    /// an asynchronous revision gap. Read-only callers retain their existing API.
+    pub fn set_document(&mut self,document:Arc<TextViewDocument>,cx:&mut Context<Self>){
+        self.revision+=1;self.task=None;self.source=document.source().to_string();self.format=document.format();
+        let mut keys=HashSet::new();collect_keys(document.root(),&mut keys);self.apply(Ok((document,keys)),cx);
     }
     pub fn source(&self)->&str{&self.source}
     pub fn document(&self)->Result<&TextViewDocument,&TextViewParseError>{self.document.as_ref().map(AsRef::as_ref)}
@@ -53,6 +61,14 @@ impl TextViewState {
     pub fn selected_text(&self)->&str{&self.selection.text[self.selection.range()]}
     pub fn parsing(&self)->bool{self.task.is_some()}
     pub fn scroll_handle(&self)->&ListState{&self.list}
+    pub(crate) fn row_for_source(&self, source: &Range<usize>) -> Option<usize> {
+        self.rows.iter().position(|row| row.source().is_some_and(|range| range.start <= source.start && source.end <= range.end))
+    }
+    pub(crate) fn measure_source(&mut self, source: &Range<usize>, cx: &mut Context<Self>) {
+        self.measure_block = self.row_for_source(source);
+        cx.notify();
+    }
+
     /// Replacement and append never parse during rendering.
     pub fn set_text(&mut self,source:impl Into<SharedString>,cx:&mut Context<Self>){
         let source=source.into();if self.source==source.as_ref(){return;}
@@ -87,16 +103,16 @@ impl TextViewState {
     fn apply(&mut self,result:Result<(Arc<TextViewDocument>,HashSet<usize>),TextViewParseError>,cx:&mut Context<Self>){
         match result {
             Ok((document,keys))=>{
-                let previous=self.document.as_ref().ok();
-                let stable=previous.map_or(0,|previous|previous.blocks().iter().zip(document.blocks()).take_while(|(left,right)|Arc::ptr_eq(left,right)).count());
-                let old_count=previous.map_or(0,|previous|previous.blocks().len());
-                self.list.splice(stable..old_count,document.blocks().len()-stable);
+                let rows = super::view::document_rows(&document);
+                let stable = self.rows.iter().zip(&rows).take_while(|(left,right)| left.same_identity(right)).count();
+                self.list.splice(stable..self.rows.len(), rows.len()-stable);
+                self.rows = rows.into();
                 let preserved=document.text().starts_with(self.selection.text.as_ref());
                 let text:SharedString=document.text().to_string().into();
                 self.selection=if preserved{self.selection.with_appended_text(text)}else{Buffer::new(text)};
                 self.cache.retain(|key,_|keys.contains(key));self.regions.borrow_mut().clear();self.link_regions.borrow_mut().clear();self.document=Ok(document);
             }
-            Err(error)=>{self.document=Err(error);self.cache.clear();self.regions.borrow_mut().clear();self.list.reset(0);self.list_height_hint=None;self.selection=Buffer::new("".into());self.selecting=false;}
+            Err(error)=>{self.document=Err(error);self.cache.clear();self.regions.borrow_mut().clear();self.list.reset(0);self.rows=Arc::from([]);self.list_height_hint=None;self.selection=Buffer::new("".into());self.selecting=false;}
         }
         cx.notify();
     }

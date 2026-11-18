@@ -4,4 +4,4 @@ mod state;
 mod view;
 pub use document::{TextViewAlignment, TextViewDocument, TextViewFormat, TextViewLink, TextViewNode, TextViewNodeKind, TextViewParseError};
 pub use state::TextViewState;
-pub use view::{TextView,TextViewAppearance,TextViewTextAppearance};
+pub use view::{ListMarkerStyle,TextView,TextViewAppearance,TextViewTextAppearance,TaskToggle};

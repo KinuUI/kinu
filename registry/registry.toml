@@ -1017,6 +1017,14 @@ imports = []
 bindings = []
 
 [[items.files]]
+source = "assets/icons/grip-vertical.svg"
+target = "ui"
+destination = "assets/icons/grip-vertical.svg"
+kind = "asset"
+imports = []
+bindings = []
+
+[[items.files]]
 source = "assets/icons/ellipsis-vertical.svg"
 target = "ui"
 destination = "assets/icons/ellipsis-vertical.svg"
@@ -1384,18 +1392,20 @@ bindings = []
 
 [[items]]
 name = "component-text-view"
+kinu_ui_features = ["text-view"]
 required_theme_tokens = []
 registry_dependencies = ["theme", "component-code-block", "component-table", "component-separator", "component-checkbox", "component-foundation", "utility-scroll-fade", "component-scroll-area"]
 [[items.files]]
 source = "text_view.rs"
 target = "ui"
 destination = "components/text_view.rs"
-imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::code_block::CodeBlock;", target = "ui" }, { statement = "use crate::ui::checkbox::Checkbox;", target = "ui" }, { statement = "use crate::ui::separator::Separator;", target = "ui" }, { statement = "use crate::ui::table::table_with_tokens;", target = "ui" }, { statement = "use crate::ui::scroll_area::scrollbar;", target = "ui" }, { statement = "use crate::ui::utils::scroll_fade::scroll_fade;", target = "ui" }, { statement = "use crate::ui::utils::presentation::{ComponentTheme, ControlSize, FontWeightStyle, TextRole, ThemeScheme};", target = "ui" }]
+imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::code_block::CodeBlock;", target = "ui" }, { statement = "use crate::ui::checkbox::Checkbox;", target = "ui" }, { statement = "use crate::ui::separator::Separator;", target = "ui" }, { statement = "use crate::ui::table::table_with_tokens;", target = "ui" }, { statement = "use crate::ui::scroll_area::{scrollbar_with_placement, ScrollbarPlacement};", target = "ui" }, { statement = "use crate::ui::utils::scroll_fade::scroll_fade;", target = "ui" }, { statement = "use crate::ui::utils::presentation::{ComponentTheme, ControlSize, FontWeightStyle, TextRole, ThemeScheme};", target = "ui" }]
 kind = "rust"
 bindings = []
 
 [[items]]
 name = "component-editor"
+kinu_ui_features = ["editor"]
 required_theme_tokens = []
 registry_dependencies = ["theme", "component-foundation", "component-context-menu", "icon"]
 [[items.files]]
@@ -1492,6 +1502,7 @@ bindings = []
 
 [[items]]
 name = "component-calendar"
+kinu_ui_features = ["calendar"]
 required_theme_tokens = []
 registry_dependencies = ["component-foundation", "component-tooltip", "icon"]
 [[items.files]]
@@ -1504,6 +1515,7 @@ bindings = []
 
 [[items]]
 name = "component-date-picker"
+kinu_ui_features = ["calendar"]
 required_theme_tokens = []
 registry_dependencies = ["component-calendar", "component-selection", "component-combobox", "icon"]
 [[items.files]]
@@ -2015,5 +2027,18 @@ source = "tree.rs"
 target = "ui"
 destination = "components/tree.rs"
 imports = [{ statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::icon::{Icon, IconName};", target = "ui" }, { statement = "use crate::ui::scroll_area::scrollbar;", target = "ui" }, { statement = "use crate::ui::utils::selection::choice_label;", target = "ui" }, { statement = "use crate::ui::utils::hover::{HoverMotion, HoverHighlight, HoverAxis, HoverItem, HoverTarget, HoverOverlayTarget, HoverSnapshot, nearest_enabled};", target = "ui" }, { statement = "use crate::ui::utils::presentation::{ComponentTheme, ControlSize, Shape, ThemeScheme};", target = "ui" }]
+kind = "rust"
+bindings = []
+
+[[items]]
+name = "component-block-editor"
+kinu_ui_features = ["block-editor"]
+required_theme_tokens = []
+registry_dependencies = ["theme", "component-text-view", "component-foundation", "component-command", "component-button", "icon"]
+[[items.files]]
+source = "block_editor.rs"
+target = "ui"
+destination = "components/block_editor.rs"
+imports = [{ statement = "use crate::ui::scroll_area::ScrollbarPlacement;", target = "ui" }, { statement = "use crate::theme::Theme;", target = "theme" }, { statement = "use crate::ui::text_view::TextView;", target = "ui" }, { statement = "use crate::ui::utils::presentation::{ComponentTheme, ControlSize, SurfaceLevel, TextRole};", target = "ui" }, { statement = "use crate::ui::button::{Button, ButtonVariant};", target = "ui" }, { statement = "use crate::ui::icon::{Icon, IconName};", target = "ui" }, { statement = "use crate::ui::command::{CommandStyle, command, command_item};", target = "ui" }]
 kind = "rust"
 bindings = []

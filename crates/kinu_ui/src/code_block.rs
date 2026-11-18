@@ -1,5 +1,5 @@
 //! Read-only code presentation using GPUI text layout and the common scroll owner.
-use gpui::{prelude::*, App, ClipboardItem, Context, Div, ElementContextScope, Entity, FocusHandle, Focusable, Global, HighlightStyle, Hsla, IntoElement, KeyBinding, MouseButton, Pixels, Point, Refineable, Render, RenderOnce, ScrollHandle, SharedString, StyleRefinement, StyledText, Task, TextLayout, Window, div, px};
+use gpui::{prelude::*, App, ClipboardItem, Context, Div, ElementContextScope, Entity, FocusHandle, Focusable, Global, HighlightStyle, Hsla, IntoElement, KeyBinding, MouseButton, Pixels, Point, Refineable, Render, RenderOnce, ScrollHandle, SharedString, StyleRefinement, StyledText, Task, Window, div, px};
 use std::{cell::RefCell, ops::Range, rc::Rc, time::Duration};
 use crate::{ScrollAreaAxes, ScrollAreaScrollbar, ScrollFade};
 use crate::scroll_area::ScrollViewport;
@@ -179,7 +179,9 @@ impl Render for CodeBlockState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let config = window.element_context::<Presentation>().cloned().unwrap_or_else(|| Presentation { first: 1, ..Default::default() });
         let document_scope=window.element_context::<ReadOnlyTextScope>().cloned();
-        let selected=document_scope.as_ref().map_or_else(||self.selection.range(),|scope|scope.local_selection(self.source.len()));
+        let editable_scope=window.element_context::<crate::document_host::DocumentLeafHost>().cloned();
+        if let Some(host)=&editable_scope{host.clear();}
+        let selected=if editable_scope.is_some(){0..0}else{document_scope.as_ref().map_or_else(||self.selection.range(),|scope|scope.local_selection(self.source.len()))};
         let facts = CodeBlockFacts { copied: self.copied, hovered: self.hovered, focused: self.scope_focus.contains_focused(window, cx) };
         self.geometry.borrow_mut().clear();
         let started = cx.entity().downgrade();
@@ -193,23 +195,26 @@ impl Render for CodeBlockState {
         let digits = (config.first + self.lines.len().saturating_sub(1)).to_string();
         let selection = config.selection.unwrap_or_else(|| window.text_style().color.opacity(0.25));
         if !config.numbers && config.variants.is_empty() && self.captures.is_empty() {
-            let range = 0..self.display.len();
+            let display=if editable_scope.is_some(){self.source.clone()}else{self.display.clone()};
+            let range = 0..display.len();
             let highlights = line_highlights(&range, &[], None, &selected, selection);
-            let text = StyledText::new(self.display.clone()).with_highlights(highlights);
+            let text = StyledText::new(display).with_highlights(highlights);
             let layout = text.layout().clone(); let geometry = self.geometry.clone();
             let mut body = div().min_w_0().child(text);
             if !config.wrap { body = body.whitespace_nowrap(); }
             body.style().refine(&config.row);
-            let scope=document_scope.clone();
+            let scope=document_scope.clone();let editable=editable_scope.clone();
             rows = rows.child(body.on_prepainted(move |bounds, window, _| {
+                if let Some(host)=&editable{host.register_plain(range.clone(),&layout,bounds,window);}
                 let region=ReadOnlyTextRegion::plain(range.clone(),layout.clone(),bounds,window);
                 if let Some(scope)=&scope{scope.register(region.clone(),window);}
                 geometry.borrow_mut().push(region);
             }));
         } else {
             self.ensure_row_text();
-        for (index, range) in self.lines.iter().enumerate() {
-            let value = self.line_text[index].clone();
+        let hosted_lines=editable_scope.as_ref().map(|_|{let mut start=0;self.source.split('\n').map(|line|{let range=start..start+line.len();start+=line.len()+1;range}).collect::<Vec<_>>()});
+        for (index, range) in hosted_lines.as_ref().map_or(self.lines.as_slice(),|lines|lines.as_slice()).iter().enumerate() {
+            let value = if editable_scope.is_some(){self.source[range.clone()].to_owned().into()}else{self.line_text[index].clone()};
             let highlights = line_highlights(range, self.captures.get(index).map_or(&[], Vec::as_slice), config.resolver.as_ref(), &selected, selection);
             let text = StyledText::new(value).with_highlights(highlights);
             let layout = text.layout().clone(); let geometry = self.geometry.clone(); let range = range.clone();
@@ -233,8 +238,9 @@ impl Render for CodeBlockState {
                     .child(div().absolute().right_0().top_0().child((config.first + index).to_string()));
                 number.style().refine(&config.gutter); row = row.child(number);
             }
-            let scope=document_scope.clone();
+            let scope=document_scope.clone();let editable=editable_scope.clone();
             rows = rows.child(row.child(body).on_prepainted(move |bounds, window, _| {
+                if let Some(host)=&editable{host.register_plain(range.clone(),&layout,bounds,window);}
                 let region=ReadOnlyTextRegion::plain(range.clone(),layout.clone(),bounds,window);
                 if let Some(scope)=&scope{scope.register(region.clone(),window);}
                 geometry.borrow_mut().push(region);
@@ -285,6 +291,7 @@ impl Render for CodeBlockState {
         root = root.child(crate::live_region::LiveRegion(div().id("copy-status").role(gpui::Role::Status).aria_label(if self.copied { "Copied" } else { "" }).absolute().size(px(0.)).overflow_hidden(), gpui::accesskit::Live::Polite));
         if let Some(header) = config.header { root = root.child(header(facts, window, cx)); }
         root = root.child(area);
+        if let Some(host)=editable_scope{root=root.child(gpui::canvas(|_,_,_|(),move|_,(),window,_|host.paint(window)).absolute().size_full());}
         if let Some(actions) = config.actions { root = root.child(actions(facts, window, cx)); }
         if let Some(footer) = config.footer { root = root.child(footer(facts, window, cx)); }
         root

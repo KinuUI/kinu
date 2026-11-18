@@ -58,6 +58,22 @@ struct Fragment {
     text_origin: Point<Pixels>, bounds: Bounds<Pixels>,
     corners: Corners<Pixels>,
 }
+/// The visual side of a caret shared by two lines at a soft wrap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RichTextAffinity {
+    /// The end of the preceding visual line.
+    Upstream,
+    /// The beginning of the following visual line.
+    Downstream,
+}
+/// A rendered UTF-8 byte position including its soft-wrap side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RichTextCaret {
+    /// UTF-8 byte offset in the shaped text.
+    pub index: usize,
+    /// Preferred line when the byte offset is shared by a soft wrap.
+    pub affinity: RichTextAffinity,
+}
 /// A measured line exposes its common baseline and source-byte range.
 #[derive(Clone, Debug)]
 pub struct RichTextLine {
@@ -208,6 +224,29 @@ impl RichTextLayout {
         self.fragments[line.fragments.clone()].iter().find(|fragment|fragment.range.start<=index&&index<=fragment.range.end)
             .map(|fragment|fragment.text_origin+point(fragment.shaped.x_for_index(index-fragment.range.start),px(0.)))
             .or(Some(line.bounds.origin))
+    }
+    /// Hit-tests the actual line and keeps its side at a shared wrap boundary.
+    pub fn caret_for_position(&self, position: Point<Pixels>) -> RichTextCaret {
+        let index = self.index_for_position(position);
+        let line = self.lines.get(self.lines.partition_point(|line| line.bounds.bottom() <= position.y).min(self.lines.len().saturating_sub(1)));
+        let affinity = if line.is_some_and(|line| line.range.start < index && line.range.end == index) { RichTextAffinity::Upstream } else { RichTextAffinity::Downstream };
+        RichTextCaret { index, affinity }
+    }
+    /// A caret box from the same fragments used to paint, with no re-shaping.
+    pub fn bounds_for_caret(&self, caret: RichTextCaret, width: Pixels) -> Option<Bounds<Pixels>> {
+        if caret.index > self.text.len() || !self.text.is_char_boundary(caret.index) || width <= px(0.) { return None; }
+        let eligible = |line: &&RichTextLine| line.range.start <= caret.index && caret.index <= line.range.end;
+        let line = match caret.affinity {
+            RichTextAffinity::Upstream => self.lines.iter().find(eligible),
+            RichTextAffinity::Downstream => self.lines.iter().rev().find(eligible),
+        }?;
+        let fragments = &self.fragments[line.fragments.clone()];
+        let fragment = match caret.affinity {
+            RichTextAffinity::Upstream => fragments.iter().rev().find(|fragment| fragment.range.start < caret.index && caret.index <= fragment.range.end).or_else(|| fragments.first()),
+            RichTextAffinity::Downstream => fragments.iter().find(|fragment| fragment.range.start <= caret.index && caret.index < fragment.range.end).or_else(|| fragments.last()),
+        };
+        let x = fragment.map_or(line.bounds.left(), |fragment| fragment.text_origin.x + fragment.shaped.x_for_index(caret.index.saturating_sub(fragment.range.start)));
+        Some(Bounds::new(point(x, line.bounds.top()), size(width, line.bounds.size.height)))
     }
     /// Returns line boxes covering a source-byte selection in local coordinates.
     pub fn bounds_for_range(&self,range:Range<usize>)->Vec<Bounds<Pixels>> {

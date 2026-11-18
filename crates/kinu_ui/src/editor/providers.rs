@@ -266,6 +266,7 @@ impl EditorState {
         menu.selected = index; cx.notify(); true
     }
     pub fn accept_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Result<bool> {
+        self.synchronize_binding(cx);
         if !self.editable() || self.document.marked().is_some() { return Ok(false); }
         let Some(menu) = self.providers.completion_state.clone() else { return Ok(false); };
         if menu.request.revision != self.revision() || menu.request.language != self.providers.language
@@ -646,6 +647,7 @@ impl EditorState {
     /// Applies a local, unversioned workspace edit in one undo transaction.
     /// Cross-document, resource and versioned changes are delegated intact.
     pub fn perform_code_action(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> gpui::Result<bool> {
+        self.synchronize_binding(cx);
         if !self.editable() || self.document.marked().is_some() { return Ok(false); }
         let Some(state) = self.providers.code_action_state.clone() else { return Ok(false); };
         if state.request.revision != self.revision() { return Ok(false); }

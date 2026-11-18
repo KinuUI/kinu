@@ -151,6 +151,7 @@ impl Read for RopeReader<'_> {
 impl EditorState {
     pub fn search(&self) -> &EditorSearchState { &self.search }
     pub fn set_search_query(&mut self, query: impl Into<String>, case_insensitive: bool, cx: &mut Context<Self>) -> Result<(), EditorSearchError> {
+        self.synchronize_binding(cx);
         let revision = self.revision();
         let result = self.search.configure(query.into(), case_insensitive)
             .and_then(|()| self.search.refresh(self.document.text(), revision));
@@ -182,18 +183,21 @@ impl EditorState {
         cx.notify();
     }
     pub fn next_search_match(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Range<usize>> {
+        self.synchronize_binding(cx);
         if self.disabled || self.document.marked().is_some() { return None; }
         let range = self.search.advance()?;
         self.select_search_range(range.clone(), window, cx);
         Some(range)
     }
     pub fn previous_search_match(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Range<usize>> {
+        self.synchronize_binding(cx);
         if self.disabled || self.document.marked().is_some() { return None; }
         let range = self.search.retreat()?;
         self.select_search_range(range.clone(), window, cx);
         Some(range)
     }
     pub fn replace_current_search_match(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.synchronize_binding(cx);
         if !self.editable() || self.document.marked().is_some() { return false; }
         let Some(range) = self.search.current_match() else { return false; };
         let end = range.start + self.search.replacement.len();
@@ -205,6 +209,7 @@ impl EditorState {
         true
     }
     pub fn replace_all_search_matches(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        self.synchronize_binding(cx);
         if !self.editable() || self.document.marked().is_some() { return 0; }
         let ranges = self.search.matches.clone();
         if ranges.is_empty() { return 0; }

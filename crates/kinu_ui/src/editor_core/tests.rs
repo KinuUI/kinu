@@ -3,6 +3,120 @@ use super::EditorCore as Document;
 use unicode_segmentation::UnicodeSegmentation;
 
 #[test]
+fn source_read_projection_shares_metadata_without_copying_history() {
+    let mut core = EditorCore::new("");
+    core.insert_text_utf16(None, "e\u{301}🙂\nnext");
+    let snapshot = core.snapshot().for_view(Selection { anchor: 1, head: 3 }, Some(0..7)).unwrap();
+    assert!(snapshot.can_undo());
+    let projection = EditorCore::read_projection(&snapshot);
+    assert_eq!(projection.selection(), Selection { anchor: 1, head: 3 });
+    assert_eq!(projection.marked(), Some(0..7));
+    assert_eq!(projection.line_count(), core.line_count());
+    assert_eq!(projection.line_text(1), "next");
+    assert_eq!(projection.rebuilt_rows, 0);
+    assert!(projection.undo.is_empty());
+    assert!(projection.redo.is_empty());
+    assert!(projection.composition.is_none());
+    core.replace(0..1, "x");
+    assert_eq!(snapshot.text().to_string(), "e\u{301}🙂\nnext");
+}
+
+#[test]
+fn view_snapshots_reject_invalid_scalar_positions_without_changing_the_owner() {
+    let core = EditorCore::new("🙂");
+    let snapshot = core.snapshot();
+    assert!(snapshot.for_view(Selection { anchor: 1, head: 4 }, None).is_err());
+    assert!(snapshot.for_view(Selection::default(), Some(0..2)).is_err());
+    assert_eq!(core.selection(), Selection::default());
+    assert_eq!(core.marked(), None);
+    assert_eq!(core.revision(), 0);
+}
+
+#[test]
+fn composition_batches_keep_one_history_identity_and_restore_all_source_edits() {
+    let mut core = EditorCore::new("**a** &amp;");
+    core.set_selection(Selection { anchor: 2, head: 3 });
+    core.apply_composition_transaction(&EditorTransaction {
+        revision: 0, edits: vec![TextEdit { range: 2..3, text: "に".into() },
+            TextEdit { range: 6..11, text: "&".into() }],
+        selection: Some(Selection { anchor: 5, head: 5 }),
+    }, 2..5).unwrap();
+    let id = core.history_state().composition.unwrap();
+    assert_eq!(core.text().to_string(), "**に** &");
+    assert_eq!(core.last_edits().len(), 2);
+    core.apply_composition_transaction(&EditorTransaction {
+        revision: core.revision(), edits: vec![TextEdit { range: 2..5, text: "日本".into() }],
+        selection: Some(Selection { anchor: 8, head: 8 }),
+    }, 2..8).unwrap();
+    assert_eq!(core.history_state().composition, Some(id));
+    core.commit_composition();
+    assert_eq!(core.history_state().undo, vec![id]);
+    core.undo();
+    assert_eq!(core.text().to_string(), "**a** &amp;");
+    assert_eq!(core.selection(), Selection { anchor: 2, head: 3 });
+    assert!(!core.can_undo());
+    core.redo();
+    assert_eq!(core.text().to_string(), "**日本** &");
+}
+
+#[test]
+fn invalid_composition_batch_preserves_pending_text_selection_and_history() {
+    let mut core = EditorCore::new("🙂");
+    core.compose_utf16(Some(0..2), "漢", Some(1..1));
+    let history = core.history_state();
+    let snapshot = core.snapshot();
+    assert!(core.apply_composition_transaction(&EditorTransaction {
+        revision: core.revision(), edits: vec![TextEdit { range: 0..3, text: "🙂".into() }],
+        selection: None,
+    }, 1..2).is_err());
+    assert_eq!(core.text().to_string(), snapshot.text().to_string());
+    assert_eq!(core.marked(), snapshot.marked());
+    assert_eq!(core.selection(), snapshot.selection());
+    assert_eq!(core.history_state(), history);
+}
+
+#[test]
+fn history_identity_survives_merge_undo_redo_and_discards_branches() {
+    let mut core = EditorCore::new("");
+    assert!(core.history_state().undo.is_empty());
+    core.insert_text_utf16(None, "a");
+    let first = core.history_state().undo[0];
+    core.insert_text_utf16(None, "b");
+    assert_eq!(core.history_state().undo, vec![first]);
+    core.replace(2..2, "!");
+    let second = core.history_state().undo[1];
+    assert_ne!(first, second);
+    assert!(core.undo());
+    assert_eq!(core.history_state().redo, vec![second]);
+    assert!(core.redo());
+    assert_eq!(core.history_state().undo, vec![first, second]);
+    core.undo();
+    core.replace(2..2, "?");
+    let branch = core.history_state();
+    assert!(branch.redo.is_empty());
+    assert_ne!(branch.undo[1], second);
+}
+
+#[test]
+fn history_identity_tracks_pending_composition_and_retention() {
+    let mut core = EditorCore::new("");
+    core.compose_utf16(None, "に", None);
+    let id = core.history_state().composition.unwrap();
+    core.compose_utf16(None, "日本", None);
+    assert_eq!(core.history_state().composition, Some(id));
+    core.commit_composition();
+    assert_eq!(core.history_state().undo, vec![id]);
+    assert_eq!(core.history_state().composition, None);
+    core.undo();
+    assert_eq!(core.history_state().redo, vec![id]);
+    for _ in 0..=HISTORY_LIMIT { core.replace(0..0, "x"); }
+    let state = core.history_state();
+    assert_eq!(state.undo.len(), HISTORY_LIMIT);
+    assert!(!state.undo.contains(&id));
+    assert!(state.redo.is_empty());
+}
+
+#[test]
 fn transaction_batch_preserves_original_coordinates_and_one_history_entry() {
     let mut core = EditorCore::new("one\n日本\nthree");
     core.set_selection(Selection { anchor: 4, head: 10 });

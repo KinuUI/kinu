@@ -1,6 +1,6 @@
 use serde::Deserialize;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     path::{Component, Path, PathBuf},
 };
@@ -13,6 +13,8 @@ struct Presets {
 struct Manifest {
     items: Vec<Item>,
 }
+#[derive(Deserialize)]
+struct SdkManifest { features: BTreeMap<String, Vec<String>> }
 #[derive(Deserialize)]
 struct Item {
     files: Vec<Source>,
@@ -35,6 +37,10 @@ fn main() {
         .expect("Registry directory");
     let manifest_path = root.join("registry.toml");
     let presets_path = root.join("generated/presets.json");
+    let sdk_path = root.parent().expect("SDK root").join("crates/kinu_ui/Cargo.toml");
+    println!("cargo:rerun-if-changed={}", sdk_path.display());
+    let sdk: SdkManifest = toml::from_str(&fs::read_to_string(&sdk_path).expect("Kinu UI manifest"))
+        .expect("Parse Kinu UI features");
     println!("cargo:rerun-if-changed={}", manifest_path.display());
     println!("cargo:rerun-if-changed={}", presets_path.display());
     let manifest: Manifest =
@@ -71,6 +77,9 @@ fn main() {
         println!("cargo:rerun-if-changed={}", disk.display());
         bundle.push_str(&format!("({source:?}, include_bytes!({disk:?})),\n"));
     }
+    bundle.push_str("];\n");
+    bundle.push_str("pub(crate) const KINU_UI_FEATURES: &[&str] = &[\n");
+    for feature in sdk.features.keys() { bundle.push_str(&format!("{feature:?},\n")); }
     bundle.push_str("];\n");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
     fs::write(out.join("registry_bundle.rs"), bundle).expect("Write registry bundle");

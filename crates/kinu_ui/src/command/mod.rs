@@ -13,7 +13,53 @@ use gpui::{
     LayoutId, ParentElement, Refineable, RenderOnce, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
 };
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+/// Navigation requests from an external editing surface. Text input stays with its owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandInputAction {
+    Previous,
+    Next,
+    First,
+    Last,
+    Activate,
+}
+type ExternalCommandDispatch = Rc<dyn Fn(CommandInputAction, &mut Window, &mut App) -> bool>;
+/// Connects an application-owned input to a Command result list without mounting another input.
+#[derive(Clone)]
+pub struct CommandInputHost {
+    focus: FocusHandle,
+    owner: SharedString,
+    dispatch: Rc<RefCell<Option<ExternalCommandDispatch>>>,
+}
+impl PartialEq for CommandInputHost {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.dispatch, &other.dispatch)
+    }
+}
+impl CommandInputHost {
+    pub fn new(focus: FocusHandle, owner: impl Into<SharedString>) -> Self {
+        Self {
+            focus,
+            owner: owner.into(),
+            dispatch: Rc::default(),
+        }
+    }
+    pub fn owner_id(&self) -> SharedString {
+        self.owner.clone()
+    }
+    /// Queues a request after the current input owner's update lease is released.
+    /// Returns false when no mounted command accepts the request.
+    pub fn request(&self, action: CommandInputAction, window: &mut Window, cx: &mut App) -> bool {
+        let dispatch = self.dispatch.borrow().clone();
+        dispatch.is_some_and(|dispatch| dispatch(action, window, cx))
+    }
+    pub fn disconnect(&self) {
+        self.dispatch.borrow_mut().take();
+    }
+}
 gpui::actions!(command, [NextCommand, PreviousCommand]);
 struct Bindings;
 impl gpui::Global for Bindings {}
@@ -735,111 +781,122 @@ struct CommandRowRenderer<T: Clone + 'static> {
     disabled: bool,
 }
 impl<T: Clone + 'static> CommandRowRenderer<T> {
-    fn render(&self, item: CommandItem<T>, entry: &Entry<T>, index: usize, count: usize,
-        window: &mut Window, cx: &mut App) -> AnyElement {
+    fn render(
+        &self,
+        item: CommandItem<T>,
+        entry: &Entry<T>,
+        index: usize,
+        count: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
         let state = &self.state;
-            let active = state.read(cx).active.as_ref() == Some(&item.id);
+        let active = state.read(cx).active.as_ref() == Some(&item.id);
 
-            let item_id = item.id.clone();
-            let hover = state.downgrade();
-            let activate = state.downgrade();
-            let value = item.value;
-            let disabled = item.disabled || self.disabled;
-            let facts = (matches!(&item.content, Some(CommandContent::Presented(_)))
-                || item.content.is_none() && self.row.is_some())
-            .then(|| CommandRowFacts {
-                owner: self.owner.clone(),
-                id: item.id.clone(),
-                label: item.label.clone(),
-                description: item.description.clone(),
-                group: item.group.clone(),
-                shortcut: item.shortcut.clone(),
-                highlighted: active,
-                disabled,
-            });
-            let content = match item.content {
-                Some(CommandContent::Static(content)) => content,
-                Some(CommandContent::Presented(render)) => {
-                    div().min_w(gpui::px(0.)).flex_1().child(render(
-                        facts.as_ref().expect("presented row has accepted facts"),
-                        window,
-                        cx,
-                    ))
-                }
-                None => match &self.row {
-                    Some(render) => div().min_w(gpui::px(0.)).flex_1().child(render(
-                        facts.as_ref().expect("presented row has accepted facts"),
-                        window,
-                        cx,
-                    )),
-                    None => div().child(item.label.clone()),
-                },
-            };
-            let mut row = content
-                .id(item.id.clone())
-                .role(Role::ListBoxOption)
-                .accessibility_id(format!("kinu-command-{:?}-{}", state.entity_id(), item.id))
-                .aria_label(item.label)
-                .aria_disabled(disabled)
-                .aria_position_in_set(index + 1)
-                .aria_size_of_set(count)
-                .aria_selected(active)
-                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                    window.prevent_default()
-                })
-                .on_hover(move |over, _, cx| {
-                    if *over && !disabled {
-                        if let Some(state) = hover.upgrade() {
-                            state.update(cx, |state, cx| {
-                                if !state.composing(cx) {
-                                    state.keyboard_origin = false;
-                                    state.reveal = None;
-                                    state.cancel_reveal = true;
-                                    state.active = Some(item_id.clone());
-                                    cx.notify();
-                                }
-                            });
-                        }
-                    }
-                })
-                .on_click(move |_, window, cx| {
-                    if !disabled {
-                        if let Some(state) = activate.upgrade() {
-                            let callback = state.read(cx).activate.clone();
-                            if let Some(callback) = callback {
-                                callback(&value, window, cx);
+        let item_id = item.id.clone();
+        let hover = state.downgrade();
+        let activate = state.downgrade();
+        let value = item.value;
+        let disabled = item.disabled || self.disabled;
+        let facts = (matches!(&item.content, Some(CommandContent::Presented(_)))
+            || item.content.is_none() && self.row.is_some())
+        .then(|| CommandRowFacts {
+            owner: self.owner.clone(),
+            id: item.id.clone(),
+            label: item.label.clone(),
+            description: item.description.clone(),
+            group: item.group.clone(),
+            shortcut: item.shortcut.clone(),
+            highlighted: active,
+            disabled,
+        });
+        let content = match item.content {
+            Some(CommandContent::Static(content)) => content,
+            Some(CommandContent::Presented(render)) => {
+                div().min_w(gpui::px(0.)).flex_1().child(render(
+                    facts.as_ref().expect("presented row has accepted facts"),
+                    window,
+                    cx,
+                ))
+            }
+            None => match &self.row {
+                Some(render) => div().min_w(gpui::px(0.)).flex_1().child(render(
+                    facts.as_ref().expect("presented row has accepted facts"),
+                    window,
+                    cx,
+                )),
+                None => div().child(item.label.clone()),
+            },
+        };
+        let mut row = content
+            .id(item.id.clone())
+            .role(Role::ListBoxOption)
+            .accessibility_id(format!("kinu-command-{:?}-{}", state.entity_id(), item.id))
+            .aria_label(item.label)
+            .aria_disabled(disabled)
+            .aria_position_in_set(index + 1)
+            .aria_size_of_set(count)
+            .aria_selected(active)
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                window.prevent_default()
+            })
+            .on_hover(move |over, _, cx| {
+                if *over && !disabled {
+                    if let Some(state) = hover.upgrade() {
+                        state.update(cx, |state, cx| {
+                            if !state.composing(cx) {
+                                state.keyboard_origin = false;
+                                state.reveal = None;
+                                state.cancel_reveal = true;
+                                state.active = Some(item_id.clone());
+                                cx.notify();
                             }
+                        });
+                    }
+                }
+            })
+            .on_click(move |_, window, cx| {
+                if !disabled {
+                    if let Some(state) = activate.upgrade() {
+                        let callback = state.read(cx).activate.clone();
+                        if let Some(callback) = callback {
+                            callback(&value, window, cx);
                         }
                     }
-                    cx.stop_propagation();
-                });
-            row.style().refine(&self.appearance.row);
-            if active {
-                row.style().refine(&self.appearance.highlighted);
-                row = row.aria_active_descendant_for(self.input_id.clone());
-            }
-            if disabled {
-                row.style().refine(&self.appearance.disabled);
-            }
-            if let Some(shortcut) = item.shortcut {
-                let mut text = match &self.shortcut {
-                    Some(render) => div().child(render(&shortcut, window, cx)),
-                    None => div().child(shortcut),
-                };
-                text.style().refine(&self.appearance.shortcut);
-                row = row.child(text);
-            }
-            let row = match self.appearance.icon_size {
-                Some(size) => {
-                    gpui::ElementContextScope::new(crate::IconSize(size), row).into_any_element()
                 }
-                None => row.into_any_element(),
+                cx.stop_propagation();
+            });
+        row.style().refine(&self.appearance.row);
+        if active {
+            row.style().refine(&self.appearance.highlighted);
+            row = row.aria_active_descendant_for(self.input_id.clone());
+        }
+        if disabled {
+            row.style().refine(&self.appearance.disabled);
+        }
+        if let Some(shortcut) = item.shortcut {
+            let mut text = match &self.shortcut {
+                Some(render) => div().child(render(&shortcut, window, cx)),
+                None => div().child(shortcut),
             };
-            let bounds = entry.bounds.clone().expect("Command row retains measured bounds");
-            MeasuredLayout::new(row, entry.layout.clone()).bounds(bounds).into_any_element()
+            text.style().refine(&self.appearance.shortcut);
+            row = row.child(text);
+        }
+        let row = match self.appearance.icon_size {
+            Some(size) => {
+                gpui::ElementContextScope::new(crate::IconSize(size), row).into_any_element()
+            }
+            None => row.into_any_element(),
+        };
+        let bounds = entry
+            .bounds
+            .clone()
+            .expect("Command row retains measured bounds");
+        MeasuredLayout::new(row, entry.layout.clone())
+            .bounds(bounds)
+            .into_any_element()
     }
 }
-
 
 #[derive(Clone)]
 struct CommandVirtualRow {
@@ -858,37 +915,64 @@ fn command_group_is_distributable(group: &StyleRefinement) -> bool {
     gpui::IsEmpty::is_empty(&remaining)
 }
 
-fn command_virtual_rows<T>(projected: &[ProjectedCommand<T>], appearance: &CommandAppearance,
-    list: &StyleRefinement, empty_query: bool) -> Vec<CommandVirtualRow> {
+fn command_virtual_rows<T>(
+    projected: &[ProjectedCommand<T>],
+    appearance: &CommandAppearance,
+    list: &StyleRefinement,
+    empty_query: bool,
+) -> Vec<CommandVirtualRow> {
     let mut list_style = gpui::Style::default();
     list_style.refine(list);
     let list_gap = list_style.gap.height;
     let mut group_style = gpui::Style::default();
     group_style.refine(&appearance.group);
     let group_gap = group_style.gap.height;
-    projected.iter().enumerate().map(|(index, row)| {
-        let first = index == 0 || projected[index - 1].section != row.section;
-        let last = index + 1 == projected.len() || projected[index + 1].section != row.section;
-        let prefix = (first && index != 0).then_some((list_gap, empty_query));
-        let group = row.heading.as_ref().map(|_| {
-            let mut style = appearance.group.clone();
-            if !first { style.padding.top = Some(gpui::px(0.).into()); }
-            if !last { style.padding.bottom = Some(group_gap.into()); }
-            style
-        });
-        CommandVirtualRow { prefix, heading: first.then(|| row.heading.clone()).flatten(), group }
-    }).collect()
+    projected
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let first = index == 0 || projected[index - 1].section != row.section;
+            let last = index + 1 == projected.len() || projected[index + 1].section != row.section;
+            let prefix = (first && index != 0).then_some((list_gap, empty_query));
+            let group = row.heading.as_ref().map(|_| {
+                let mut style = appearance.group.clone();
+                if !first {
+                    style.padding.top = Some(gpui::px(0.).into());
+                }
+                if !last {
+                    style.padding.bottom = Some(group_gap.into());
+                }
+                style
+            });
+            CommandVirtualRow {
+                prefix,
+                heading: first.then(|| row.heading.clone()).flatten(),
+                group,
+            }
+        })
+        .collect()
 }
 
 fn repeatable_command_item<T: Clone>(item: &CommandItem<T>) -> CommandItem<T> {
     let content = match &item.content {
         None => None,
         Some(CommandContent::Presented(render)) => Some(CommandContent::Presented(render.clone())),
-        Some(CommandContent::Static(_)) => unreachable!("Owned command content uses the eager path"),
+        Some(CommandContent::Static(_)) => {
+            unreachable!("Owned command content uses the eager path")
+        }
     };
-    CommandItem { id: item.id.clone(), value: item.value.clone(), label: item.label.clone(),
-        description: item.description.clone(), keywords: Vec::new(), group: item.group.clone(),
-        disabled: item.disabled, content, action_label: item.action_label.clone(), shortcut: item.shortcut.clone() }
+    CommandItem {
+        id: item.id.clone(),
+        value: item.value.clone(),
+        label: item.label.clone(),
+        description: item.description.clone(),
+        keywords: Vec::new(),
+        group: item.group.clone(),
+        disabled: item.disabled,
+        content,
+        action_label: item.action_label.clone(),
+        shortcut: item.shortcut.clone(),
+    }
 }
 
 struct Runtime<T> {
@@ -897,6 +981,7 @@ struct Runtime<T> {
     active: Option<ElementId>,
     query: SharedString,
     focus: FocusHandle,
+    internal_focus: Option<FocusHandle>,
     document: Option<TextDocument>,
     scroll: ScrollHandle,
     virtual_list: Option<gpui::ListState>,
@@ -1220,6 +1305,7 @@ fn project_items<T>(
 /// An inline command collection with native editing, fuzzy ranking, and focus ownership.
 #[derive(IntoElement)]
 pub struct Command<T: Clone + 'static> {
+    external_input: Option<CommandInputHost>,
     tabs: Option<CommandTabs>,
     filters: Option<AnyElement>,
     environment: CommandEnvironment,
@@ -1249,6 +1335,7 @@ impl<T: Clone + 'static> Command<T> {
             tabs: None,
             filters: None,
             environment: CommandEnvironment::Inline,
+            external_input: None,
             id: id.into(),
             query: query.into(),
             items: Vec::new(),
@@ -1269,6 +1356,10 @@ impl<T: Clone + 'static> Command<T> {
             change: None,
             activate: None,
         }
+    }
+    pub fn external_input(mut self, host: CommandInputHost) -> Self {
+        self.external_input = Some(host);
+        self
     }
     pub fn item(mut self, item: CommandItem<T>) -> Self {
         self.items.push(item);
@@ -1380,6 +1471,7 @@ impl<T: Clone + 'static> RenderOnce for Command<T> {
                     active: None,
                     query: self.query.clone(),
                     focus: cx.focus_handle(),
+                    internal_focus: None,
                     document: None,
                     scroll: ScrollHandle::new(),
                     virtual_list: None,
@@ -1422,9 +1514,11 @@ impl<T: Clone + 'static> RenderOnce for Command<T> {
                         section: row.section.clone(),
                         action_label: row.item.action_label.clone(),
                         disabled: row.item.disabled,
-                        bounds: Some(previous
-                            .and_then(|entry| entry.bounds.clone())
-                            .unwrap_or_else(|| Rc::new(Cell::new(None)))) ,
+                        bounds: Some(
+                            previous
+                                .and_then(|entry| entry.bounds.clone())
+                                .unwrap_or_else(|| Rc::new(Cell::new(None))),
+                        ),
                         layout: previous
                             .map_or_else(|| Rc::new(Cell::new(None)), |entry| entry.layout.clone()),
                     }
@@ -1474,10 +1568,64 @@ impl<T: Clone + 'static> RenderOnce for Command<T> {
             runtime.boundary = self.boundary;
             runtime.escape = self.escape;
             runtime.disabled = self.disabled;
+            if let Some(host) = &self.external_input {
+                if runtime.internal_focus.is_none() {
+                    runtime.internal_focus = Some(runtime.focus.clone());
+                }
+                runtime.focus = host.focus.clone();
+                runtime.document = None;
+            } else if let Some(focus) = runtime.internal_focus.take() {
+                runtime.focus = focus;
+            }
         });
+        if let Some(host) = &self.external_input {
+            let target = state.downgrade();
+            *host.dispatch.borrow_mut() = Some(Rc::new(move |action, window, cx| {
+                if target.upgrade().is_none() {
+                    return false;
+                }
+                let target = target.clone();
+                window.defer(cx, move |window, cx| {
+                    if let Some(state) = target.upgrade() {
+                        state.update(cx, |state, cx| {
+                            if state.disabled || state.composing(cx) {
+                                return;
+                            }
+                            match action {
+                                CommandInputAction::Next => {
+                                    state.navigate(CollectionNavigation::Next, cx)
+                                }
+                                CommandInputAction::Previous => {
+                                    state.navigate(CollectionNavigation::Previous, cx)
+                                }
+                                CommandInputAction::First => {
+                                    state.navigate(CollectionNavigation::First, cx)
+                                }
+                                CommandInputAction::Last => {
+                                    state.navigate(CollectionNavigation::Last, cx)
+                                }
+                                CommandInputAction::Activate => {
+                                    state.command(
+                                        &TextCommand::Submit {
+                                            modifiers: gpui::Modifiers::default(),
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }
+                        });
+                    }
+                });
+                true
+            }));
+        }
         let focus = state.read(cx).focus.clone();
         let list_id: SharedString = format!("kinu-command-{:?}-list", state.entity_id()).into();
-        let input_id: SharedString = format!("kinu-command-{:?}-input", state.entity_id()).into();
+        let input_id: SharedString = self.external_input.as_ref().map_or_else(
+            || format!("kinu-command-{:?}-input", state.entity_id()).into(),
+            CommandInputHost::owner_id,
+        );
         let edit = state.downgrade();
         let commands = state.downgrade();
         let decorate = state.downgrade();
@@ -1681,51 +1829,121 @@ impl<T: Clone + 'static> RenderOnce for Command<T> {
             });
         }
         let row_renderer = CommandRowRenderer {
-            owner: self.id.clone(), state: state.clone(), appearance: self.appearance.clone(),
-            row: self.parts.row.clone(), shortcut: self.parts.shortcut.clone(),
-            input_id: input_id.clone(), disabled: self.disabled,
+            owner: self.id.clone(),
+            state: state.clone(),
+            appearance: self.appearance.clone(),
+            row: self.parts.row.clone(),
+            shortcut: self.parts.shortcut.clone(),
+            input_id: input_id.clone(),
+            disabled: self.disabled,
         };
-        let measured_rows = state.read(cx).items.iter().map(|entry| (
-            entry.id.clone(), self.disabled || entry.disabled,
-            entry.bounds.clone().expect("Command row retains measured bounds"),
-        )).collect::<Vec<_>>();
+        let measured_rows = state
+            .read(cx)
+            .items
+            .iter()
+            .map(|entry| {
+                (
+                    entry.id.clone(),
+                    self.disabled || entry.disabled,
+                    entry
+                        .bounds
+                        .clone()
+                        .expect("Command row retains measured bounds"),
+                )
+            })
+            .collect::<Vec<_>>();
         // A stale rectangle from a previous viewport must not participate in nearest hover.
-        for (_, _, bounds) in &measured_rows { bounds.set(None); }
+        for (_, _, bounds) in &measured_rows {
+            bounds.set(None);
+        }
         let repeatable = !ranked.is_empty()
             && command_group_is_distributable(&self.appearance.group)
-            && ranked.iter().all(|row| !matches!(&row.item.content, Some(CommandContent::Static(_))));
+            && ranked
+                .iter()
+                .all(|row| !matches!(&row.item.content, Some(CommandContent::Static(_))));
         let mut active_list = None;
         let mut active_viewport = None;
         let mut group: Option<CommandSection> = None;
         let mut section = div().flex().flex_col();
         let mut section_started = false;
         let entries = state.read(cx).items.clone();
-        assert_eq!(ranked.len(), entries.len(), "Command projection and runtime must stay aligned");
+        assert_eq!(
+            ranked.len(),
+            entries.len(),
+            "Command projection and runtime must stay aligned"
+        );
         if repeatable {
             let row_count = entries.len();
-            let ids = entries.iter().map(|entry| entry.id.clone()).collect::<Vec<_>>();
-            let needs_list = { let runtime = state.read(cx); runtime.virtual_list.is_none() || runtime.virtual_keys != ids };
+            let ids = entries
+                .iter()
+                .map(|entry| entry.id.clone())
+                .collect::<Vec<_>>();
+            let needs_list = {
+                let runtime = state.read(cx);
+                runtime.virtual_list.is_none() || runtime.virtual_keys != ids
+            };
             let list_state = if needs_list {
-                let mut probe = row_renderer.render(repeatable_command_item(&ranked[0].item),
-                    &entries[0], 0, row_count, window, cx);
-                let size = probe.layout_as_root(gpui::size(gpui::AvailableSpace::MinContent,
-                    gpui::AvailableSpace::MinContent), window, cx);
-                let list = gpui::ListState::new(row_count, gpui::ListAlignment::Top,
-                    window.viewport_size().height).with_uniform_item_height(size.height);
+                let mut probe = row_renderer.render(
+                    repeatable_command_item(&ranked[0].item),
+                    &entries[0],
+                    0,
+                    row_count,
+                    window,
+                    cx,
+                );
+                let size = probe.layout_as_root(
+                    gpui::size(
+                        gpui::AvailableSpace::MinContent,
+                        gpui::AvailableSpace::MinContent,
+                    ),
+                    window,
+                    cx,
+                );
+                let list = gpui::ListState::new(
+                    row_count,
+                    gpui::ListAlignment::Top,
+                    window.viewport_size().height,
+                )
+                .with_uniform_item_height(size.height);
                 state.update(cx, |runtime, _| {
-                    runtime.virtual_generation = runtime.virtual_generation.checked_add(1).expect("Command virtual owner generation overflow");
-                    runtime.virtual_keys = ids; runtime.virtual_list = Some(list.clone());
+                    runtime.virtual_generation = runtime
+                        .virtual_generation
+                        .checked_add(1)
+                        .expect("Command virtual owner generation overflow");
+                    runtime.virtual_keys = ids;
+                    runtime.virtual_list = Some(list.clone());
                 });
                 list
-            } else { state.read(cx).virtual_list.as_ref().expect("Accepted command List owner").clone() };
-            let viewport_id: ElementId = ((self.id.clone(), "viewport").into(),
-                format!("list-{}", state.read(cx).virtual_generation)).into();
-            let mut controller = ScrollViewport::for_list(viewport_id, list_state.clone(), window, cx)
-                .scroll_padding(self.appearance.scroll_padding);
-            if let Some(index) = state.read(cx).active.as_ref().and_then(|id| entries.iter().position(|entry| &entry.id == id)) {
+            } else {
+                state
+                    .read(cx)
+                    .virtual_list
+                    .as_ref()
+                    .expect("Accepted command List owner")
+                    .clone()
+            };
+            let viewport_id: ElementId = (
+                (self.id.clone(), "viewport").into(),
+                format!("list-{}", state.read(cx).virtual_generation),
+            )
+                .into();
+            let mut controller =
+                ScrollViewport::for_list(viewport_id, list_state.clone(), window, cx)
+                    .scroll_padding(self.appearance.scroll_padding);
+            if let Some(index) = state
+                .read(cx)
+                .active
+                .as_ref()
+                .and_then(|id| entries.iter().position(|entry| &entry.id == id))
+            {
                 controller = controller.list_target(index, entries[index].layout.clone());
             }
-            let decorations = command_virtual_rows(&ranked, &self.appearance, list.style(), state.read(cx).query.trim().is_empty());
+            let decorations = command_virtual_rows(
+                &ranked,
+                &self.appearance,
+                list.style(),
+                state.read(cx).query.trim().is_empty(),
+            );
             let mut vertical_padding = list.style().padding.clone();
             vertical_padding.left = Some(gpui::px(0.).into());
             vertical_padding.right = Some(gpui::px(0.).into());
@@ -1743,54 +1961,72 @@ impl<T: Clone + 'static> RenderOnce for Command<T> {
                 if let Some((gap, separator)) = decoration.prefix {
                     wrapper = wrapper.child(div().h(gap));
                     if separator {
-                        let mut element = div(); element.style().refine(&separator_style);
+                        let mut element = div();
+                        element.style().refine(&separator_style);
                         wrapper = wrapper.child(element).child(div().h(gap));
                     }
                 }
                 let mut group = div().w_full().flex().flex_col();
-                if let Some(style) = &decoration.group { group.style().refine(style); }
+                if let Some(style) = &decoration.group {
+                    group.style().refine(style);
+                }
                 if let Some(label) = &decoration.heading {
-                    let mut heading = div().child(label.clone()); heading.style().refine(&heading_style);
+                    let mut heading = div().child(label.clone());
+                    heading.style().refine(&heading_style);
                     group = group.child(heading);
                 }
-                group = group.child(renderer.render(repeatable_command_item(&projected.item), entry,
-                    index, row_count, window, cx));
+                group = group.child(renderer.render(
+                    repeatable_command_item(&projected.item),
+                    entry,
+                    index,
+                    row_count,
+                    window,
+                    cx,
+                ));
                 wrapper.child(group).into_any_element()
-            }).with_sizing_behavior(gpui::ListSizingBehavior::Infer).w_full().flex_1().min_h(gpui::px(0.));
+            })
+            .with_sizing_behavior(gpui::ListSizingBehavior::Infer)
+            .w_full()
+            .flex_1()
+            .min_h(gpui::px(0.));
             let mut list_rows = list_rows;
             list_rows.style().padding = vertical_padding;
             list = list.child(controller.bind_list(list_rows));
             active_viewport = Some(controller);
             active_list = Some(list_state);
         } else {
-            state.update(cx, |runtime, _| { runtime.virtual_list = None; runtime.virtual_keys.clear(); });
-        let row_count = entries.len();
-        for (row_index, (projected, entry)) in ranked.into_iter().zip(entries).enumerate() {
-            let item = projected.item;
-            if !section_started || group.as_ref() != Some(&projected.section) {
-                if section_started {
-                    list = list.child(section);
-                    if state.read(cx).query.trim().is_empty() {
-                        let mut separator = div();
-                        separator.style().refine(&self.appearance.separator);
-                        list = list.child(separator);
+            state.update(cx, |runtime, _| {
+                runtime.virtual_list = None;
+                runtime.virtual_keys.clear();
+            });
+            let row_count = entries.len();
+            for (row_index, (projected, entry)) in ranked.into_iter().zip(entries).enumerate() {
+                let item = projected.item;
+                if !section_started || group.as_ref() != Some(&projected.section) {
+                    if section_started {
+                        list = list.child(section);
+                        if state.read(cx).query.trim().is_empty() {
+                            let mut separator = div();
+                            separator.style().refine(&self.appearance.separator);
+                            list = list.child(separator);
+                        }
+                    }
+                    section = div().flex().flex_col();
+                    section_started = true;
+                    group = Some(projected.section);
+                    if let Some(label) = &projected.heading {
+                        section.style().refine(&self.appearance.group);
+                        let mut heading = div().child(label.clone());
+                        heading.style().refine(&self.appearance.heading);
+                        section = section.child(heading);
                     }
                 }
-                section = div().flex().flex_col();
-                section_started = true;
-                group = Some(projected.section);
-                if let Some(label) = &projected.heading {
-                    section.style().refine(&self.appearance.group);
-                    let mut heading = div().child(label.clone());
-                    heading.style().refine(&self.appearance.heading);
-                    section = section.child(heading);
-                }
+                section = section
+                    .child(row_renderer.render(item, &entry, row_index, row_count, window, cx));
             }
-            section = section.child(row_renderer.render(item, &entry, row_index, row_count, window, cx));
-        }
-        if section_started {
-            list = list.child(section);
-        }
+            if section_started {
+                list = list.child(section);
+            }
         }
         if state.read(cx).items.is_empty() {
             if let Some(layout) = &separated_layout {
@@ -1824,12 +2060,16 @@ impl<T: Clone + 'static> RenderOnce for Command<T> {
             });
         }
         let (scroll, reveal, start, cancel) = state.update(cx, |state, _| {
-            (state.scroll.clone(), state.reveal.take(),
+            (
+                state.scroll.clone(),
+                state.reveal.take(),
                 std::mem::take(&mut state.reveal_start),
-                std::mem::take(&mut state.cancel_reveal))
+                std::mem::take(&mut state.cancel_reveal),
+            )
         });
-        let mut viewport = active_viewport.unwrap_or_else(||
-            ScrollViewport::new((self.id.clone(), "viewport").into(), scroll, window, cx));
+        let mut viewport = active_viewport.unwrap_or_else(|| {
+            ScrollViewport::new((self.id.clone(), "viewport").into(), scroll, window, cx)
+        });
         viewport = viewport.scroll_padding(self.appearance.scroll_padding);
         if let CommandRevealPolicy::CenteredSpring(config) = self.reveal_policy {
             viewport = viewport.reveal_motion(config, window, cx);
@@ -1840,8 +2080,14 @@ impl<T: Clone + 'static> RenderOnce for Command<T> {
         } else if cancel {
             viewport = viewport.cancel_reveal(cx);
         } else if let Some(id) = &reveal {
-            let layout = state.read(cx).items.iter().find(|entry| &entry.id == id)
-                .expect("Command reveal identifies an accepted row").layout.clone();
+            let layout = state
+                .read(cx)
+                .items
+                .iter()
+                .find(|entry| &entry.id == id)
+                .expect("Command reveal identifies an accepted row")
+                .layout
+                .clone();
             viewport = match self.reveal_policy {
                 CommandRevealPolicy::Nearest => {
                     viewport.reveal(layout, gpui::ScrollStrategy::Nearest)
@@ -1858,7 +2104,11 @@ impl<T: Clone + 'static> RenderOnce for Command<T> {
                 .flex()
                 .flex_col()
                 .min_h(gpui::px(0.))
-                .child(if active_list.is_some() { list.flex_1().min_h(gpui::px(0.)) } else { list.flex_none() });
+                .child(if active_list.is_some() {
+                    list.flex_1().min_h(gpui::px(0.))
+                } else {
+                    list.flex_none()
+                });
             outer.style().refine(&layout.viewport);
             outer
         } else {
@@ -1867,7 +2117,12 @@ impl<T: Clone + 'static> RenderOnce for Command<T> {
         let measured_viewport = viewport.clone();
         let child = if active_list.is_some() {
             viewport_content.into_any_element()
-        } else { viewport.clone().element(viewport_content, cx).into_any_element() };
+        } else {
+            viewport
+                .clone()
+                .element(viewport_content, cx)
+                .into_any_element()
+        };
         let child = if self.parts.behind.is_some() || self.parts.above.is_some() || separate {
             let snapshot = state.clone();
             crate::popup::PresentationLayers {
@@ -1951,7 +2206,7 @@ impl<T: Clone + 'static> RenderOnce for Command<T> {
             .flex()
             .flex_col()
             .min_w(gpui::px(0.))
-            .child(header)
+            .children(self.external_input.is_none().then_some(header))
             .child(child)
             .children(footer);
         root.style().refine(&self.appearance.root);

@@ -109,14 +109,16 @@
     {
       "source": "icons/rocket.svg",
       "file": "rocket.svg",
-      "sha256": "1fde41e2f52d2502221a83a80d265a83c206030c027b2bd4e661560d611c8a9b",
-      "git_blob": "80af232b6fed3c452d72e4d4ab4d3e56bef1afdb"
+      "sha256": "2b7887d9a5623f2e5e4a5d32716f93829d61b458e03b6eae33a6df648b9eb855",
+      "git_blob": "80af232b6fed3c452d72e4d4ab4d3e56bef1afdb",
+      "transformation": "Registered repository SVG retained without changes; SHA-256 records distributed bytes."
     },
     {
       "source": "icons/message-circle.svg",
       "file": "message-circle.svg",
-      "sha256": "cacb5110abefa066da62e42538e35d7477b432d1d0db91b3ae769141a9dec829",
-      "git_blob": "ad30d64e42a82f611e4596b3f5ef432627d9e9ba"
+      "sha256": "146f39740fe50844394d56ae1f8821937655bcfff3842bf6fe8ffc0bcd324076",
+      "git_blob": "ad30d64e42a82f611e4596b3f5ef432627d9e9ba",
+      "transformation": "Registered repository SVG retained without changes; SHA-256 records distributed bytes."
     },
     {
       "source": "icons/pipette.svg",
@@ -1054,6 +1056,27 @@
       "sha256": "1fd2b783881ed8b0675995910fe98625789119e390420931eca6ddbc91c17932",
       "license": "LICENSE-lucide-0.577.0",
       "transformation": "Official SVG retained byte-for-byte."
+    },
+    {
+      "file": "folder-open.svg",
+      "source": "https://lucide.dev/icons/folder-open",
+      "sha256": "ee57452b40e71df310214091dd9da1941a397c83197b8ff8d7ae66dd4242578b",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "Existing registered SVG retained without changes."
+    },
+    {
+      "file": "grip-vertical.svg",
+      "source": "https://lucide.dev/icons/grip-vertical",
+      "sha256": "7fb8673471d9b354f66d534eb34157ec2d929e7464027198cb4e4e7d48964342",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "Existing registered SVG retained without changes."
+    },
+    {
+      "file": "wrap-text.svg",
+      "source": "https://lucide.dev/icons/wrap-text",
+      "sha256": "affc52d613896f9316f0e3c48035df450a6b8f1adbd35bc278623f5441ab5dea",
+      "license": "LICENSE-lucide-0.577.0",
+      "transformation": "Existing registered SVG retained without changes."
     }
   ]
 }

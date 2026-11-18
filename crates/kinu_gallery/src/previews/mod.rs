@@ -54,3 +54,6 @@ pub mod navigation_menu;
 pub mod tree;
 pub mod text_view;
 pub mod text_view_anatomy;
+
+pub mod block_editor;
+pub mod block_editor_anatomy;

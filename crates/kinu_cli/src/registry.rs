@@ -22,6 +22,8 @@ pub struct Registry {
 #[serde(deny_unknown_fields)]
 pub struct Item {
     pub name: String,
+    #[serde(default)]
+    pub kinu_ui_features: Vec<String>,
     pub registry_dependencies: Vec<String>,
     pub required_theme_tokens: Vec<String>,
     pub files: Vec<RegistryFile>,
@@ -192,10 +194,16 @@ impl Registry {
                 item.name
             );
             ensure!(
-                !item.files.is_empty(),
-                "Registry item {} has no files",
+                !item.files.is_empty() || !item.kinu_ui_features.is_empty(),
+                "Registry item {} has neither files nor SDK features",
                 item.name
             );
+            let mut features = BTreeSet::new();
+            for feature in &item.kinu_ui_features {
+                ensure!(KINU_UI_FEATURES.contains(&feature.as_str()),
+                    "Registry item {} requests unknown kinu_ui feature {feature}", item.name);
+                ensure!(features.insert(feature), "Registry item {} repeats kinu_ui feature {feature}", item.name);
+            }
             for file in &item.files {
                 relative(&file.source)?;
                 relative(&file.destination)?;
@@ -393,6 +401,14 @@ pub fn rewrite_function(source: &str, name: &str, expression: &str) -> Result<St
 mod tests {
     use super::*;
     #[test]
+    fn sdk_features_are_validated_and_feature_only_items_are_explicit() {
+        let source = "version=2\n[[items]]\nname='feature-block-editor'\nkinu_ui_features=['block-editor']\nregistry_dependencies=[]\nrequired_theme_tokens=[]\nfiles=[]\n";
+        let registry = Registry::validate(source, |_| false).unwrap();
+        assert_eq!(registry.resolve("feature-block-editor").unwrap()[0].kinu_ui_features, vec!["block-editor"]);
+        assert!(Registry::validate(&source.replace("['block-editor']", "['typo-feature']"), |_| false).is_err());
+        assert!(Registry::validate(&source.replace("['block-editor']", "[]"), |_| false).is_err());
+    }
+    #[test]
     fn toml_bindings_preserve_template_comments_and_order() {
         let source = "# App theme\nfont-sans = \"Old\" # font comment\n\n# Light palette\n[light]\nprimary = \"#000\" # primary comment\nforeground = \"#fff\"\n";
         let binding = Binding::TomlTable {
@@ -502,7 +518,7 @@ mod tests {
         assert!(names.contains(&"component-input"));
         assert!(names.iter().all(|name| *name == "theme" || *name == "icon" || name.starts_with("component-") || name.starts_with("utility-")));
         for item in &registry.items {
-            assert!(item.name == "theme" || item.name == "icon" || item.name.starts_with("component-") || item.name.starts_with("utility-"));
+            assert!(item.name == "theme" || item.name == "icon" || item.name.starts_with("component-") || item.name.starts_with("utility-") || item.name.starts_with("feature-"));
             for file in &item.files {
                 assert!(!file.source.starts_with("standard"));
                 assert!(file.bindings.iter().all(|binding| !binding.source().starts_with("standard/")));
@@ -1238,6 +1254,9 @@ impl Registry {
             .items
             .iter()
             .find(|item| {
+                if let Some(feature_name) = item.name.strip_prefix("feature-") {
+                    return feature_name == name;
+                }
                 if let Some(utility_name) = item.name.strip_prefix("utility-") {
                     return utility_name == name;
                 }
@@ -1834,8 +1853,9 @@ fn key(button: crate::ui::button::Button) {
      {
         let registry = Registry::bundled().unwrap();
         let components = registry.public_component_modules().unwrap();
-        assert_eq!(components.len(), 62);
+        assert_eq!(components.len(), 63);
         assert_eq!(components.get("dock"), Some(&"dock".to_owned()));
+        assert_eq!(components.get("block_editor"), Some(&"block_editor".to_owned()));
         assert_eq!(components.get("text_view"), Some(&"text_view".to_owned()));
         assert_eq!(components.get("table"), Some(&"table".to_owned()));
         assert_eq!(components.get("data_table"), Some(&"data_table".to_owned()));

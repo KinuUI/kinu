@@ -10,6 +10,9 @@ mod annotations;
 pub use annotations::{EditorTextDecoration, EditorDecorationCollection, EditorAnnotationError,
     EditorDiagnostic, EditorDiagnosticSeverity, EditorDiagnosticColors, EditorDiagnosticHover};
 mod commands;
+mod binding;
+pub use binding::{BoundEditorState, EditorBindingError, EditorDocumentHost, EditorSession, EditorSourceCommand};
+use binding::EditorBuffer;
 pub use commands::EditorTabSize;
 use crate::editor_core as document;
 mod element;
@@ -61,7 +64,8 @@ pub enum EditorEvent {
 /// Application-owned editable document. Construct it once with `cx.new` and
 /// retain the Entity between renders; the Editor element only presents it.
 pub struct EditorState {
-    document: Document,
+    document: EditorBuffer,
+    binding_input_changed: bool,
     providers: providers::EditorProviders,
     annotations: annotations::AnnotationState,
     display: RefCell<display::DisplayMap>,
@@ -115,12 +119,15 @@ impl EditorState {
         Self::from_core(document::EditorCore::new(text), window, cx)
     }
 
-    /// Attach the source-editor presentation to an existing editing session,
-    /// retaining its source, selection and history instead of copying its text.
+    /// Take ownership of an existing core, retaining its source, selection and
+    /// history. Shared document views are constructed through EditorSession.
     pub fn from_core(core: document::EditorCore, window: &mut Window, cx: &mut Context<Self>) -> Self {
         actions::ensure_bindings(cx);
         let focus = cx.focus_handle();
         let enter = cx.on_focus(&focus, window, |state: &mut Self, window, cx| {
+            state.synchronize_binding(cx);
+            state.document.activate();
+            state.flush_binding(cx);
             state.caret_visible = true;
             state.start_blink(window, cx);
             cx.emit(EditorEvent::Focus);
@@ -128,6 +135,7 @@ impl EditorState {
             cx.notify();
         });
         let exit = cx.on_blur(&focus, window, |state: &mut Self, window, cx| {
+            state.synchronize_binding(cx);
             state.document.commit_composition();
             state.clear_diagnostic_hover(cx);
             state.invalidate_provider_results();
@@ -137,6 +145,7 @@ impl EditorState {
             state.drag_scroll_at = None;
             state.drag_selection_pending = false;
             state.document.break_coalescing();
+            state.flush_binding(cx);
             state.caret_visible = false;
             window.notify_text_input_changed(&state.focus);
             cx.emit(EditorEvent::Blur);
@@ -148,7 +157,7 @@ impl EditorState {
             search: EditorSearchState::new(cx),
             providers: providers::EditorProviders::default(),
             annotations: annotations::AnnotationState::for_document(&core),
-            document: core, display: RefCell::new(display::DisplayMap::default()),
+            document: EditorBuffer::owned(core), binding_input_changed: false, display: RefCell::new(display::DisplayMap::default()),
             soft_wrap: true, folding: true, affinity: sum_tree::Bias::Right, focus, scroll: ScrollHandle::new(),
             layout: Rc::new(RefCell::new(None)), appearance: EditorAppearance::default(), syntax_theme: Vec::new(),
             tab_size: EditorTabSize::default(), auto_indent: true,
@@ -175,7 +184,7 @@ impl EditorState {
         window: &mut Window, cx: &mut Context<Self>) -> Result<document::EditorCoreChange, document::EditorTransactionError> {
         if self.disabled { return Err(document::EditorTransactionError::Disabled); }
         if self.read_only { return Err(document::EditorTransactionError::ReadOnly); }
-        let change = self.document.apply_transaction(transaction)?;
+        let change = self.document.standalone().apply_transaction(transaction)?;
         if change.before_revision != self.revision() || transaction.selection.is_some() {
             self.changed(change.before_revision, window, cx);
         }
@@ -232,8 +241,10 @@ impl EditorState {
         self.display.borrow_mut().set_candidates(ranges, self.line_count()); cx.notify();
     }
     pub fn toggle_fold(&mut self, source_row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.synchronize_binding(cx);
         if self.disabled || !self.folding { return; }
         self.document.commit_composition();
+        self.flush_binding(cx);
         self.ensure_display(cx);
         let changed = self.display.borrow_mut().toggle_fold(source_row);
         if !changed { return; }
@@ -279,14 +290,17 @@ impl EditorState {
         if self.appearance != appearance { self.appearance = appearance; cx.notify(); }
     }
     pub fn set_read_only(&mut self, value: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.synchronize_binding(cx);
         if self.read_only == value { return; }
         self.read_only = value;
         self.document.commit_composition();
+        self.flush_binding(cx);
         self.invalidate_provider_results();
         window.notify_text_input_changed(&self.focus);
         cx.notify();
     }
     pub fn set_disabled(&mut self, value: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.synchronize_binding(cx);
         if self.disabled == value { return; }
         self.disabled = value;
         self.invalidate_provider_results();
@@ -297,6 +311,7 @@ impl EditorState {
         self.drag_scroll_at = None;
         self.drag_selection_pending = false;
         self.document.break_coalescing();
+        self.flush_binding(cx);
         if value { self.blink = None; self.caret_visible = false; self.hovered = false; }
         else if self.focus.is_focused(window) { self.caret_visible = true; self.start_blink(window, cx); }
         window.notify_text_input_changed(&self.focus);
@@ -304,11 +319,13 @@ impl EditorState {
     }
     /// Replace the document through the same editing/history contract as input.
     pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.synchronize_binding(cx);
         let revision = self.revision();
         self.document.replace(0..self.document.text().len(), text);
         self.changed(revision, window, cx);
     }
     pub fn select(&mut self, selection: crate::InputSelection, window: &mut Window, cx: &mut Context<Self>) {
+        self.synchronize_binding(cx);
         let lower = self.document.utf16_to_byte(selection.range.start);
         let upper = self.document.utf16_to_byte(selection.range.end);
         self.document.set_selection(if selection.reversed {
@@ -317,10 +334,12 @@ impl EditorState {
         self.selection_changed(window, cx);
     }
     pub fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.synchronize_binding(cx);
         if !self.editable() { return; }
         let revision = self.revision(); self.document.undo(); self.changed(revision, window, cx);
     }
     pub fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.synchronize_binding(cx);
         if !self.editable() { return; }
         let revision = self.revision(); self.document.redo(); self.changed(revision, window, cx);
     }
@@ -337,6 +356,7 @@ impl EditorState {
         self.document.selected_bytes()
     }
     fn selection_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_binding(cx);
         self.provider_selection_changed();
         let selection = self.document.selection();
         if selection.anchor == selection.head {
@@ -349,6 +369,7 @@ impl EditorState {
         cx.notify();
     }
     fn changed(&mut self, previous_revision: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_binding(cx);
         self.preferred_x = None;
         if self.revision() != previous_revision {
             self.invalidate_provider_results();
@@ -424,7 +445,10 @@ impl EditorState {
         }).unwrap_or(sum_tree::Bias::Right)
     }
     pub(super) fn pointer_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.synchronize_binding(cx);
         if self.disabled || event.button != MouseButton::Left { return; }
+        self.document.activate();
+        self.flush_binding(cx);
         if self.provider_pointer_down(event, window, cx) { return; }
         let offset = self.layout.borrow().as_ref().and_then(|layout| layout.byte_offset_for_position(event.position));
         let Some(offset) = offset else { return; };
@@ -476,6 +500,7 @@ impl EditorState {
         }
     }
     fn update_drag_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.synchronize_binding(cx);
         let offset = self.drag_position.and_then(|position| {
             self.layout.borrow().as_ref()?.byte_offset_for_position(position)
         });
@@ -602,13 +627,15 @@ fn drag_axis_delta(position: Pixels, start: Pixels, end: Pixels) -> Pixels {
 
 
 impl EntityInputHandler for EditorState {
-    fn text_for_range(&mut self, range: Range<usize>, adjusted: &mut Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> {
+    fn text_for_range(&mut self, range: Range<usize>, adjusted: &mut Option<Range<usize>>, _: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+        self.synchronize_binding(cx);
         let range = self.document.utf16_to_byte(range.start)..self.document.utf16_to_byte(range.end);
         *adjusted = Some(self.document.byte_to_utf16(range.start)..self.document.byte_to_utf16(range.end));
         Some(self.document.text().slice(range).to_string())
     }
-    fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> { Some(self.document.text().len_utf16()) }
-    fn selected_text_range(&mut self, ignore_disabled: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+    fn text_length_utf16(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<usize> { self.synchronize_binding(cx); Some(self.document.text().len_utf16()) }
+    fn selected_text_range(&mut self, ignore_disabled: bool, _: &mut Window, cx: &mut Context<Self>) -> Option<UTF16Selection> {
+        self.synchronize_binding(cx);
         if self.disabled && !ignore_disabled { return None; }
         let selection = self.selection();
         Some(UTF16Selection { range: selection.range, reversed: selection.reversed })
@@ -620,11 +647,14 @@ impl EntityInputHandler for EditorState {
         self.document.marked().map(|range| self.document.byte_to_utf16(range.start)..self.document.byte_to_utf16(range.end))
     }
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.synchronize_binding(cx);
         self.document.commit_composition();
+        self.flush_binding(cx);
         window.notify_text_input_changed(&self.focus);
         self.selection_changed(window, cx);
     }
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.synchronize_binding(cx);
         if !self.editable() { return; }
         let revision = self.revision();
         let inserted_start = self.document.insert_text_utf16(range, text);
@@ -632,16 +662,19 @@ impl EntityInputHandler for EditorState {
         self.provider_text_inserted(inserted_start, text, window, cx);
     }
     fn replace_and_mark_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, selected: Option<Range<usize>>, window: &mut Window, cx: &mut Context<Self>) {
+        self.synchronize_binding(cx);
         if !self.editable() { return; }
         let revision = self.revision();
         self.document.compose_utf16(range, text, selected);
         self.changed(revision, window, cx);
     }
-    fn bounds_for_range(&mut self, range: Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+    fn bounds_for_range(&mut self, range: Range<usize>, _: Bounds<Pixels>, _: &mut Window, cx: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+        self.synchronize_binding(cx);
         let range = self.document.utf16_to_byte(range.start)..self.document.utf16_to_byte(range.end);
         self.layout.borrow().as_ref()?.bounds_for_byte_range(range)
     }
     fn selection_bounds_for_range(&mut self, range: Range<usize>, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Bounds<Pixels>> {
+        self.synchronize_binding(cx);
         let lower = self.document.utf16_to_byte(range.start);
         let upper = self.document.utf16_to_byte(range.end);
         if lower == upper { return self.bounds_for_range(range, bounds, window, cx).into_iter().collect(); }
@@ -652,13 +685,17 @@ impl EntityInputHandler for EditorState {
             (start < end).then(|| layout.bounds_for_byte_range(start..end)).flatten()
         }).collect()
     }
-    fn character_index_for_point(&mut self, position: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+    fn character_index_for_point(&mut self, position: Point<Pixels>, _: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
+        self.synchronize_binding(cx);
         let offset = self.layout.borrow().as_ref()?.byte_offset_for_position(position)?;
         Some(self.document.byte_to_utf16(offset))
     }
 }
 impl Render for EditorState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.synchronize_binding(cx);
+        self.flush_binding(cx);
+        if std::mem::take(&mut self.binding_input_changed) { window.notify_text_input_changed(&self.focus); }
         self.ensure_provider_analysis(window, cx);
         self.dispatch_context_action_after_close(window, cx);
         let context_menu_builder = window.element_context::<EditorPresentation>()

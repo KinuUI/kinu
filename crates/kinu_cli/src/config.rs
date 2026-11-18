@@ -313,8 +313,25 @@ impl Config {
                     }
                 }
             }
+            if name == "kinu_ui" && manifest.get("dependencies").and_then(|deps| deps.get(name)).is_none() {
+                dependency.insert("default-features", false.into());
+            }
             manifest["dependencies"][name] = value(dependency);
         }
+        Ok(manifest.to_string())
+    }
+}
+
+impl Config {
+    /// Adds only the resolved registry closure's SDK features. Existing Cargo
+    /// sources, default-feature policy, explicit features and comments are retained.
+    pub(crate) fn manifest_features_from_source(&self, source: &str, required: &[&str]) -> Result<String> {
+        if required.is_empty() { return Ok(source.to_owned()); }
+        let mut manifest: DocumentMut = source.parse().context("Parse Cargo.toml to enable component features")?;
+        let existing = manifest.get("dependencies").and_then(|deps| deps.get("kinu_ui"))
+            .context("Cargo.toml is missing dependencies.kinu_ui; initialize the SDK dependency before adding components")?;
+        let dependency = dependency_with_features(existing, "kinu_ui", required)?;
+        manifest["dependencies"]["kinu_ui"] = dependency;
         Ok(manifest.to_string())
     }
 }
@@ -326,14 +343,20 @@ fn theme_dependency(
     version: &str,
     required_features: &[&str],
 ) -> Result<toml_edit::Item> {
-    let mut dependency = match existing {
-        Some(item) => item.clone(),
-        None => value(version),
-    };
+    match existing {
+        Some(item) => dependency_with_features(item, name, required_features),
+        None => dependency_with_features(&value(version), name, required_features),
+    }
+}
+
+fn dependency_with_features(existing: &toml_edit::Item, name: &str, required_features: &[&str]) -> Result<toml_edit::Item> {
+    let mut dependency = existing.clone();
     if let Some(version) = dependency.as_str() {
+        let decor = dependency.as_value().expect("Version string is a value").decor().clone();
         let mut table = InlineTable::new();
         table.insert("version", version.into());
         dependency = value(table);
+        *dependency.as_value_mut().expect("Inline dependency is a value").decor_mut() = decor;
     }
     let table = dependency.as_table_like_mut().with_context(|| {
         format!("Dependency {name} must be a Cargo version string or dependency table")
@@ -346,6 +369,9 @@ fn theme_dependency(
                 .clone(),
             None => toml_edit::Array::new(),
         };
+        for feature in features.iter() {
+            ensure!(feature.as_str().is_some(), "Dependency {name} features must contain only strings");
+        }
         for feature in required_features {
             if !features.iter().any(|item| item.as_str() == Some(*feature)) {
                 features.push(*feature);
@@ -359,6 +385,24 @@ fn theme_dependency(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn component_features_preserve_dependency_sources_comments_and_explicit_policy() {
+        let source = "# consumer\n[package]\nname='consumer'\nversion='0.0.0'\n[dependencies]\nkinu_ui = { path = '../sdk', default-features = false, features = ['syntax-rust'] } # owned\n";
+        let config = Config { version: 2, sdk: SdkSource::Registry { version: "0.1.0".into() },
+            root: "src/lib.rs".into(), ui: "src/ui".into(), theme: "src/theme.rs".into(), base_color: BaseColor::Neutral };
+        let updated = config.manifest_features_from_source(source, &["editor", "text-view", "editor"]).unwrap();
+        let parsed: DocumentMut = updated.parse().unwrap();
+        let dependency = &parsed["dependencies"]["kinu_ui"];
+        assert_eq!(dependency["path"].as_str(), Some("../sdk"));
+        assert_eq!(dependency["default-features"].as_bool(), Some(false));
+        assert_eq!(dependency["features"].as_array().unwrap().iter().map(|value| value.as_str().unwrap()).collect::<Vec<_>>(), vec!["syntax-rust", "editor", "text-view"]);
+        assert!(updated.contains("# consumer") && updated.contains("# owned"));
+        assert_eq!(config.manifest_features_from_source(&updated, &["editor", "text-view"]).unwrap(), updated);
+        let legacy = source.replace(", default-features = false", "");
+        let updated = config.manifest_features_from_source(&legacy, &["editor"]).unwrap();
+        assert!(!updated.contains("default-features"));
+        assert_eq!(config.manifest_features_from_source(source, &[]).unwrap(), source);
+    }
     #[test]
     fn generated_theme_dependencies_allow_compatible_updates_and_preserve_existing_requirements() {
         let generated = theme_dependency(None, "serde", "1.0.229", &["derive"]).unwrap();

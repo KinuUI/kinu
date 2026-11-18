@@ -175,27 +175,27 @@ pub(crate) fn from_utf16(text: &str, range: Range<usize>) -> Range<usize> {
 pub(crate) fn to_utf16(text: &str, range: Range<usize>) -> Range<usize> {
     text[..range.start].encode_utf16().count()..text[..range.end].encode_utf16().count()
 }
-fn previous(text: &str, offset: usize) -> usize {
+pub(crate) fn previous(text: &str, offset: usize) -> usize {
     text.grapheme_indices(true)
         .map(|(i, _)| i)
         .take_while(|i| *i < offset)
         .last()
         .unwrap_or(0)
 }
-fn next(text: &str, offset: usize) -> usize {
+pub(crate) fn next(text: &str, offset: usize) -> usize {
     text.grapheme_indices(true)
         .map(|(i, _)| i)
         .find(|i| *i > offset)
         .unwrap_or(text.len())
 }
-fn previous_word(text: &str, offset: usize) -> usize {
+pub(crate) fn previous_word(text: &str, offset: usize) -> usize {
     text.unicode_word_indices()
         .map(|(i, _)| i)
         .take_while(|i| *i < offset)
         .last()
         .unwrap_or(0)
 }
-fn next_word(text: &str, offset: usize) -> usize {
+pub(crate) fn next_word(text: &str, offset: usize) -> usize {
     text.unicode_word_indices()
         .map(|(i, w)| i + w.len())
         .find(|i| *i > offset)
@@ -598,9 +598,7 @@ impl ReadOnlyTextRegion {
 pub(crate) fn read_only_text_offset(regions:&[ReadOnlyTextRegion],position:Point<Pixels>)->Option<usize>{
     regions.iter().filter(|region|!region.hit_bounds.is_empty()).min_by(|left,right|{
         let distance=|bounds:Bounds<Pixels>|{
-            let x=f32::from((bounds.left()-position.x).max(px(0.)).max(position.x-bounds.right()));
-            let y=f32::from((bounds.top()-position.y).max(px(0.)).max(position.y-bounds.bottom()));
-            x*x+y*y
+            crate::document_host::bounds_distance(bounds,position)
         };
         distance(left.hit_bounds).total_cmp(&distance(right.hit_bounds)).then(left.range.start.cmp(&right.range.start))
     }).and_then(|region|region.offset(position))

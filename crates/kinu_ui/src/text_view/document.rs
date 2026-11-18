@@ -28,6 +28,15 @@ pub struct TextViewNode {
     pub source_range: Option<Range<usize>>,
     pub text_range: Range<usize>,
 }
+impl TextViewNode {
+    /// Source whitespace omitted by Markdown display parsing, retained by editing hosts.
+    pub(crate) fn editable_trailing_whitespace(&self,source:&str)->Option<Range<usize>>{
+        if !matches!(self.kind,TextViewNodeKind::Paragraph|TextViewNodeKind::Heading(_)){return None;}
+        let range=self.source_range.as_ref()?;let end=self.children.last()?.source_range.as_ref()?.end;
+        let suffix=source.get(end..range.end)?;
+        (!suffix.is_empty()&&suffix.chars().all(|ch|matches!(ch,' '|'\t'))).then_some(end..range.end)
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextViewParseError { pub format: TextViewFormat, pub message: Arc<str> }
 impl fmt::Display for TextViewParseError {
@@ -62,6 +71,58 @@ impl TextViewDocument {
     pub fn root(&self)->&Arc<TextViewNode>{&self.root}
     pub fn format(&self)->TextViewFormat{self.format}
     pub fn blocks(&self)->&[Arc<TextViewNode>]{&self.root.children}
+    /// Retains structurally and positionally unchanged nodes from a previous
+    /// parse. Changed coordinates never reuse a stale renderer cache key.
+    pub fn reconciled(&self,previous:&Self)->Self{
+        let mut result=self.clone();result.root=reconcile_node(&self.root,&previous.root);result
+    }
+    /// Adds an empty presentation paragraph at EOF without inserting source text.
+    /// Editing hosts can use this leaf to place a caret after atomic blocks.
+    pub fn with_trailing_paragraph(&self)->Self{
+        let mut document=self.clone();let mut children=document.root.children.to_vec();
+        children.push(editing_paragraph(self.source.len(),self.text.len()));
+        document.root=Arc::new(TextViewNode{kind:TextViewNodeKind::Document,children:children.into(),source_range:Some(0..self.source.len()),text_range:0..self.text.len()});document
+    }
+    /// Supplies caret slots for empty Markdown containers and an active blank paragraph.
+    /// This is an editing projection; source text and read-only parsing are unchanged.
+    pub(crate) fn with_editing_slots(&self,position:usize)->Result<Self,TextViewParseError>{
+        let mut document=self.with_list_editing_slot(position)?;
+        document.root=editing_container_slots(&document.root,&document.source);
+        let has_empty_end=last_editable_slot(&document.root).is_some_and(|node|matches!(node.kind,TextViewNodeKind::Paragraph)&&node.children.is_empty()&&node.source_range.as_ref()==Some(&(self.source.len()..self.source.len())));
+        if !has_empty_end{document=document.with_trailing_paragraph();}
+        document.root=editing_blank_paragraphs(&document.root,&self.source,position);
+        if position<=self.source.len()&&self.source.is_char_boundary(position)&&!contains_editable_position(&document.root,&self.source,position){
+            let nodes=document.blocks();let left=nodes.iter().filter_map(|node|node.source_range.as_ref()).filter(|range|range.end<=position).map(|range|range.end).max().unwrap_or(0);
+            let right=nodes.iter().filter_map(|node|node.source_range.as_ref()).filter(|range|range.start>=position).map(|range|range.start).min().unwrap_or(self.source.len());
+            if left<right&&left<=position&&position<=right&&self.source[left..right].contains('\n')&&self.source[left..right].chars().all(char::is_whitespace){
+                let mut children=nodes.to_vec();let index=children.partition_point(|node|node.source_range.as_ref().is_some_and(|range|range.start<position));
+                let text=children.get(index).map_or(self.text.len(),|node|node.text_range.start);
+                children.insert(index,editing_paragraph(position,text));
+                let root=Arc::make_mut(&mut document.root);root.children=children.into();
+            }
+        }
+        Ok(document)
+    }
+    /// Resolves an unfinished child item only in the active editing projection.
+    /// The parser sees virtual content; no marker enters source or visible text.
+    fn with_list_editing_slot(&self,position:usize)->Result<Self,TextViewParseError>{
+        if self.format!=TextViewFormat::Markdown||position==0||position>self.source.len()||!self.source.is_char_boundary(position){return Ok(self.clone());}
+        let start=self.source[..position].rfind('\n').map_or(0,|offset|offset+1);
+        let end=position+self.source[position..].find('\n').unwrap_or(self.source.len()-position);
+        let line=&self.source[start..end];
+        if !self.source[..position].ends_with([' ','\t'])||!self.source[position..end].trim().is_empty()
+            ||!line.bytes().all(|byte|byte.is_ascii_digit()||b" \t\r>+-*.)".contains(&byte)){return Ok(self.clone());}
+        let Some(item)=editing_list_item(&self.root,position) else{return Ok(self.clone());};
+        if item.source_range.as_ref().is_none_or(|range|range.start>=start){return Ok(self.clone());}
+        let mut candidate=self.source.to_string();candidate.insert(position,'X');
+        let parsed=Self::parse(Arc::<str>::from(candidate),TextViewFormat::Markdown)?;
+        let Some(text_position)=editing_list_marker(&parsed.root,start,position) else{return Ok(self.clone());};
+        let root=remove_editing_list_marker(&parsed.root,position,text_position).expect("A document root is not a virtual text marker");
+        let mut text=parsed.text.to_string();
+        assert_eq!(text.as_bytes()[text_position],b'X',"The editing marker must match its parsed text position");
+        text.remove(text_position);
+        Ok(Self{source:self.source.clone(),text:text.into(),root,format:self.format,global_context:parsed.global_context})
+    }
     /// Reparse the open Markdown tail, retaining earlier block identities.
     /// Global references and HTML require their full parsing context.
     pub fn appended(&self,suffix:&str)->Result<Self,TextViewParseError>{
@@ -79,6 +140,101 @@ impl TextViewDocument {
         let root=Arc::new(TextViewNode{kind:TextViewNodeKind::Document,children:children.into(),source_range:Some(0..source.len()),text_range:0..text.len()});
         Ok(Self{source,text,root,format:self.format,global_context:false})
     }
+}
+fn editing_list_item(node:&TextViewNode,position:usize)->Option<&TextViewNode>{
+    if let Some(child)=node.children.iter().find_map(|child|editing_list_item(child,position)){return Some(child);}
+    (matches!(node.kind,TextViewNodeKind::ListItem{..})&&node.source_range.as_ref().is_some_and(|range|range.start<=position&&position<=range.end)).then_some(node)
+}
+fn editing_list_marker(node:&TextViewNode,line_start:usize,position:usize)->Option<usize>{
+    if matches!(node.kind,TextViewNodeKind::ListItem{..})&&node.source_range.as_ref().is_some_and(|range|line_start<=range.start&&range.start<=position)
+        &&let Some(paragraph)=node.children.first().filter(|child|child.kind==TextViewNodeKind::Paragraph)
+        &&let Some(text)=paragraph.children.first()
+        &&matches!(&text.kind,TextViewNodeKind::Text(value) if value.starts_with('X'))
+        &&text.source_range.as_ref().is_some_and(|range|range.start==position){return Some(text.text_range.start);}
+    node.children.iter().find_map(|child|editing_list_marker(child,line_start,position))
+}
+/// Removes the virtual byte from both semantic text and original-source offsets.
+fn remove_editing_list_marker(node:&Arc<TextViewNode>,source_position:usize,text_position:usize)->Option<Arc<TextViewNode>>{
+    let kind=if node.source_range.as_ref().is_some_and(|range|range.start==source_position)&&node.text_range.start==text_position
+        &&let TextViewNodeKind::Text(value)=&node.kind{
+        let value=value.strip_prefix('X').expect("The identified list marker begins with its virtual byte");
+        if value.is_empty(){return None;}
+        TextViewNodeKind::Text(value.into())
+    }else{node.kind.clone()};
+    let range=|range:&Range<usize>,position:usize|range.start-usize::from(range.start>position)..range.end-usize::from(range.end>position);
+    Some(Arc::new(TextViewNode{kind,children:node.children.iter().filter_map(|child|remove_editing_list_marker(child,source_position,text_position)).collect(),
+        source_range:node.source_range.as_ref().map(|value|range(value,source_position)),text_range:range(&node.text_range,text_position)}))
+}
+fn editing_container_slots(node:&Arc<TextViewNode>,source:&str)->Arc<TextViewNode>{
+    let mut children=node.children.iter().map(|child|editing_container_slots(child,source)).collect::<Vec<_>>();
+    let mut kind=node.kind.clone();
+    // GFM requires item content after the checkbox marker. Editing an empty
+    // task still needs its checkbox and caret, without adding source characters.
+    if matches!(kind,TextViewNodeKind::ListItem{checked:None})&&children.first().is_some_and(|child|matches!(child.kind,TextViewNodeKind::Paragraph))
+        &&let Some(range)=&children[0].source_range {
+        let raw=&source[range.clone()];
+        let marker=raw.trim_end_matches([' ','\t']);
+        if matches!(marker,"[ ]"|"[x]"|"[X]") && (raw.len()>marker.len()||source.as_bytes().get(range.end).is_some_and(|byte|matches!(byte,b' '|b'\t'))) {
+            kind=TextViewNodeKind::ListItem{checked:Some(marker!="[ ]")};children.remove(0);
+        }
+    }
+    let empty_list_body=matches!(kind,TextViewNodeKind::ListItem{..})&&children.first().is_some_and(|child|matches!(child.kind,TextViewNodeKind::List{..}));
+    if (children.is_empty()||empty_list_body)&&matches!(kind,TextViewNodeKind::ListItem{..}|TextViewNodeKind::BlockQuote)&&let Some(range)=&node.source_range{
+        let mut anchor=if empty_list_body {
+            let line_end=range.start+source[range.clone()].find(['\r','\n']).unwrap_or(range.len());
+            let child_start=children[0].source_range.as_ref().expect("A Markdown child list has a source range").start;
+            line_end.min(child_start)
+        }else{range.end};
+        while source.as_bytes().get(anchor).is_some_and(|byte|matches!(byte,b' '|b'\t')){anchor+=1;}
+        children.insert(0,editing_paragraph(anchor,node.text_range.start));
+    }
+    if kind==node.kind&&children.iter().zip(node.children.iter()).all(|(a,b)|Arc::ptr_eq(a,b))&&children.len()==node.children.len(){return node.clone();}
+    Arc::new(TextViewNode{kind,children:children.into(),source_range:node.source_range.clone(),text_range:node.text_range.clone()})
+}
+fn editing_paragraph(source:usize,text:usize)->Arc<TextViewNode>{
+    Arc::new(TextViewNode{kind:TextViewNodeKind::Paragraph,children:Arc::from([]),source_range:Some(source..source),text_range:text..text})
+}
+/// Preserves source-encoded empty blocks without changing read-only Markdown parsing.
+fn editing_blank_paragraphs(node:&Arc<TextViewNode>,source:&str,position:usize)->Arc<TextViewNode>{
+    let mut children=Vec::new();
+    let mut previous_end=0;
+    let mut separator=0;
+    for child in node.children.iter(){
+        if let Some(range)=&child.source_range {
+            let gap=&source[previous_end..range.start];
+            if gap.chars().all(char::is_whitespace){
+                let lines=gap.match_indices('\n').map(|(offset,_)|previous_end+offset+1).collect::<Vec<_>>();
+                let count=lines.len().saturating_sub(separator)/2;
+                for index in 0..count {
+                    let line=separator+index*2;
+                    let start=if line==0{previous_end}else{lines[line-1]};
+                    let end=lines[line+1];
+                    let anchor=if start<=position&&position<end{position}else{start};
+                    children.push(editing_paragraph(anchor,child.text_range.start));
+                }
+            }
+            previous_end=range.end;
+            separator=2;
+        }
+        children.push(child.clone());
+    }
+    Arc::new(TextViewNode{kind:node.kind.clone(),children:children.into(),source_range:node.source_range.clone(),text_range:node.text_range.clone()})
+}
+fn last_editable_slot(node:&TextViewNode)->Option<&TextViewNode>{
+    if matches!(node.kind,TextViewNodeKind::Paragraph|TextViewNodeKind::Heading(_)|TextViewNodeKind::Code{..}|TextViewNodeKind::TableCell{..}){return Some(node);}
+    node.children.last().and_then(|child|last_editable_slot(child))
+}
+fn contains_editable_position(node:&TextViewNode,source:&str,position:usize)->bool{
+    if matches!(node.kind,TextViewNodeKind::Paragraph|TextViewNodeKind::Heading(_)|TextViewNodeKind::Code{..}|TextViewNodeKind::TableCell{..})&&let Some(range)=&node.source_range{
+        let mut end=range.end;while source.as_bytes().get(end).is_some_and(|byte|matches!(byte,b' '|b'\t')){end+=1;}
+        if range.start<=position&&position<=end{return true;}
+    }
+    node.children.iter().any(|child|contains_editable_position(child,source,position))
+}
+fn reconcile_node(node:&Arc<TextViewNode>,previous:&Arc<TextViewNode>)->Arc<TextViewNode>{
+    if node==previous{return previous.clone();}
+    let children=node.children.iter().enumerate().map(|(index,child)|match previous.children.get(index){Some(previous)=>reconcile_node(child,previous),None=>child.clone()}).collect();
+    Arc::new(TextViewNode{kind:node.kind.clone(),children,source_range:node.source_range.clone(),text_range:node.text_range.clone()})
 }
 fn shift_node(node:&TextViewNode,source:usize,text:usize)->Arc<TextViewNode>{
     Arc::new(TextViewNode{kind:node.kind.clone(),children:node.children.iter().map(|node|shift_node(node,source,text)).collect(),
@@ -292,4 +448,55 @@ mod tests {
         let referenced=TextViewDocument::parse("[link][id]\n\nlast",TextViewFormat::Markdown).unwrap().appended("\n\n[id]: https://example.com").unwrap();
         let mut found=false;walk(referenced.root(),&mut|node|if matches!(node.kind,TextViewNodeKind::Link(_)){found=true;});assert!(found);
     }
+    #[test]
+    fn editing_blank_paragraphs_preserve_heading_spacing_and_read_only_source(){
+        for (source,empty) in [("\n\n# Heading",2),("Before\n\n# Heading",1),("Before\n\n\n\n# Heading",2),("\r\n\r\n# 日本🙂",2),("\n\n\n\n# Heading",3)] {
+            let plain=TextViewDocument::parse(source,TextViewFormat::Markdown).unwrap();
+            let original=plain.root().clone();
+            let edited=plain.with_editing_slots(source.len()).unwrap();
+            let count=edited.blocks().iter().filter(|node|node.kind==TextViewNodeKind::Paragraph&&node.children.is_empty()).count();
+            assert_eq!(count,empty,"{source:?}");
+            assert_eq!(edited.source().as_ref(),source);
+            assert_eq!(edited.text(),plain.text());
+            assert_eq!(plain.root(),&original);
+            for node in edited.blocks(){assert!(source.get(node.source_range.clone().unwrap()).is_some());}
+        }
+    }
+    #[test]
+    fn active_empty_child_lists_preserve_source_and_original_byte_ranges(){
+        for source in ["- Parent\n  - ","1. Parent\n   1. ","* Parent\n  * ","+ Parent\n  + ","- 日本🙂\n  - ","- Parent\r\n  - ","> - Parent\n>   - ","- Parent\n  - \n\nAfter"] {
+            let position=source.find(" \n\nAfter").map_or(source.len(),|at|at+1);
+            let plain=TextViewDocument::parse(source,TextViewFormat::Markdown).unwrap();
+            let edited=plain.with_editing_slots(position).unwrap();
+            assert_eq!(edited.source().as_ref(),source);
+            let mut items=0;let mut empty=0;
+            walk(edited.root(),&mut|node|{
+                if matches!(node.kind,TextViewNodeKind::ListItem{..}){items+=1;}
+                if node.kind==TextViewNodeKind::Paragraph&&node.children.is_empty()&&node.source_range.as_ref()==Some(&(position..position)){empty+=1;}
+                assert!(edited.text().get(node.text_range.clone()).is_some(),"{source:?}: {node:?}");
+                if let Some(range)=&node.source_range{assert!(source.get(range.clone()).is_some(),"{source:?}: {node:?}");}
+                assert!(!matches!(&node.kind,TextViewNodeKind::Text(value) if value.as_ref()=="X"));
+            });
+            assert_eq!(items,2,"{source:?}");assert_eq!(empty,1,"{source:?}");
+            assert!(!edited.text().contains('X'));
+            if source.ends_with("After"){assert!(edited.text().contains("After"));}
+        }
+    }
+    #[test]
+    fn editing_slots_preserve_authored_setext_and_read_only_parsing(){
+        for source in ["Heading\n- ","- Heading\n  -","- Heading\n  --- ","- Heading\n  === "] {
+            let plain=TextViewDocument::parse(source,TextViewFormat::Markdown).unwrap();
+            let mut before=Vec::new();walk(plain.root(),&mut|node|if matches!(node.kind,TextViewNodeKind::Heading(_)){before.push(node.kind.clone());});
+            let edited=plain.with_editing_slots(source.len()).unwrap();
+            let mut after=Vec::new();walk(edited.root(),&mut|node|if matches!(node.kind,TextViewNodeKind::Heading(_)){after.push(node.kind.clone());});
+            assert_eq!(after,before,"{source:?}");assert!(!before.is_empty(),"{source:?}");
+            assert_eq!(plain.source(),edited.source());
+        }
+        let source="- Parent\n  - ";
+        let plain=TextViewDocument::parse(source,TextViewFormat::Markdown).unwrap();
+        let original=plain.root().clone();
+        let _=plain.with_editing_slots(source.len()).unwrap();
+        assert_eq!(plain.root(),&original);
+    }
+
 }

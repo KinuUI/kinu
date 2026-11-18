@@ -7197,6 +7197,25 @@ pub(super) fn tree_docs() -> &'static ComponentDocs {
 }
 
 
+pub use kinu_gallery_components::{block_editor, block_editor_compact};
+pub(super) fn block_editor_docs() -> &'static ComponentDocs {
+    &ComponentDocs {
+        installation: Some("cargo kinu add block-editor"), manual: Some("component-block-editor"),
+        summary: "Edit a shared Markdown document with native text, tables, and code blocks.",
+        guidelines: &["Retain one EditorSession<MarkdownDocument> and the BlockEditorState between renders.", "Read and save the session's source snapshot. Source and rich views share one edit history."],
+        anatomy: include_str!("block_editor_anatomy.rs"),
+        api: &[
+            ApiEntry { name: "BlockEditor::new(&state)", value_type: "BlockEditor", default: "Required", description: "Presents an application-owned Markdown editing session." },
+            ApiEntry { name: "viewport_height", value_type: "Pixels", default: "Natural height", description: "Keeps text, tables, and code in one scrollable document." },
+            ApiEntry { name: "size", value_type: "ControlSize", default: "Theme", description: "Uses the same type scale and spacing as TextView." },
+        ], example: None,
+        previews: &[
+            PreviewDefinition { frame: PreviewFrame::Standard, id: "main-preview", title: "Document", description: "", max_width: 640., source: include_str!("block_editor.rs"), create: |window,cx| window.use_keyed_state("component-block-editor",cx,|window,cx|block_editor::BlockEditorPreview::new(window,cx)).into() },
+            PreviewDefinition { frame: PreviewFrame::Standard, id: "block-editor-compact", title: "Compact", description: "", max_width: 640., source: include_str!("block_editor_compact.rs"), create: |window,cx| window.use_keyed_state("component-block-editor-compact",cx,|window,cx|block_editor_compact::CompactBlockEditor::new(window,cx)).into() },
+        ],
+    }
+}
+
 pub(super) fn dock_docs() -> &'static ComponentDocs {
     &ComponentDocs {
         installation: Some("cargo kinu add dock\ncargo kinu add toggle"),

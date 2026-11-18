@@ -819,6 +819,12 @@ fn install_source(
         let items = registry.resolve(&selected)?;
         validate_required_theme_tokens(&project, &config, &registry, &items)?;
         let mut plan = ignore_metadata(Plan::default(), &project)?;
+        let features = items.iter().flat_map(|item| item.kinu_ui_features.iter().map(String::as_str))
+            .collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+        let manifest_path = project.join("Cargo.toml");
+        let source = plan.content(&manifest_path)?.context("Installation project is missing Cargo.toml")?;
+        let manifest = config.manifest_features_from_source(&source, &features)?;
+        if manifest != source { plan = plan.stage(manifest_path, manifest)?; }
         let config_path = project.join("kinu.toml");
         let original = fs::read_to_string(&config_path)?;
         let normalized = config::without_legacy_style(&original)?;
@@ -829,7 +835,7 @@ fn install_source(
         } else {
             ThemeExtension::ThemeOnly
         };
-        if !selected.starts_with("utility-") || items.iter().any(|item| item.name == "theme" || item.name.starts_with("component-")) {
+        if items.iter().any(|item| !item.files.is_empty()) && (!selected.starts_with("utility-") || items.iter().any(|item| item.name == "theme" || item.name.starts_with("component-"))) {
             plan = prepare_theme(plan, &project, &config, &registry, extension)?;
         }
         for item in items {

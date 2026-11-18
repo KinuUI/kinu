@@ -14,7 +14,7 @@ impl Default for EditorTabSize {
     }
 }
 impl EditorTabSize {
-    fn indent(self) -> String {
+    pub(crate) fn indent(self) -> String {
         if self.soft_tabs { " ".repeat(self.width.get()) } else { "\t".into() }
     }
 }
@@ -35,6 +35,7 @@ impl EditorState {
         cx.notify();
     }
     pub(super) fn on_command(&mut self, action: &InputCommand, window: &mut Window, cx: &mut Context<Self>) {
+        self.synchronize_binding(cx);
         // A search Input owns the nearest text context. Its unhandled Cancel
         // bubbles here, while ordinary document commands still require editor focus.
         if matches!(action.command, TextCommand::Cancel { .. }) && self.search.is_open()
@@ -128,6 +129,7 @@ impl EditorState {
         cx.stop_propagation();
     }
     pub(super) fn on_indent(&mut self, action: &actions::EditorIndentAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.synchronize_binding(cx);
         if self.disabled || !self.focus.is_focused(window) { cx.propagate(); return; }
         if self.document.marked().is_some() { cx.stop_propagation(); return; }
         if !action.outdent && self.accept_provider_item(window, cx) { cx.stop_propagation(); return; }
@@ -146,6 +148,7 @@ impl EditorState {
         cx.stop_propagation();
     }
     pub(super) fn on_block_indent(&mut self, action: &actions::EditorBlockIndentAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.synchronize_binding(cx);
         if self.disabled || !self.focus.is_focused(window) { cx.propagate(); return; }
         if self.document.marked().is_some() { cx.stop_propagation(); return; }
         if self.editable() {
@@ -199,6 +202,7 @@ impl EditorState {
     }
 
     pub(super) fn on_page(&mut self, action: &actions::EditorPageAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.synchronize_binding(cx);
         if self.disabled || !self.focus.is_focused(window) { cx.propagate(); return; }
         if self.document.marked().is_some() { cx.stop_propagation(); return; }
         let rows = self.layout.borrow().as_ref().map(|layout| {
@@ -220,6 +224,7 @@ impl EditorState {
         cx.stop_propagation();
     }
     pub(super) fn on_kill_line(&mut self, action: &actions::EditorKillLineAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.synchronize_binding(cx);
         if self.disabled || !self.focus.is_focused(window) { cx.propagate(); return; }
         if self.document.marked().is_some() { cx.stop_propagation(); return; }
         if self.editable() {

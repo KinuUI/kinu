@@ -1,6 +1,6 @@
 use super::*;
-use gpui::AppContext;
 use crate::test_support::{draw, key};
+use gpui::AppContext;
 use gpui::{PlatformWindow as _, Render, TestAppContext, VisualTestContext, point, px, size};
 fn native<R>(
     cx: &mut VisualTestContext,
@@ -1532,19 +1532,33 @@ fn profile_command_projection() {
         for query in ["", " ", "document red"] {
             let mut samples = Vec::new();
             for _ in 0..32 {
-                let items = (0..count).map(|index| {
-                    CommandItem::new(format!("item-{index}"), index, format!("Document {index}"))
+                let items = (0..count)
+                    .map(|index| {
+                        CommandItem::new(
+                            format!("item-{index}"),
+                            index,
+                            format!("Document {index}"),
+                        )
                         .description("Red document with searchable metadata")
                         .keywords(vec!["create".into(), "workspace".into()])
-                        .group(if index % 2 == 0 { "Actions" } else { "Go to" })
-                }).collect();
+                        .group(if index % 2 == 0 {
+                            "Actions"
+                        } else {
+                            "Go to"
+                        })
+                    })
+                    .collect();
                 let started = std::time::Instant::now();
-                let projected = project_items(items, query, CommandSearch::AllWordsInSourceOrder, None);
+                let projected =
+                    project_items(items, query, CommandSearch::AllWordsInSourceOrder, None);
                 assert_eq!(std::hint::black_box(&projected).len(), count);
                 samples.push(started.elapsed().as_secs_f64() * 1000.);
             }
             samples.sort_by(f64::total_cmp);
-            eprintln!("COMMAND_PROJECTION count={count} query={query:?} p50={:.3}ms p95={:.3}ms", samples[16], samples[30]);
+            eprintln!(
+                "COMMAND_PROJECTION count={count} query={query:?} p50={:.3}ms p95={:.3}ms",
+                samples[16], samples[30]
+            );
         }
     }
 }
@@ -1555,11 +1569,22 @@ fn empty_word_queries_preserve_disabled_choices_and_section_order() {
         let projected = project_items(
             vec![
                 CommandItem::new("first", 1, "東京").group("One"),
-                CommandItem::new("second", 2, "Résumé").group("Two").disabled(true),
+                CommandItem::new("second", 2, "Résumé")
+                    .group("Two")
+                    .disabled(true),
                 CommandItem::new("third", 3, "Café").group("One"),
-            ], query, CommandSearch::AllWordsInSourceOrder, None,
+            ],
+            query,
+            CommandSearch::AllWordsInSourceOrder,
+            None,
         );
-        assert_eq!(projected.iter().map(|row| row.item.value).collect::<Vec<_>>(), vec![1, 3, 2]);
+        assert_eq!(
+            projected
+                .iter()
+                .map(|row| row.item.value)
+                .collect::<Vec<_>>(),
+            vec![1, 3, 2]
+        );
         assert!(projected[2].item.disabled);
     }
 }
@@ -1567,17 +1592,27 @@ fn empty_word_queries_preserve_disabled_choices_and_section_order() {
 #[gpui::test]
 #[ignore = "Manual row rebuild timing; excludes native presentation"]
 fn profile_command_row_rebuilds(cx: &mut TestAppContext) {
-    struct RebuildFixture { count: usize, renders: Rc<Cell<usize>>, rows: Rc<Cell<usize>> }
+    struct RebuildFixture {
+        count: usize,
+        renders: Rc<Cell<usize>>,
+        rows: Rc<Cell<usize>>,
+    }
     impl Render for RebuildFixture {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             self.renders.set(self.renders.get() + 1);
             let rows = self.rows.clone();
             let mut command = Command::new("rebuild-profile", "")
-                .search(CommandSearch::AllWordsInSourceOrder).w_full();
+                .search(CommandSearch::AllWordsInSourceOrder)
+                .w_full();
             for index in 0..self.count {
                 let rows = rows.clone();
-                command = command.item(CommandItem::new(format!("row-{index}"), index, format!("Row {index}"))
-                    .content_with_state(move |facts, _, _| { rows.set(rows.get() + 1); gpui::div().child(facts.label.clone()).into_any_element() }));
+                command = command.item(
+                    CommandItem::new(format!("row-{index}"), index, format!("Row {index}"))
+                        .content_with_state(move |facts, _, _| {
+                            rows.set(rows.get() + 1);
+                            gpui::div().child(facts.label.clone()).into_any_element()
+                        }),
+                );
             }
             command
         }
@@ -1585,7 +1620,11 @@ fn profile_command_row_rebuilds(cx: &mut TestAppContext) {
     for count in [15, 250, 1_000] {
         let renders = Rc::new(Cell::new(0));
         let rows = Rc::new(Cell::new(0));
-        let (view, cx) = cx.add_window_view(|_, _| RebuildFixture { count, renders: renders.clone(), rows: rows.clone() });
+        let (view, cx) = cx.add_window_view(|_, _| RebuildFixture {
+            count,
+            renders: renders.clone(),
+            rows: rows.clone(),
+        });
         cx.simulate_resize(size(px(540.), px(500.)));
         draw(cx);
         let mut samples = Vec::new();
@@ -1598,8 +1637,16 @@ fn profile_command_row_rebuilds(cx: &mut TestAppContext) {
             samples.push(started.elapsed().as_secs_f64() * 1000.);
         }
         samples.sort_by(f64::total_cmp);
-        assert_eq!(rows.get() - before, (renders.get() - renders_before) * count);
-        eprintln!("COMMAND_REBUILD count={count} p50={:.3}ms p95={:.3}ms rows_per_render={count} renders={}", samples[8], samples[15], renders.get() - renders_before);
+        assert_eq!(
+            rows.get() - before,
+            (renders.get() - renders_before) * count
+        );
+        eprintln!(
+            "COMMAND_REBUILD count={count} p50={:.3}ms p95={:.3}ms rows_per_render={count} renders={}",
+            samples[8],
+            samples[15],
+            renders.get() - renders_before
+        );
     }
 }
 
@@ -1618,7 +1665,8 @@ mod lazy_generation_scale {
             appearance.list = div().max_h(px(160.)).style().clone();
             let mut command = Command::new("command-scale", "")
                 .w(px(320.))
-                .appearance(appearance).scroll_reveal(self.reveal);
+                .appearance(appearance)
+                .scroll_reveal(self.reveal);
             for index in 0..self.count {
                 let generated = self.generated.clone();
                 command = command.item(
@@ -1642,7 +1690,8 @@ mod lazy_generation_scale {
             let generated = Rc::new(Cell::new(0));
             let (view, visual) = cx.add_window_view(|_, _| ScaleFixture {
                 count,
-                generated: generated.clone(), reveal,
+                generated: generated.clone(),
+                reveal,
             });
             visual.simulate_resize(size(px(600.), px(400.)));
             let mounted_at = Instant::now();
@@ -1672,25 +1721,40 @@ mod lazy_generation_scale {
     }
     #[gpui::test]
     fn records_centered_row_generation_and_forced_draw_cost(cx: &mut TestAppContext) {
-        record_scale(cx, CommandRevealPolicy::CenteredSpring(gpui::SpringConfig::new(625., 50., 1.)),
-            "COMMAND_CENTER_LAZY_SCALE");
+        record_scale(
+            cx,
+            CommandRevealPolicy::CenteredSpring(gpui::SpringConfig::new(625., 50., 1.)),
+            "COMMAND_CENTER_LAZY_SCALE",
+        );
     }
-    fn assert_bounded_generation(cx: &mut TestAppContext, reveal: CommandRevealPolicy, maximum_generated: usize) {
+    fn assert_bounded_generation(
+        cx: &mut TestAppContext,
+        reveal: CommandRevealPolicy,
+        maximum_generated: usize,
+    ) {
         for count in [100, 1_000, 10_000] {
             let generated = Rc::new(Cell::new(0));
             let (view, visual) = cx.add_window_view(|_, _| ScaleFixture {
-                count, generated: generated.clone(), reveal,
+                count,
+                generated: generated.clone(),
+                reveal,
             });
             visual.simulate_resize(size(px(600.), px(400.)));
             draw(visual);
-            assert!(generated.get() > 0 && generated.get() < maximum_generated,
-                "Only viewport rows and overdraw may be constructed: count={count}, generated={}", generated.get());
+            assert!(
+                generated.get() > 0 && generated.get() < maximum_generated,
+                "Only viewport rows and overdraw may be constructed: count={count}, generated={}",
+                generated.get()
+            );
             generated.set(0);
             view.update(visual, |_, cx| cx.notify());
             visual.update(|window, _| window.refresh());
             draw(visual);
-            assert!(generated.get() > 0 && generated.get() < maximum_generated,
-                "A normal redraw must retain lazy generation: count={count}, generated={}", generated.get());
+            assert!(
+                generated.get() > 0 && generated.get() < maximum_generated,
+                "A normal redraw must retain lazy generation: count={count}, generated={}",
+                generated.get()
+            );
         }
     }
 
@@ -1700,15 +1764,25 @@ mod lazy_generation_scale {
     }
     #[gpui::test]
     fn centered_row_generation_is_bounded_on_unchanged_forced_draw(cx: &mut TestAppContext) {
-        assert_bounded_generation(cx, CommandRevealPolicy::CenteredSpring(gpui::SpringConfig::new(625., 50., 1.)), 512);
+        assert_bounded_generation(
+            cx,
+            CommandRevealPolicy::CenteredSpring(gpui::SpringConfig::new(625., 50., 1.)),
+            512,
+        );
     }
 }
 mod lazy_command_regression {
     use super::*;
     use std::{cell::Cell, rc::Rc};
 
-    enum Content { Owned, Presented }
-    struct GeometryFixture { content: Content, generated: Rc<Cell<usize>> }
+    enum Content {
+        Owned,
+        Presented,
+    }
+    struct GeometryFixture {
+        content: Content,
+        generated: Rc<Cell<usize>>,
+    }
     impl Render for GeometryFixture {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let mut appearance = CommandAppearance::default();
@@ -1716,41 +1790,67 @@ mod lazy_command_regression {
             appearance.group = div().p(px(4.)).style().clone();
             appearance.heading = div().h(px(16.)).style().clone();
             appearance.separator = div().h(px(1.)).style().clone();
-            let mut command = Command::new("geometry-command", "").w(px(320.)).appearance(appearance);
+            let mut command = Command::new("geometry-command", "")
+                .w(px(320.))
+                .appearance(appearance);
             for (index, height) in [20., 44., 28., 36.].into_iter().enumerate() {
-                let item = CommandItem::new(("geometry", index), index, format!("Geometry {index}"))
-                    .group(if index < 2 { "First" } else { "Second" });
+                let item =
+                    CommandItem::new(("geometry", index), index, format!("Geometry {index}"))
+                        .group(if index < 2 { "First" } else { "Second" });
                 let generated = self.generated.clone();
                 let build = move || {
                     generated.set(generated.get() + 1);
-                    div().h(px(height)).w_full()
+                    div()
+                        .h(px(height))
+                        .w_full()
                         .debug_selector(move || match index {
-                            0 => "command-geometry-0".into(), 1 => "command-geometry-1".into(),
-                            2 => "command-geometry-2".into(), _ => "command-geometry-3".into(),
-                        }).child(format!("Geometry {index}"))
+                            0 => "command-geometry-0".into(),
+                            1 => "command-geometry-1".into(),
+                            2 => "command-geometry-2".into(),
+                            _ => "command-geometry-3".into(),
+                        })
+                        .child(format!("Geometry {index}"))
                 };
                 command = command.item(match self.content {
                     Content::Owned => item.content(build()),
-                    Content::Presented => item.content_with_state(move |_, _, _| build().into_any_element()),
+                    Content::Presented => {
+                        item.content_with_state(move |_, _, _| build().into_any_element())
+                    }
                 });
             }
             command
         }
     }
     fn geometry(cx: &mut TestAppContext, content: Content) -> [gpui::Bounds<gpui::Pixels>; 4] {
-        let (_, visual) = cx.add_window_view(|_, _| GeometryFixture { content, generated: Rc::new(Cell::new(0)) });
+        let (_, visual) = cx.add_window_view(|_, _| GeometryFixture {
+            content,
+            generated: Rc::new(Cell::new(0)),
+        });
         visual.simulate_resize(size(px(600.), px(500.)));
         draw(visual);
-        ["command-geometry-0", "command-geometry-1", "command-geometry-2", "command-geometry-3"]
-            .map(|selector| visual.debug_bounds(selector).expect("All short-list rows must be materialized"))
+        [
+            "command-geometry-0",
+            "command-geometry-1",
+            "command-geometry-2",
+            "command-geometry-3",
+        ]
+        .map(|selector| {
+            visual
+                .debug_bounds(selector)
+                .expect("All short-list rows must be materialized")
+        })
     }
     #[gpui::test]
-    fn repeatable_groups_keep_owned_padding_headings_separators_and_variable_heights(cx: &mut TestAppContext) {
+    fn repeatable_groups_keep_owned_padding_headings_separators_and_variable_heights(
+        cx: &mut TestAppContext,
+    ) {
         let owned = geometry(cx, Content::Owned);
         let presented = geometry(cx, Content::Presented);
-        assert_eq!(owned, presented, "Lazy rows must preserve the existing eager composition's measured geometry");
+        assert_eq!(
+            owned, presented,
+            "Lazy rows must preserve the existing eager composition's measured geometry"
+        );
     }
-
 }
 
 mod lazy_command_semantic_regression {
@@ -1783,15 +1883,19 @@ mod lazy_command_semantic_regression {
                 .parts_presentation(parts);
             for index in 0..200 {
                 command = command.item(
-                    CommandItem::new(("semantic-row", index as usize), index, format!("Item {index:05}"))
-                        .disabled(index == 1)
-                        .content_with_state(|facts, _, _| {
-                            div()
-                                .w_full()
-                                .h(px(20.))
-                                .child(facts.label.clone())
-                                .into_any_element()
-                        }),
+                    CommandItem::new(
+                        ("semantic-row", index as usize),
+                        index,
+                        format!("Item {index:05}"),
+                    )
+                    .disabled(index == 1)
+                    .content_with_state(|facts, _, _| {
+                        div()
+                            .w_full()
+                            .h(px(20.))
+                            .child(facts.label.clone())
+                            .into_any_element()
+                    }),
                 );
             }
             command
@@ -2026,4 +2130,82 @@ mod lazy_command_centered_regression {
             "Pointer cancellation must prevent a delayed scroll: stopped={stopped:?}, after={after:?}"
         );
     }
+}
+
+struct ExternalFixture {
+    host: CommandInputHost,
+    query: SharedString,
+    activated: Vec<u8>,
+}
+impl Render for ExternalFixture {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .w(px(320.))
+            .child(
+                Input::new("external-query", self.query.clone())
+                    .track_focus(&self.host.focus)
+                    .accessibility_label("External query")
+                    .on_change(cx.listener(|state, value: &SharedString, _, cx| {
+                        state.query = value.clone();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Command::new("external-results", self.query.clone())
+                    .external_input(self.host.clone())
+                    .item(CommandItem::new("alpha", 1u8, "Alpha"))
+                    .item(CommandItem::new("beta", 2u8, "Beta"))
+                    .on_activate(cx.listener(|state, value: &u8, _, cx| {
+                        state.activated.push(*value);
+                        cx.notify();
+                    })),
+            )
+    }
+}
+#[gpui::test]
+fn external_owner_keeps_native_input_and_activation_releases_its_update_lease(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = cx.add_window_view(|_, cx| ExternalFixture {
+        host: CommandInputHost::new(cx.focus_handle(), "external-query-owner"),
+        query: "".into(),
+        activated: Vec::new(),
+    });
+    cx.update(|window, cx| {
+        window.simulate_a11y_activation().unwrap();
+        let focus = view.read(cx).host.focus.clone();
+        window.focus(&focus, cx);
+    });
+    draw(cx);
+    native(cx, |input| {
+        assert_eq!(input.text_for_range(0..100, &mut None).unwrap(), "")
+    });
+    cx.update(|window, cx| {
+        view.update(cx, |state, cx| {
+            assert!(state.host.request(CommandInputAction::Next, window, cx));
+            assert!(state.host.request(CommandInputAction::Activate, window, cx));
+        })
+    });
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(
+        view.read_with(cx, |state, _| state.activated.clone()),
+        vec![2]
+    );
+    native(cx, |input| input.replace_text_in_range(None, "Al"));
+    draw(cx);
+    native(cx, |input| {
+        assert_eq!(input.text_for_range(0..100, &mut None).unwrap(), "Al")
+    });
+    let json = tree(cx).to_string();
+    assert!(json.contains("External query"));
+    assert!(
+        !json.contains("Command menu"),
+        "External command must not mount another query input"
+    );
+    let host = view.read_with(cx, |state, _| state.host.clone());
+    host.disconnect();
+    cx.update(|window, cx| assert!(!host.request(CommandInputAction::Activate, window, cx)));
 }

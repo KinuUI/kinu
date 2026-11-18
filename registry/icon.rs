@@ -24,6 +24,7 @@ pub enum IconName {
     Lightbulb,
     SlidersHorizontal,
     MoreVertical,
+    GripVertical,
     CornerDownRight,
     Circle,
     Shield,
@@ -143,6 +144,7 @@ impl IconName {
     fn bytes(self) -> &'static [u8] {
         match self {
             Self::CornerDownRight => include_bytes!("assets/icons/corner-down-right.svg"),
+            Self::GripVertical => include_bytes!("assets/icons/grip-vertical.svg"),
             Self::MoreVertical => include_bytes!("assets/icons/ellipsis-vertical.svg"),
             Self::SlidersHorizontal => include_bytes!("assets/icons/sliders-horizontal.svg"),
             Self::Lightbulb => include_bytes!("assets/icons/lightbulb.svg"),

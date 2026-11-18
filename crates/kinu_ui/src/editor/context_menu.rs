@@ -30,9 +30,12 @@ impl EditorState {
         }
     }
     pub(super) fn pointer_context_request(&mut self, event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.synchronize_binding(cx);
         if self.disabled || !self.context_menu_enabled { return; }
+        self.document.activate();
         self.document.commit_composition();
         self.document.break_coalescing();
+        self.flush_binding(cx);
         self.clear_diagnostic_hover(cx);
         let offset = self.layout.borrow().as_ref().and_then(|layout| layout.byte_offset_for_position(event.position));
         if let Some(offset) = offset {
