@@ -20,9 +20,9 @@ The workspace also includes the component registry, CLI, and gallery.
 Add the published Kinu packages to your application:
 
 ```toml
-gpui = { package = "kinu-gpui", version = "=0.2.1" }
-gpui_platform = { package = "kinu-gpui-platform", version = "=0.2.1", features = ["font-kit"] }
-kinu_ui = "=0.2.1"
+gpui = { package = "kinu-gpui", version = "=0.2.2" }
+gpui_platform = { package = "kinu-gpui-platform", version = "=0.2.2", features = ["font-kit"] }
+kinu_ui = "=0.2.2"
 ```
 
 Enable `x11` and/or `wayland` on `gpui_platform` when selecting Linux backends.
@@ -36,6 +36,16 @@ Enable `x11` and/or `wayland` on `gpui_platform` when selecting Linux backends.
 Styled components and theme files are copied into the application as editable source. Their behavior is provided by `kinu_ui`.
 
 Edit the installed `button.rs` to customize variants and sizes. Colors and shared presentation settings come from the application-owned `theme.toml`; per-button GPUI style methods override the component defaults.
+
+## Install editable components
+
+Install the CLI and initialize an existing Rust application:
+
+```sh
+cargo install cargo-kinu --version 0.2.2 --locked
+cargo kinu init --project /path/to/app --sdk-version 0.2.2
+cargo kinu add button --project /path/to/app
+```
 
 ## Build from source
 

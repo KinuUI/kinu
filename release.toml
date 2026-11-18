@@ -1,4 +1,4 @@
-version = "0.2.1"
+version = "0.2.2"
 snapshot_version = "0.3.10"
 snapshot_source_revision = "c4273271092b0287f7d181f616bd5171e0a2f70c"
 repository = "https://github.com/KinuUI/kinu"
@@ -16,6 +16,7 @@ gpui_linux = "kinu-gpui-linux"
 gpui_windows = "kinu-gpui-windows"
 gpui_platform = "kinu-gpui-platform"
 kinu_ui = "kinu_ui"
+kinu_cli = "cargo-kinu"
 
 [existing_dependencies]
 

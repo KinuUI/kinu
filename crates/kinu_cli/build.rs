@@ -64,6 +64,9 @@ fn main() {
             }
         }
     }
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
+    fs::write(out.join("registry-files.json"), serde_json::to_vec(&sources).expect("Serialize registry inputs"))
+        .expect("Write registry input list");
     let mut bundle = String::from("static BUNDLED_FILES: &[(&str, &[u8])] = &[\n");
     for source in sources {
         let disk = root
@@ -81,6 +84,5 @@ fn main() {
     bundle.push_str("pub(crate) const KINU_UI_FEATURES: &[&str] = &[\n");
     for feature in sdk.features.keys() { bundle.push_str(&format!("{feature:?},\n")); }
     bundle.push_str("];\n");
-    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
     fs::write(out.join("registry_bundle.rs"), bundle).expect("Write registry bundle");
 }

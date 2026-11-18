@@ -25,6 +25,7 @@ DESCRIPTIONS = {
     "gpui": "Kinu's GPUI fork.",
     "gpui_platform": "Platform entry points for Kinu's GPUI fork.",
     "kinu_ui": "Unstyled UI primitives for Kinu.",
+    "kinu_cli": "Install editable Kinu components and themes into Rust applications.",
 }
 
 
@@ -136,7 +137,7 @@ def render_features(package):
 LIB_KINDS = {"lib", "proc-macro", "rlib", "dylib", "cdylib", "staticlib"}
 
 
-def lib_block(package, crate_root):
+def target_blocks(package, crate_root):
     libs = [
         target
         for target in package["targets"]
@@ -154,6 +155,10 @@ def lib_block(package, crate_root):
         rendered = ", ".join(toml_string(kind) for kind in crate_types)
         lines.append(f"crate-type = [{rendered}]")
     lines.append("")
+    for target in package["targets"]:
+        if "bin" in target["kind"]:
+            rel = Path(target["src_path"]).relative_to(crate_root).as_posix()
+            lines.extend(["[[bin]]", f"name = {toml_string(target['name'])}", f"path = {toml_string(rel)}", ""])
     return "\n".join(lines)
 
 
@@ -177,14 +182,14 @@ def manifest(package, stage_dirs):
         autoexamples = false
         autotests = false
         autobenches = false
-        include = ["/src/**", "/resources/**", "/build-support/**", "/build.rs", "/Cargo.toml", "/README.md", "/LICENSE-APACHE", "/LICENSE-BASE-UI-MIT", "/NOTICE"]
+        include = ["/src/**", "/resources/**", "/build-support/**", "/registry/**", "/build.rs", "/Cargo.toml", "/README.md", "/LICENSE-APACHE", "/LICENSE-BASE-UI-MIT", "/NOTICE"]
         """
     )
     crate_root = Path(package["manifest_path"]).parent
     return (
         header
         + "\n"
-        + lib_block(package, crate_root)
+        + target_blocks(package, crate_root)
         + render_features(package)
         + render_deps(package, stage_dirs)
         + "\n[lints.rust]\n" + RUST_LINTS
@@ -234,7 +239,7 @@ def main():
             manifest(all_pkgs[name], paths)
         )
         shutil.copyfile(ROOT / "LICENSE-APACHE", dirs[name] / "LICENSE-APACHE")
-        if name == "kinu_ui":
+        if name in {"kinu_ui", "kinu_cli"}:
             shutil.copyfile(ROOT / "LICENSE-BASE-UI-MIT", dirs[name] / "LICENSE-BASE-UI-MIT")
         (dirs[name] / "README.md").write_text(
             f'# {PACKAGES[name]}\n\n'
@@ -252,10 +257,57 @@ def main():
         notice = ROOT / "NOTICE"
         if notice.is_file():
             shutil.copyfile(notice, dirs[name] / "NOTICE")
-        elif name != "kinu_ui":
+        elif name not in {"kinu_ui", "kinu_cli"}:
             (dirs[name] / "NOTICE").write_text("Kinu contains modified code from Zed's GPUI, distributed under Apache-2.0.\nOriginal copyright and license notices in source files are retained.\n")
         else:
             (dirs[name] / "NOTICE").write_text("Kinu UI includes work adapted from Base UI. See LICENSE-BASE-UI-MIT for its copyright and license notice.\n")
+
+    cli = dirs["kinu_cli"]
+    messages = subprocess.check_output(
+        ["cargo", "build", "--offline", "--locked", "-p", "kinu_cli", "--message-format=json"],
+        cwd=ROOT, text=True,
+    )
+    outputs = [
+        message["out_dir"]
+        for line in messages.splitlines()
+        if (message := json.loads(line))["reason"] == "build-script-executed"
+        and message["package_id"] == all_pkgs["kinu_cli"]["id"]
+    ]
+    if len(outputs) != 1:
+        raise ValueError(f"Expected one CLI registry build output, found {len(outputs)}")
+    sources = json.loads((Path(outputs[0]) / "registry-files.json").read_text())
+    for relative in [*sources, "registry.toml", "generated/presets.json"]:
+        path = Path(relative)
+        if path.is_absolute() or ".." in path.parts:
+            raise ValueError(f"Invalid CLI registry input: {relative}")
+        destination = cli / "registry" / path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / "registry" / path, destination)
+    (cli / "build-support").mkdir()
+    shutil.copyfile(ROOT / "crates/kinu_ui/Cargo.toml", cli / "build-support/kinu_ui.toml")
+    build = cli / "build.rs"
+    original = build.read_text()
+    root_needle = '.join("../../registry")'
+    sdk_needle = 'root.parent().expect("SDK root").join("crates/kinu_ui/Cargo.toml")'
+    if original.count(root_needle) != 1 or original.count(sdk_needle) != 1:
+        raise ValueError("CLI registry input layout changed; review standalone packaging")
+    build.write_text(original.replace(root_needle, '.join("registry")').replace(
+        sdk_needle, 'root.parent().expect("CLI package root").join("build-support/kinu_ui.toml")'))
+    registry = cli / "src/registry.rs"
+    original = registry.read_text()
+    needle = 'include_str!("../../../registry/registry.toml")'
+    if original.count(needle) != 1:
+        raise ValueError("CLI registry manifest lookup changed; review standalone packaging")
+    registry.write_text(original.replace(needle, 'include_str!("../registry/registry.toml")'))
+    (cli / "README.md").write_text(
+        '# cargo-kinu\n\nInstall editable Kinu components and themes into Rust applications.\n\n'
+        + f'```sh\ncargo install cargo-kinu --version {VERSION} --locked\n'
+        + f'cargo kinu init --project /path/to/app --sdk-version {VERSION}\n'
+        + 'cargo kinu add button --project /path/to/app\n```\n\n'
+        + f'Use Rust {CONFIG["rust_version"]}. Component sources and theme settings remain application-owned.\n\n'
+        + f'See [Kinu]({REPOSITORY}) for application dependencies and platform requirements.\n\n'
+        + '## License\n\nSee LICENSE-APACHE, LICENSE-BASE-UI-MIT, NOTICE and the bundled asset licenses.\n'
+    )
 
     core_manifest = dirs["gpui"] / "Cargo.toml"
     core_text = core_manifest.read_text()
