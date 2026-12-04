@@ -268,6 +268,31 @@ impl BoundEditorState {
         self.state
             .update(cx, |state, cx| state.set_accessibility_label(label, cx));
     }
+    /// Selects this view's grammar without changing the shared document or history.
+    /// Passing None restores plain text. Requires the syntax feature.
+    #[cfg(feature = "syntax")]
+    pub fn set_language(
+        &self,
+        language: Option<std::sync::Arc<crate::syntax::SyntaxLanguage>>,
+        cx: &mut App,
+    ) {
+        self.state.update(cx, |state, cx| state.set_language(language, cx));
+    }
+    /// Selects this view's language and embedded-language registry atomically.
+    /// An unknown name leaves the active parser unchanged. Requires syntax.
+    #[cfg(feature = "syntax")]
+    pub fn set_language_with_registry(
+        &self,
+        registry: std::sync::Arc<crate::syntax::LanguageRegistry>,
+        name: &str,
+        cx: &mut App,
+    ) -> Result<(), crate::syntax::SyntaxError> {
+        self.state.update(cx, |state, cx| state.set_language_with_registry(registry, name, cx))
+    }
+    /// Updates this view's capture styles without reparsing or changing sibling views.
+    pub fn set_syntax_theme(&self, theme: Vec<(String, gpui::HighlightStyle)>, cx: &mut App) {
+        self.state.update(cx, |state, cx| state.set_syntax_theme(theme, cx));
+    }
     pub fn set_read_only(&self, value: bool, window: &mut Window, cx: &mut App) {
         self.state
             .update(cx, |state, cx| state.set_read_only(value, window, cx));
@@ -668,5 +693,120 @@ impl EditorState {
     }
     pub(super) fn flush_binding(&mut self, cx: &mut Context<Self>) {
         self.document.notify_binding(cx.entity_id(), cx);
+    }
+}
+
+#[cfg(all(test, feature = "syntax-rust", feature = "block-editor"))]
+mod syntax_tests {
+    use super::*;
+    use crate::{block_editor::MarkdownDocument, syntax::LanguageRegistry};
+    use gpui::{ParentElement, Render, Styled, TestAppContext, VisualTestContext, div, px};
+    use std::sync::Arc;
+
+    const SOURCE: &str = "fn main() { let value = 1; }\n";
+
+    struct SharedSyntax {
+        session: EditorSession<MarkdownDocument>,
+        views: [BoundEditorState; 2],
+    }
+    impl Render for SharedSyntax {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().flex().flex_col()
+                .child(self.views[0].editor().w(px(600.)).h(px(160.)))
+                .child(self.views[1].editor().w(px(600.)).h(px(160.)))
+        }
+    }
+    fn shared_syntax(window: &mut Window, cx: &mut Context<SharedSyntax>) -> SharedSyntax {
+        let session = EditorSession::new(MarkdownDocument::new(SOURCE), cx);
+        let views = [session.source_editor(window, cx).unwrap(), session.source_editor(window, cx).unwrap()];
+        SharedSyntax { session, views }
+    }
+    fn settle(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    #[gpui::test]
+    fn bound_language_and_theme_are_view_local_without_replacing_document(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(shared_syntax);
+        let [first, second] = view.read_with(cx, |view, _| view.views.clone());
+        let before = first.snapshot().unwrap();
+        let registry = Arc::new(LanguageRegistry::with_rust().unwrap());
+        cx.update(|_, cx| {
+            first.set_language_with_registry(registry, "rust", cx).unwrap();
+            first.set_syntax_theme(vec![("keyword".into(), gpui::HighlightStyle {
+                color: Some(gpui::red()), ..Default::default()
+            })], cx);
+        });
+        settle(cx);
+        let captures = first.state.read_with(cx, |state, _| {
+            assert_eq!(state.syntax_revision(), Some(before.revision()));
+            assert_eq!(state.syntax_style("keyword.function").color, Some(gpui::red()));
+            let captures = state.syntax.captures(state.revision(), 0..state.text().len());
+            assert!(captures.iter().any(|capture| capture.name.starts_with("keyword")));
+            captures
+        });
+        second.state.read_with(cx, |state, _| {
+            assert_eq!(state.syntax_revision(), None);
+            assert_eq!(state.syntax_style("keyword.function").color, None);
+        });
+        cx.update(|_, cx| first.set_syntax_theme(vec![("keyword".into(), gpui::HighlightStyle {
+            color: Some(gpui::blue()), ..Default::default()
+        })], cx));
+        settle(cx);
+        first.state.read_with(cx, |state, _| {
+            assert_eq!(state.syntax_style("keyword.function").color, Some(gpui::blue()));
+            assert!(Rc::ptr_eq(&captures, &state.syntax.captures(state.revision(), 0..state.text().len())));
+        });
+        let after = second.snapshot().unwrap();
+        assert_eq!(before.text(), after.text());
+        assert_eq!(before.revision(), after.revision());
+        assert_eq!(before.selection(), after.selection());
+        assert_eq!(before.can_undo(), after.can_undo());
+        assert_eq!(before.can_redo(), after.can_redo());
+    }
+
+    #[gpui::test]
+    fn bound_invalid_language_preserves_parser_and_none_clears_it(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(shared_syntax);
+        let first = view.read_with(cx, |view, _| view.views[0].clone());
+        let registry = Arc::new(LanguageRegistry::with_rust().unwrap());
+        let language = registry.language("rust").unwrap();
+        cx.update(|_, cx| first.set_language(Some(language), cx));
+        settle(cx);
+        let captures = first.state.read_with(cx, |state, _| state.syntax.captures(state.revision(), 0..state.text().len()));
+        cx.update(|_, cx| {
+            let error = first.set_language_with_registry(registry, "missing-language", cx).unwrap_err();
+            assert!(error.to_string().contains("missing-language"));
+        });
+        first.state.read_with(cx, |state, _| {
+            assert!(Rc::ptr_eq(&captures, &state.syntax.captures(state.revision(), 0..state.text().len())));
+            assert_eq!(state.syntax_revision(), Some(state.revision()));
+        });
+        cx.update(|_, cx| first.set_language(None, cx));
+        settle(cx);
+        first.state.read_with(cx, |state, _| assert_eq!(state.syntax_revision(), None));
+        assert_eq!(first.snapshot().unwrap().text().to_string(), SOURCE);
+    }
+
+    #[gpui::test]
+    fn bound_syntax_tracks_shared_input_and_undo_from_another_view(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(shared_syntax);
+        let [first, second] = view.read_with(cx, |view, _| view.views.clone());
+        let registry = Arc::new(LanguageRegistry::with_rust().unwrap());
+        cx.update(|_, cx| first.set_language_with_registry(registry, "rust", cx).unwrap());
+        settle(cx);
+        cx.update(|window, cx| window.focus(&second.focus_handle(cx), cx));
+        cx.simulate_input("// note");
+        settle(cx);
+        let edited = first.snapshot().unwrap();
+        assert_ne!(edited.text().to_string(), SOURCE);
+        first.state.read_with(cx, |state, _| assert_eq!(state.syntax_revision(), Some(edited.revision())));
+        cx.update(|window, cx| window.focus(&first.focus_handle(cx), cx));
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" });
+        settle(cx);
+        assert_eq!(second.snapshot().unwrap().text().to_string(), SOURCE);
+        first.state.read_with(cx, |state, _| assert_eq!(state.syntax_revision(), Some(state.revision())));
+        view.read_with(cx, |view, _| assert_eq!(view.session.read(|doc| doc.snapshot().text().to_string()).unwrap(), SOURCE));
     }
 }
