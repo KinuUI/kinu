@@ -161,7 +161,7 @@ impl EditorState {
             soft_wrap: true, folding: true, affinity: sum_tree::Bias::Right, focus, scroll: ScrollHandle::new(),
             layout: Rc::new(RefCell::new(None)), appearance: EditorAppearance::default(), syntax_theme: Vec::new(),
             tab_size: EditorTabSize::default(), auto_indent: true,
-            scroll_beyond_last_line: None, cursor_surrounding_lines: None,
+            scroll_beyond_last_line: Some(0), cursor_surrounding_lines: None,
             drag_position: None, drag_scroll_pending: false, drag_scroll_at: None, drag_selection_pending: false,
             show_whitespaces: false, indent_guides: true, affordance_appearance: EditorAffordanceAppearance::default(),
             context_menu_enabled: true, context_menu_open: false, pending_context_action: None,
@@ -201,8 +201,8 @@ impl EditorState {
         }
     }
     pub fn scroll_handle(&self) -> ScrollHandle { self.scroll.clone() }
-    /// Empty rows after the document. None reserves half the viewport with a
-    /// three-line minimum; Some(0) disables this extra space.
+    /// Empty rows after the document, disabled by default. Explicit None reserves
+    /// half the viewport with a three-line minimum; Some(n) reserves n rows.
     pub fn scroll_beyond_last_line(mut self, rows: Option<usize>) -> Self {
         self.scroll_beyond_last_line = rows;
         self

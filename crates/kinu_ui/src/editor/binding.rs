@@ -293,6 +293,11 @@ impl BoundEditorState {
     pub fn set_syntax_theme(&self, theme: Vec<(String, gpui::HighlightStyle)>, cx: &mut App) {
         self.state.update(cx, |state, cx| state.set_syntax_theme(theme, cx));
     }
+    /// Configures trailing empty rows for this view only. Some(0) disables them;
+    /// None opts into half a viewport with a three-line minimum.
+    pub fn set_scroll_beyond_last_line(&self, rows: Option<usize>, window: &mut Window, cx: &mut App) {
+        self.state.update(cx, |state, cx| state.set_scroll_beyond_last_line(rows, window, cx));
+    }
     pub fn set_read_only(&self, value: bool, window: &mut Window, cx: &mut App) {
         self.state
             .update(cx, |state, cx| state.set_read_only(value, window, cx));
@@ -786,6 +791,21 @@ mod syntax_tests {
         cx.update(|_, cx| first.set_language(None, cx));
         settle(cx);
         first.state.read_with(cx, |state, _| assert_eq!(state.syntax_revision(), None));
+        assert_eq!(first.snapshot().unwrap().text().to_string(), SOURCE);
+    }
+
+    #[gpui::test]
+    fn bound_trailing_space_is_disabled_by_default_and_explicitly_configurable(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(shared_syntax);
+        let [first, second] = view.read_with(cx, |view, _| view.views.clone());
+        first.state.read_with(cx, |state, _| assert_eq!(state.scroll_beyond_last_line, Some(0)));
+        cx.update(|window, cx| first.set_scroll_beyond_last_line(Some(4), window, cx));
+        settle(cx);
+        first.state.read_with(cx, |state, _| assert_eq!(state.scroll_beyond_last_line, Some(4)));
+        second.state.read_with(cx, |state, _| assert_eq!(state.scroll_beyond_last_line, Some(0)));
+        cx.update(|window, cx| first.set_scroll_beyond_last_line(None, window, cx));
+        settle(cx);
+        first.state.read_with(cx, |state, _| assert_eq!(state.scroll_beyond_last_line, None));
         assert_eq!(first.snapshot().unwrap().text().to_string(), SOURCE);
     }
 

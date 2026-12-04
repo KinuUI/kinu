@@ -693,6 +693,10 @@ fn trailing_rows_resize_scroll_content_and_cursor_margin_is_independent(cx: &mut
     let state = editor(&view, cx);
     focus(&state, cx);
     let default_height = state.read_with(cx, |state, _| state.layout.borrow().as_ref().unwrap().content_size.height);
+    assert_eq!(default_height, px(2000.), "New editors must not reserve trailing rows");
+    state.update_in(cx, |state, window, cx| state.set_scroll_beyond_last_line(None, window, cx));
+    draw(cx);
+    let adaptive_height = state.read_with(cx, |state, _| state.layout.borrow().as_ref().unwrap().content_size.height);
     state.update_in(cx, |state, window, cx| {
         state.set_scroll_beyond_last_line(Some(0), window, cx);
         state.set_cursor_surrounding_lines(Some(4), window, cx);
@@ -702,7 +706,7 @@ fn trailing_rows_resize_scroll_content_and_cursor_margin_is_independent(cx: &mut
         let layout = state.layout.borrow();
         let layout = layout.as_ref().unwrap();
         assert_eq!(layout.content_size.height, px(2000.));
-        assert!(default_height > layout.content_size.height);
+        assert!(adaptive_height > layout.content_size.height);
     });
     state.update_in(cx, |state, window, cx| {
         let offset = state.document.byte_to_utf16(state.document.line_start(40));
