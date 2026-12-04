@@ -4,6 +4,57 @@ mod definition;
 pub use definition::*;
 
 #[cfg(test)]
+mod color_notation_tests {
+    #[test]
+    fn standard_theme_uses_oklch_for_every_literal_color() {
+        let source = include_str!("../../../registry/theme.toml");
+        let sources = [
+            ("theme", source),
+            ("registry/generated/colors/mauve/dark.toml", include_str!("../../../registry/generated/colors/mauve/dark.toml")),
+            ("registry/generated/colors/mauve/light.toml", include_str!("../../../registry/generated/colors/mauve/light.toml")),
+            ("registry/generated/colors/mist/dark.toml", include_str!("../../../registry/generated/colors/mist/dark.toml")),
+            ("registry/generated/colors/mist/light.toml", include_str!("../../../registry/generated/colors/mist/light.toml")),
+            ("registry/generated/colors/neutral/dark.toml", include_str!("../../../registry/generated/colors/neutral/dark.toml")),
+            ("registry/generated/colors/neutral/light.toml", include_str!("../../../registry/generated/colors/neutral/light.toml")),
+            ("registry/generated/colors/olive/dark.toml", include_str!("../../../registry/generated/colors/olive/dark.toml")),
+            ("registry/generated/colors/olive/light.toml", include_str!("../../../registry/generated/colors/olive/light.toml")),
+            ("registry/generated/colors/stone/dark.toml", include_str!("../../../registry/generated/colors/stone/dark.toml")),
+            ("registry/generated/colors/stone/light.toml", include_str!("../../../registry/generated/colors/stone/light.toml")),
+            ("registry/generated/colors/taupe/dark.toml", include_str!("../../../registry/generated/colors/taupe/dark.toml")),
+            ("registry/generated/colors/taupe/light.toml", include_str!("../../../registry/generated/colors/taupe/light.toml")),
+            ("registry/generated/colors/zinc/dark.toml", include_str!("../../../registry/generated/colors/zinc/dark.toml")),
+            ("registry/generated/colors/zinc/light.toml", include_str!("../../../registry/generated/colors/zinc/light.toml")),
+        ];
+        let documents: Vec<_> = sources.iter().map(|(path, source)| (*path, toml::from_str::<toml::Value>(source).unwrap())).collect();
+        let mut pending: Vec<_> = documents.iter().map(|(path, value)| (String::from(*path), value)).collect();
+        let mut colors = 0;
+        while let Some((path, value)) = pending.pop() {
+            match value {
+                toml::Value::Table(table) => {
+                    for (key, value) in table {
+                        pending.push((format!("{path}.{key}"), value));
+                    }
+                }
+                toml::Value::Array(array) => {
+                    for (index, value) in array.iter().enumerate() {
+                        pending.push((format!("{path}[{index}]"), value));
+                    }
+                }
+                toml::Value::String(literal) => {
+                    if literal.parse::<gpui::Oklcha>().is_ok() {
+                        assert!(literal.starts_with("oklch("), "{path}: {literal}");
+                        colors += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(colors > 0);
+        super::load(source, "theme.toml").unwrap();
+    }
+}
+
+#[cfg(test)]
 mod motion_profile_tests {
     use super::*;
 
@@ -125,7 +176,7 @@ mod syntax_palette_tests {
     fn syntax_palette_edits_propagate_without_changing_other_scheme_or_ui_colors() {
         let source = include_str!("../../../registry/theme.toml");
         let original = load(source, "theme.toml").unwrap();
-        let edited = source.replacen("keyword = \"#BE185D\"", "keyword = \"#123456\"", 1);
+        let edited = source.replacen("keyword = \"oklch(0.5245948236432066 0.19895194469399646 3.9582152292432995 / 1)\"", "keyword = \"#123456\"", 1);
         assert_ne!(source, edited);
         let changed = load(&edited, "edited-theme.toml").unwrap();
         assert_ne!(original.light.syntax_style("keyword.function"), changed.light.syntax_style("keyword.function"));
@@ -137,9 +188,9 @@ mod syntax_palette_tests {
     fn syntax_palette_requires_known_complete_typed_colors() {
         let source = include_str!("../../../registry/theme.toml");
         for broken in [
-            source.replacen("keyword = \"#BE185D\"", "keywrod = \"#BE185D\"", 1),
-            source.replacen("keyword = \"#BE185D\"\n", "", 1),
-            source.replacen("keyword = \"#BE185D\"", "keyword = 42", 1),
+            source.replacen("keyword = \"oklch(0.5245948236432066 0.19895194469399646 3.9582152292432995 / 1)\"", "keywrod = \"oklch(0.5245948236432066 0.19895194469399646 3.9582152292432995 / 1)\"", 1),
+            source.replacen("keyword = \"oklch(0.5245948236432066 0.19895194469399646 3.9582152292432995 / 1)\"\n", "", 1),
+            source.replacen("keyword = \"oklch(0.5245948236432066 0.19895194469399646 3.9582152292432995 / 1)\"", "keyword = 42", 1),
         ] {
             assert_ne!(source, broken);
             let error = load(&broken, "edited-theme.toml").unwrap_err().to_string();

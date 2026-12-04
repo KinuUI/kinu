@@ -1,4 +1,4 @@
-brand = "#6B97FF"
+brand = "oklch(0.6925558269674825 0.16062150944543419 265.1898430224908 / 1)"
 background = { from = "surfaces.one" }
 foreground = "oklch(0.153 0.006 107.1)"
 card = { from = "surfaces.three" }

@@ -2251,7 +2251,7 @@ fn flow_add_upgrades_owned_theme_schema_and_merges_only_missing_settings() {
     let mut light = values["light"].as_table().unwrap().clone();
     let mut dark = values["dark"].as_table().unwrap().clone();
     assert_eq!(light.remove("brand").unwrap().as_str(), Some("#123456"));
-    assert_eq!(dark.remove("brand").unwrap().as_str(), Some("#6B97FF"));
+    assert_eq!(dark.remove("brand").unwrap().as_str(), Some("oklch(0.6925558269674825 0.16062150944543419 265.1898430224908 / 1)"));
     assert_eq!(toml::Value::Table(light), original_light);
     assert_eq!(toml::Value::Table(dark), original_dark);
     assert_eq!(merged["font-sans"].as_str(), Some("Application Sans"));
