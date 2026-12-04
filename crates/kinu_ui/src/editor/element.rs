@@ -550,6 +550,9 @@ fn row_highlights(state: &EditorState, style: &TextStyle, range: Range<usize>) -
     let mut highlights = Vec::new();
     #[cfg(feature = "syntax")]
     for capture in state.syntax.captures(state.revision(), range.clone()).iter() {
+        if capture.range.start >= range.end || capture.range.end <= range.start {
+            continue;
+        }
         highlights.push((capture.range.clone(), state.syntax_style(&capture.name)));
     }
     highlights.extend(state.semantic_styles(&range, |name| Some(state.syntax_style(name))));
@@ -566,4 +569,41 @@ fn row_highlights(state: &EditorState, style: &TextStyle, range: Range<usize>) -
         }));
     }
     highlights
+}
+
+#[cfg(all(test,feature="syntax-rust"))]
+mod row_capture_tests {
+    use super::*;
+    #[gpui::test]
+    fn cached_viewport_captures_do_not_escape_the_row_being_shaped(cx:&mut gpui::TestAppContext) {
+        let text="let first = 1;\nlet second = 2;\nlet third = 3;\n";
+        let (state,cx)=cx.add_window_view(|window,cx|EditorState::new(text,window,cx));
+        let registry=std::sync::Arc::new(crate::syntax::LanguageRegistry::with_builtins().unwrap());
+        state.update(cx,|state,cx|state.set_language_with_registry(registry,"rust",cx).unwrap());
+        cx.run_until_parked();
+        state.update(cx,|state,_| {
+            assert_eq!(state.syntax_revision(),Some(state.revision()));
+            state.syntax.captures(state.revision(),0..text.len());
+            let first=0..text.find('\n').unwrap();
+            let highlights=row_highlights(state,&gpui::TextStyle::default(),first.clone());
+            assert!(!highlights.is_empty());
+            assert!(highlights.iter().all(|(range,_)|range.start<first.end&&range.end>first.start),"Unrelated viewport captures must not be cloned or styled for this row: {highlights:?}");
+        });
+    }
+    #[gpui::test]
+    fn cached_multiline_capture_still_highlights_an_intersecting_utf8_row(cx:&mut gpui::TestAppContext) {
+        let text="/* first\n日本語\nlast */\nlet after = 1;\n";
+        let (state,cx)=cx.add_window_view(|window,cx|EditorState::new(text,window,cx));
+        let registry=std::sync::Arc::new(crate::syntax::LanguageRegistry::with_builtins().unwrap());
+        state.update(cx,|state,cx|state.set_language_with_registry(registry,"rust",cx).unwrap());
+        cx.run_until_parked();
+        state.update(cx,|state,_| {
+            assert_eq!(state.syntax_revision(),Some(state.revision()));
+            state.syntax.captures(state.revision(),0..text.len());
+            let start=text.find("日本語").unwrap();let range=start..start+"日本語".len();
+            let highlights=row_highlights(state,&gpui::TextStyle::default(),range.clone());
+            assert!(highlights.iter().any(|(capture,_)|capture.start<range.start&&capture.end>range.end),"The spanning comment must retain its full source range: {highlights:?}");
+            assert!(highlights.iter().all(|(capture,_)|capture.start<range.end&&capture.end>range.start));
+        });
+    }
 }

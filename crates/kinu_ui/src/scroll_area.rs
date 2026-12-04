@@ -805,7 +805,6 @@ impl Runtime {
                         runtime.scroll_session = ScrollSession::Idle;
                         runtime.scroll.release_gesture(window);
                     }
-                    window.refresh();
                     cx.notify();
                 })
                 .expect("mounted ScrollArea's window remains alive");
@@ -828,7 +827,6 @@ impl Runtime {
         }
         if offset != old {
             self.mark_scroll_request();
-            window.refresh();
             cx.notify();
             true
         } else {
@@ -929,8 +927,9 @@ impl Runtime {
         self.published = Some(self.state);
         let state = self.state;
         let change = self.change.clone();
+        let owner = cx.entity_id();
         window.defer(cx, move |window, cx| {
-            window.refresh();
+            cx.notify(owner);
             if let Some(change) = change {
                 change(&state, window, cx);
             }
@@ -2829,13 +2828,12 @@ impl RenderOnce for ScrollArea {
         let corner = self.corner;
         self.element
             .relative()
-            .on_hover(move |hovered, window, cx| {
+            .on_hover(move |hovered, _window, cx| {
                 hover.update(cx, |runtime, cx| {
                     runtime.state.hovering = *hovered;
                     if !hovered {
                         runtime.hovered_tracks = [false; 2];
                     }
-                    window.refresh();
                     cx.notify();
                 });
             })
@@ -5555,4 +5553,195 @@ mod list_scroll_adapter_tests {
 pub(crate) fn pointer_scroll_delta(position: gpui::Pixels, start: gpui::Pixels, end: gpui::Pixels, elapsed: f32) -> gpui::Pixels {
     let distance=if position<start {position-start} else if position>end {position-end} else {gpui::px(0.)};
     gpui::px((f32::from(distance)*12.).clamp(-1200.,1200.)*elapsed.min(0.05))
+}
+
+#[cfg(test)]
+mod scoped_invalidation_tests {
+    use super::*;
+    use crate::test_support::draw;
+    use gpui::{
+        AppContext as _, Modifiers, Render, ScrollDelta, ScrollEvent, ScrollSource, TestAppContext,
+        TouchPhase,
+    };
+
+    struct Unrelated {
+        renders: Rc<Cell<usize>>,
+    }
+    impl Render for Unrelated {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            div().size_full().child("Unrelated content")
+        }
+    }
+    struct Scroller {
+        handle: ScrollHandle,
+        renders: Rc<Cell<usize>>,
+        observed: Rc<Cell<Option<ScrollAreaState>>>,
+        first_row: Rc<Cell<Option<Bounds<Pixels>>>>,
+    }
+    impl Render for Scroller {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            let first_row = self.first_row.clone();
+            let content = div().flex().flex_col().children((0..100).map(move |i| {
+                let first_row = first_row.clone();
+                div()
+                    .h(px(20.))
+                    .flex_none()
+                    .child(format!("Heading {i}"))
+                    .on_prepainted(move |bounds, _, _| {
+                        if i == 0 {
+                            first_row.set(Some(bounds));
+                        }
+                    })
+            }));
+            let mut viewport = ScrollAreaViewport::new().child(content);
+            viewport.element = viewport.element.debug_selector(|| "scoped-viewport".into());
+            let observed = self.observed.clone();
+            ScrollArea::new("scoped-area", viewport)
+                .track_scroll(&self.handle)
+                .size_full()
+                .on_state_change(move |state, _, _| observed.set(Some(*state)))
+        }
+    }
+    struct Shell {
+        left: Entity<Unrelated>,
+        middle: Entity<Unrelated>,
+        right: Entity<Scroller>,
+    }
+    impl Render for Shell {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let style = StyleRefinement::default().w(px(200.)).h(px(160.));
+            div()
+                .flex()
+                .w(px(600.))
+                .h(px(160.))
+                .child(self.left.clone().cached(style.clone()))
+                .child(self.middle.clone().cached(style.clone()))
+                .child(self.right.clone().cached(style))
+        }
+    }
+    #[gpui::test]
+    fn wheel_and_idle_timer_preserve_unrelated_cached_views(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell {
+            left: cx.new(|_| Unrelated {
+                renders: Rc::default(),
+            }),
+            middle: cx.new(|_| Unrelated {
+                renders: Rc::default(),
+            }),
+            right: cx.new(|_| Scroller {
+                handle: ScrollHandle::new(),
+                renders: Rc::default(),
+                observed: Rc::new(Cell::new(None)),
+                first_row: Rc::new(Cell::new(None)),
+            }),
+        });
+        for _ in 0..3 {
+            draw(cx);
+            cx.run_until_parked();
+        }
+        let (left, middle, right) = view.read_with(cx, |view, _| {
+            (view.left.clone(), view.middle.clone(), view.right.clone())
+        });
+        let before = (
+            left.read_with(cx, |v, _| v.renders.get()),
+            middle.read_with(cx, |v, _| v.renders.get()),
+        );
+        let right_before = right.read_with(cx, |v, _| v.renders.get());
+        let row_before = right.read_with(cx, |v, _| v.first_row.get().unwrap());
+        draw(cx);
+        cx.run_until_parked();
+        assert_eq!(
+            before,
+            (
+                left.read_with(cx, |v, _| v.renders.get()),
+                middle.read_with(cx, |v, _| v.renders.get())
+            ),
+            "No-input control must reuse the cached siblings"
+        );
+        let position = cx.debug_bounds("scoped-viewport").unwrap().center();
+        let before_hover = before;
+        cx.simulate_event(MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        });
+        for _ in 0..3 {
+            draw(cx);
+            cx.run_until_parked();
+        }
+        let after_hover = (
+            left.read_with(cx, |v, _| v.renders.get()),
+            middle.read_with(cx, |v, _| v.renders.get()),
+        );
+        let before = after_hover;
+
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-80.))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::DiscretePointer,
+        });
+        for _ in 0..3 {
+            draw(cx);
+            cx.run_until_parked();
+        }
+        assert!(right.read_with(cx, |v, _| v.renders.get()) > right_before);
+        assert_eq!(right.read_with(cx, |v, _| v.handle.offset().y), px(-80.));
+        assert_eq!(
+            right.read_with(cx, |v, _| v.first_row.get().unwrap().top()),
+            row_before.top() - px(80.)
+        );
+        assert!(right.read_with(cx, |v, _| v.observed.get().unwrap().scrolling_y));
+        assert_eq!(
+            before,
+            (
+                left.read_with(cx, |v, _| v.renders.get()),
+                middle.read_with(cx, |v, _| v.renders.get())
+            ),
+            "Right scroll must not rebuild either cached sibling"
+        );
+        cx.executor().advance_clock(Duration::from_millis(501));
+        for _ in 0..3 {
+            draw(cx);
+            cx.run_until_parked();
+        }
+        assert!(
+            !right.read_with(cx, |v, _| v.observed.get().unwrap().scrolling_y),
+            "Idle visibility state must still settle"
+        );
+        assert_eq!(
+            before,
+            (
+                left.read_with(cx, |v, _| v.renders.get()),
+                middle.read_with(cx, |v, _| v.renders.get())
+            ),
+            "Idle timer must not rebuild either cached sibling"
+        );
+        assert_eq!(
+            before_hover, after_hover,
+            "Entering the scroll area must not rebuild cached siblings"
+        );
+        assert!(right.read_with(cx, |v, _| v.observed.get().unwrap().hovering));
+        cx.simulate_event(MouseMoveEvent {
+            position: point(px(100.), px(80.)),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        });
+        for _ in 0..3 {
+            draw(cx);
+            cx.run_until_parked();
+        }
+        assert!(!right.read_with(cx, |v, _| v.observed.get().unwrap().hovering));
+        assert_eq!(
+            before_hover,
+            (
+                left.read_with(cx, |v, _| v.renders.get()),
+                middle.read_with(cx, |v, _| v.renders.get())
+            ),
+            "Leaving the scroll area must not rebuild cached siblings"
+        );
+    }
 }

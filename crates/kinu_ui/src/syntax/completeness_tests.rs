@@ -87,3 +87,32 @@ fn locals_queries_are_validated_and_retained_without_extra_resolution_policy() {
     assert!(registry.language("javascript").unwrap()._locals.is_some());
     assert!(matches!(SyntaxLanguage::with_queries("invalid-query",tree_sitter_javascript::LANGUAGE.into(),"(identifier) @variable","","(missing_node) @local.definition"),Err(SyntaxError::Query(_))));
 }
+
+#[cfg(all(feature="syntax-markdown",feature="syntax-rust"))]
+#[test]
+fn markdown_fenced_rust_preserves_strings_and_punctuation() {
+    let registry=LanguageRegistry::with_builtins().unwrap();
+    let source="# Note\n\n```rust\nfn main() { let message = \"hello\"; }\n```\n";
+    let parsed=SyntaxSnapshot::parse_with_registry(&registry,registry.language("markdown").unwrap(),Rope::from_str(source),0,None,None,&AtomicBool::new(false)).unwrap();
+    let captures=parsed.captures(0..source.len());
+    assert!(captures.iter().any(|c|c.name.starts_with("string")&&source[c.range.clone()].contains("hello")),"{captures:?}");
+    let quoted=source.find("\"hello\"").unwrap();
+    assert!(captures.iter().any(|capture|capture.name.as_ref()=="string"&&capture.range==(quoted..quoted+"\"hello\"".len())));
+    for token in ["(",")","{","}",";"] {
+        assert!(captures_at(&parsed,source,token).iter().any(|name|name.starts_with("punctuation")),"Missing punctuation {token}: {captures:?}");
+    }
+}
+
+#[cfg(all(feature="syntax-markdown",feature="syntax-rust",feature="syntax-javascript",feature="syntax-python"))]
+#[test]
+fn markdown_fences_keep_strings_for_registered_languages_and_aliases() {
+    let registry=LanguageRegistry::with_builtins().unwrap();
+    for (language,code) in [("rs","fn main() { let value = \"日本語\"; }"),("js","const value = \"日本語\";"),("py","value = \"日本語\"")] {
+        let source=format!("Before\n\n```{language}\n{code}\n```\nAfter\n");
+        let parsed=parse(&registry,"markdown",&source);
+        let captures=parsed.captures(0..source.len());
+        assert!(captures.iter().any(|capture|capture.name.starts_with("string")&&source[capture.range.clone()].contains("日本語")),"{language}: {captures:?}");
+        let begin=source.find(code).unwrap();let end=begin+code.len();
+        assert!(captures.iter().filter(|capture|capture.name.starts_with("string")).all(|capture|capture.range.start>=begin&&capture.range.end<=end));
+    }
+}
