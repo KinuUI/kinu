@@ -334,8 +334,14 @@ impl Element for NativeTextElement {
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line_height = window.line_height();
         let state = self.state.read(cx);
-        // The parent Div owns scrolling. Its offset is already reflected in content bounds.
-        let complete_viewport = bounds.intersect(&state.scroll.bounds()).intersect(&window.content_mask().bounds);
+        // The scroll port owns vertical visibility; the document body constrains width.
+        // Content bounds already include the parent's scroll offset.
+        let scroll_viewport = state.scroll.bounds();
+        let body_viewport = Bounds::from_corners(
+            point(bounds.left(), scroll_viewport.top()),
+            point(bounds.right(), scroll_viewport.bottom()),
+        );
+        let complete_viewport = body_viewport.intersect(&scroll_viewport).intersect(&window.content_mask().bounds);
         let gutter_width = self.gutter_measure.as_ref().map_or(px(0.), |measure| measure.width)
             + if state.folding { FOLD_ICON_HITBOX_WIDTH } else { px(0.) };
         let gutter_left = bounds.left() - state.scroll.offset().x;
