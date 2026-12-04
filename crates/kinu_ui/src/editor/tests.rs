@@ -365,7 +365,7 @@ fn presentation_context_equality_tracks_callback_transition_and_caller_style() {
     let transition = Rc::new(gpui::StyleTransition::new(gpui::Animation::new(std::time::Duration::from_millis(100))));
     let original = EditorPresentation { fold_indicator: None,
         context_menu: None, code_action_content: None, code_action_style: None, completion_content: None, completion_style: None, hover_content: None, diagnostic_content: None, search_style: None, callback: Some(callback.clone()), transition: Some(transition.clone()),
-        style: StyleRefinement::default().w(px(120.)),
+        style: StyleRefinement::default().w(px(120.)), body_style: None,
     };
     assert!(original == original.clone());
     let mut changed = original.clone();
@@ -377,6 +377,36 @@ fn presentation_context_equality_tracks_callback_transition_and_caller_style() {
     changed = original.clone();
     changed.style = changed.style.w(px(140.));
     assert!(original != changed);
+}
+
+#[gpui::test]
+fn body_layout_preserves_empty_editor_caret_input_and_full_scroll_viewport(cx: &mut TestAppContext) {
+    struct Document { state: Entity<EditorState> }
+    impl Render for Document {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Editor::new(&self.state).w(px(800.)).h(px(180.))
+                .body_style(StyleRefinement::default().max_w(px(400.)).mx_auto().px(px(24.)).py(px(20.)))
+                .text_size(px(14.)).line_height(px(20.))
+        }
+    }
+    let (view,cx)=cx.add_window_view(|window,cx|Document{state:cx.new(|cx|{
+        let mut state=EditorState::new("",window,cx);state.set_soft_wrap(true,cx);state.set_line_number(false,cx);state
+    })});
+    draw(cx);
+    let state=view.read_with(cx,|view,_|view.state.clone());focus(&state,cx);
+    state.read_with(cx,|state,_|{
+        assert_eq!(state.scroll.bounds().size.width,px(800.));
+        let layout=state.layout.borrow();let layout=layout.as_ref().unwrap();
+        assert_eq!(layout.geometry.element.left(),px(224.));
+        assert_eq!(layout.geometry.element.top(),px(20.));
+        assert_eq!(layout.geometry.element.size.width,px(352.));
+        assert_eq!(layout.rows.len(),1);
+    });
+    native_input_handler(cx,|handler|handler.replace_and_mark_text_in_range(None,"に",Some(1..1)));draw(cx);
+    assert_eq!(state.read_with(cx,|state,_|state.text().to_string()),"に");
+    native_input_handler(cx,|handler|handler.replace_text_in_range(None,"日本語"));draw(cx);
+    key(cx,&primary("z"));
+    assert_eq!(state.read_with(cx,|state,_|state.text().to_string()),"");
 }
 
 #[gpui::test]

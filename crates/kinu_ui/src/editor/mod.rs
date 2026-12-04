@@ -755,6 +755,12 @@ impl Render for EditorState {
             }
             root = root.aria_value(self.ax_text.as_ref().expect("Active editor AX value").1.clone());
         }
+        let native = NativeTextElement::new(cx.entity(), self.appearance).into_any_element();
+        let body = if let Some(style) = window.element_context::<EditorPresentation>().and_then(|presentation| presentation.body_style.as_ref()) {
+            let mut body = div().min_w_0().w_full().child(native);
+            body.style().refine(style);
+            body.into_any_element()
+        } else { native };
         let state = cx.entity();
         let root = root.on_a11y_action(gpui::accesskit::Action::SetValue, move |data, window, cx| {
             if let Some(gpui::accesskit::ActionData::Value(text)) = data {
@@ -768,7 +774,7 @@ impl Render for EditorState {
         .child(div().id("editor-text-viewport").relative().flex_1().w_full().min_h_0().min_w_0()
             .overflow_scroll().track_scroll(&self.scroll)
             .on_scroll(cx.listener(|state, _: &gpui::ScrollEvent, _, cx| state.clear_diagnostic_hover(cx)))
-            .child(NativeTextElement::new(cx.entity(), self.appearance)));
+            .child(body));
         let (root, context_bounds) = self.render_context_menu(root, context_menu_builder, window, cx);
         let root = self.diagnostic_popup(root, diagnostic_content, window, cx);
         match context_bounds {
@@ -804,6 +810,7 @@ struct EditorPresentation {
     completion_style: Option<providers::EditorCompletionStyle>,
     hover_content: Option<providers::EditorHoverContent>,
     style: StyleRefinement,
+    body_style: Option<StyleRefinement>,
     transition: Option<Rc<gpui::StyleTransition>>,
 }
 impl PartialEq for EditorPresentation {
@@ -851,7 +858,7 @@ impl PartialEq for EditorPresentation {
             _ => false,
         };
         fold_equal && menu_equal && callback_equal && transition_equal && search_equal && diagnostic_equal
-            && action_equal && action_style_equal && completion_equal && completion_style_equal && hover_equal && self.style == other.style
+            && action_equal && action_style_equal && completion_equal && completion_style_equal && hover_equal && self.style == other.style && self.body_style == other.body_style
     }
 }
 
@@ -863,6 +870,7 @@ pub struct Editor {
     search_style: Option<EditorSearchStyle>,
     state: Entity<EditorState>,
     style: StyleRefinement,
+    body_style: Option<StyleRefinement>,
     state_style: Option<EditorStateStyle>,
     diagnostic_content: Option<EditorDiagnosticContent>,
     context_menu: Option<context_menu::ContextMenuBuilder>,
@@ -875,7 +883,13 @@ pub struct Editor {
 }
 impl Editor {
     pub fn new(state: &Entity<EditorState>) -> Self {
-        Self { context_menu: None, fold_indicator: None, state: state.clone(), style: StyleRefinement::default(), state_style: None, diagnostic_content: None, completion_content: None, code_action_content: None, code_action_style: None, completion_style: None, hover_content: None, transition: None, search_style: None }
+        Self { context_menu: None, fold_indicator: None, state: state.clone(), style: StyleRefinement::default(), body_style: None, state_style: None, diagnostic_content: None, completion_content: None, code_action_content: None, code_action_style: None, completion_style: None, hover_content: None, transition: None, search_style: None }
+    }
+    /// Styles the document body inside the full-width native scroll viewport.
+    /// Padding belongs to the document as a whole, including an empty document.
+    pub fn body_style(mut self, style: StyleRefinement) -> Self {
+        self.body_style = Some(style);
+        self
     }
     /// Styles native search controls without duplicating their input handlers.
     pub fn search_style(mut self, style: impl Fn(EditorSearchPart, &Window, &App) -> StyleRefinement + 'static) -> Self {
@@ -933,7 +947,7 @@ impl Styled for Editor { fn style(&mut self) -> &mut StyleRefinement { &mut self
 impl RenderOnce for Editor {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         gpui::ElementContextScope::new(
-            EditorPresentation { context_menu: self.context_menu, fold_indicator: self.fold_indicator, callback: self.state_style, diagnostic_content: self.diagnostic_content, completion_content: self.completion_content, code_action_content: self.code_action_content, code_action_style: self.code_action_style, completion_style: self.completion_style, hover_content: self.hover_content, style: self.style, transition: self.transition, search_style: self.search_style },
+            EditorPresentation { context_menu: self.context_menu, fold_indicator: self.fold_indicator, callback: self.state_style, diagnostic_content: self.diagnostic_content, completion_content: self.completion_content, code_action_content: self.code_action_content, code_action_style: self.code_action_style, completion_style: self.completion_style, hover_content: self.hover_content, style: self.style, body_style: self.body_style, transition: self.transition, search_style: self.search_style },
             self.state,
         )
     }

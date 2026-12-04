@@ -1,4 +1,38 @@
 use super::*;
+
+#[gpui::test]
+fn body_layout_keeps_empty_block_input_and_document_host_at_the_body_origin(cx: &mut gpui::TestAppContext) {
+    struct Document { state: gpui::Entity<BlockEditorState> }
+    impl gpui::Render for Document {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            BlockEditor::new(&self.state).w(gpui::px(800.)).viewport_height(gpui::px(180.))
+                .document_renderer(|state,host,_,_,_|crate::TextView::new(state).document_host(host)
+                    .viewport_height(gpui::px(180.))
+                    .body_style(gpui::StyleRefinement::default().max_w(gpui::px(400.)).mx_auto().px(gpui::px(24.)).py(gpui::px(20.)))
+                    .into_any_element())
+        }
+    }
+    let (view,cx)=cx.add_window_view(|window,cx|{
+        let session=crate::EditorSession::new(MarkdownDocument::new(""),cx);
+        Document{state:cx.new(|cx|BlockEditorState::new(session,window,cx).unwrap())}
+    });
+    draw(cx);
+    let state=view.read_with(cx,|view,_|view.state.clone());
+    cx.update(|window,cx|state.update(cx,|state,cx|{
+        state.active=Some(state.projection.leaves[0].id);
+        state.select_source(crate::editor_core::Selection{anchor:0,head:0},window,cx).unwrap();
+        window.focus(&state.focus,cx);
+    }));
+    draw(cx);
+    let caret=native_input(cx,|input|input.bounds_for_range(0..0).unwrap());
+    assert!(caret.left()>=gpui::px(224.) && caret.left()<gpui::px(300.));
+    assert_eq!(caret.top(),gpui::px(20.));
+    assert_eq!(state.read_with(cx,|state,cx|state.text_view.read(cx).scroll_handle().viewport_bounds().size.width),gpui::px(800.));
+    native_input(cx,|input|input.replace_text_in_range(None,"日本語"));draw(cx);
+    assert_eq!(state.read_with(cx,|state,_|state.session.read(|doc|doc.snapshot().text().to_string()).unwrap()),"日本語");
+    key(cx,&primary("z"));
+    assert_eq!(state.read_with(cx,|state,_|state.session.read(|doc|doc.snapshot().text().to_string()).unwrap()),"");
+}
 #[cfg(feature = "editor")]
 use crate::{BoundEditorState, EditorSession};
 #[cfg(feature = "editor")]

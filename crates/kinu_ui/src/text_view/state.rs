@@ -26,6 +26,7 @@ pub struct TextViewState {
     pub(super) rows: Arc<[super::view::DocumentRow]>,
     pub(super) measure_block: Option<usize>,
     pub(super) list_height_hint: Option<gpui::Pixels>,
+    pub(super) body_style: Option<gpui::StyleRefinement>,
     pub(super) cache: HashMap<usize,NodeCache>,
     pub(super) revision: u64,
     task: Option<Task<()>>,
@@ -44,7 +45,7 @@ impl TextViewState {
         let document=Arc::new(TextViewDocument::parse("",format).expect("An empty document is valid"));
         let mut state=Self{source:String::new(),format,document:Ok(document),selection:Buffer::new("".into()),selecting:false,drag_selection:None,drag_position:None,viewport_geometry:None,drag_frame:None,
             pressed_link:None,hovered_link:None,link_regions:Rc::default(),focus:cx.focus_handle(),regions:Rc::default(),list:ListState::new(0,ListAlignment::Top,px(200.)),
-            rows:Arc::from([]),cache:HashMap::new(),measure_block:None,revision:0,task:None,list_height_hint:None,
+            rows:Arc::from([]),cache:HashMap::new(),measure_block:None,revision:0,task:None,list_height_hint:None,body_style:None,
             #[cfg(feature="syntax")] languages:None,
         };
         state.set_text(source,cx);state

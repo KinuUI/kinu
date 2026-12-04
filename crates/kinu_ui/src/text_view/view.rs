@@ -120,7 +120,7 @@ type EditableTaskRenderer = Rc<dyn Fn(gpui::ElementId,bool,TaskToggle,&mut Windo
 type LinkHandler=Rc<dyn Fn(&TextViewLink,&mut Window,&mut App)>;
 #[derive(Clone,Default)]
 struct Presentation {
-    appearance:Rc<TextViewAppearance>,style:StyleRefinement,height:Option<Pixels>,
+    appearance:Rc<TextViewAppearance>,style:StyleRefinement,body_style:Option<StyleRefinement>,height:Option<Pixels>,
     code:Option<CodeRenderer>,table:Option<TableRenderer>,table_factory:Option<TableFactory>,separator:Option<SeparatorRenderer>,node:Option<NodeRenderer>,link:Option<LinkHandler>,
     task_handler:Option<TaskHandler>,editable_task:Option<EditableTaskRenderer>,
     task_marker:Option<Rc<dyn Fn(bool,&mut Window,&mut App)->gpui::AnyElement>>,
@@ -145,7 +145,7 @@ impl PartialEq for Presentation{
             &&left.heading_gap==right.heading_gap&&left.subheading_gap==right.subheading_gap&&left.rule_gap==right.rule_gap&&left.list_indent==right.list_indent
             &&left.list_marker_style==right.list_marker_style&&left.nested_indent==right.nested_indent&&left.item_gap==right.item_gap&&left.marker_gap==right.marker_gap&&left.task_gap==right.task_gap&&left.task_size==right.task_size
             &&left.task_radius==right.task_radius&&left.task_color==right.task_color&&left.quote==right.quote&&left.rule==right.rule&&left.image==right.image&&left.table_cell==right.table_cell&&left.table_first_cell==right.table_first_cell&&left.selection==right.selection);
-        same_callback(&self.task_handler,&other.task_handler)&&same_callback(&self.editable_task,&other.editable_task)&&same_callback(&self.bullet_marker,&other.bullet_marker)&&self.host==other.host&&appearance_equal&&self.style==other.style&&self.height==other.height&&self.fade==other.fade&&same_callback(&self.code,&other.code)&&same_callback(&self.table,&other.table)
+        same_callback(&self.task_handler,&other.task_handler)&&same_callback(&self.editable_task,&other.editable_task)&&same_callback(&self.bullet_marker,&other.bullet_marker)&&self.host==other.host&&appearance_equal&&self.style==other.style&&self.body_style==other.body_style&&self.height==other.height&&self.fade==other.fade&&same_callback(&self.code,&other.code)&&same_callback(&self.table,&other.table)
             &&same_callback(&self.table_factory,&other.table_factory)&&same_callback(&self.separator,&other.separator)&&same_callback(&self.node,&other.node)&&same_callback(&self.link,&other.link)&&same_callback(&self.task_marker,&other.task_marker)&&same_callback(&self.task_control,&other.task_control)&&same_callback(&self.scrollbar,&other.scrollbar)
     }
 }
@@ -159,6 +159,10 @@ impl TextView {
     pub fn document_host(mut self,host:crate::document_host::DocumentHost)->Self{self.config.host=Some(host);self}
     pub fn appearance(mut self,appearance:TextViewAppearance)->Self{self.config.appearance=Rc::new(appearance);self}
     pub fn viewport_height(mut self,height:Pixels)->Self{assert!(height>px(0.),"TextView viewport height must be positive");self.config.height=Some(height);self}
+    /// Styles the document body independently of the full-width scroll viewport.
+    /// Width, horizontal margins and horizontal padding apply to every virtual row;
+    /// top and bottom padding apply once at the document edges.
+    pub fn body_style(mut self,style:StyleRefinement)->Self{self.config.body_style=Some(style);self}
     pub fn code_block(mut self,render:impl Fn(&Entity<CodeBlockState>,&TextViewNode,&mut Window,&mut App)->gpui::AnyElement+'static)->Self{self.config.code=Some(Rc::new(render));self}
     pub fn table(mut self,render:impl Fn(Table,&TextViewNode,&mut Window,&mut App)->gpui::AnyElement+'static)->Self{self.config.table=Some(Rc::new(render));self}
     /// Builds the document table using application-owned components while retaining native cells and selection.
@@ -642,6 +646,13 @@ impl TextViewState {
 impl Render for TextViewState {
     fn render(&mut self,window:&mut Window,cx:&mut Context<Self>)->impl IntoElement{
         let config=window.element_context::<Presentation>().cloned().expect("TextView presentation scope");
+        if self.body_style != config.body_style {
+            let anchor=self.list.logical_scroll_top();
+            self.list.splice(0..self.rows.len(),self.rows.len());
+            self.list.scroll_to(anchor);
+            self.list_height_hint=None;
+            self.body_style=config.body_style.clone();
+        }
         if config.height.is_some(){self.scroll_selection(window,cx);}
         self.regions.borrow_mut().clear();
         self.link_regions.borrow_mut().clear();
@@ -691,19 +702,36 @@ impl Render for TextViewState {
                                     _=>content,
                                 }
                             }else{state.document_block_element(node,&item_config,window,cx)};
+                            let content=if let Some(style)=&item_config.body_style {
+                                let mut style=style.clone();
+                                style.padding.top=None;style.padding.bottom=None;
+                                let mut body=div().w_full().min_w_0().child(content);
+                                body.style().refine(&style);body.into_any_element()
+                            }else{content};
                             let row = div().min_w_0().w_full().pt(gap).child(content);
                             if let Some((target, layout)) = &measured && *target == index {
                                 crate::scroll_area::MeasuredLayout::new(row, layout.clone()).into_any_element()
                             } else { row.into_any_element() }
                         })
                     }).w_full().h_full();
+                    let mut list=list;
+                    if let Some(style)=&config.body_style {
+                        list.style().padding.top=style.padding.top;
+                        list.style().padding.bottom=style.padding.bottom;
+                    }
                     let list=controller.bind_list(list);
                     let mut area=controller.clone().presentation(list);
                     if let Some(fade)=config.fade{area=area.scroll_fade(fade);}
                     if let Some(bar)=&config.scrollbar{area=area.scrollbar(bar(gpui::Axis::Vertical,window,cx));}
                     scroll_controller=Some(controller);
                     div().id("text-view-viewport").w_full().h(height).min_w_0().min_h_0().child(area).into_any_element()
-                }else{self.children_element(document.blocks(),&config,window,cx).into_any_element()}
+                }else{
+                    let content=self.children_element(document.blocks(),&config,window,cx);
+                    if let Some(style)=&config.body_style {
+                        let mut body=div().w_full().min_w_0().child(content);
+                        body.style().refine(style);body.into_any_element()
+                    }else{content.into_any_element()}
+                }
             }
         };
         if config.host.is_some(){
@@ -1075,5 +1103,87 @@ fn empty_heading_keeps_its_configured_line_height(cx: &mut gpui::TestAppContext)
         let node = &state.document().unwrap().blocks()[0];
         let layout = state.cache[&(Arc::as_ptr(node) as usize)].rich.layout().unwrap();
         assert_eq!(layout.lines()[0].bounds.size.height, px(34.));
+    }));
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn body_layout_keeps_the_virtual_viewport_full_width(cx: &mut gpui::TestAppContext) {
+    struct Document { state: Entity<TextViewState> }
+    impl Render for Document {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let mut appearance=TextViewAppearance::default();
+            appearance.text.body=StyleRefinement::default().text_size(px(13.)).line_height(px(20.)).text;
+            appearance.block_gap=px(12.);
+            div().w(px(800.)).child(TextView::new(&self.state).appearance(appearance).viewport_height(px(180.))
+                .body_style(StyleRefinement::default().max_w(px(400.)).mx_auto().px(px(24.)).py(px(20.))))
+        }
+    }
+    let (view, cx) = cx.add_window_view(|_, cx| Document {
+        state: cx.new(|cx| TextViewState::markdown("First paragraph.\n\nSecond paragraph.", cx)),
+    });
+    crate::test_support::draw(cx);
+    view.read_with(cx, |view, cx| view.state.read_with(cx, |state, _| {
+        assert_eq!(state.list.viewport_bounds().size.width, px(800.));
+        let regions=state.regions.borrow();
+        assert_eq!(regions[0].geometry.element.left(),px(224.));
+        assert_eq!(regions[0].geometry.element.top(),px(20.));
+        assert_eq!(regions[1].geometry.element.top()-regions[0].geometry.element.bottom(),px(12.));
+    }));
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn body_layout_reflows_virtual_rows_without_resetting_the_scroll_anchor(cx: &mut gpui::TestAppContext) {
+    struct Document { state: Entity<TextViewState>, width: Pixels }
+    impl Render for Document {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(800.)).child(TextView::new(&self.state).viewport_height(px(180.))
+                .body_style(StyleRefinement::default().max_w(self.width).mx_auto().px(px(24.)).py(px(20.))))
+        }
+    }
+    let source=(0..1000).map(|i|format!("Paragraph {i}: {}\n\n","wrapped words ".repeat(12))).collect::<String>();
+    let (view,cx)=cx.add_window_view(|_,cx|Document{state:cx.new(|cx|TextViewState::markdown(source,cx)),width:px(400.)});
+    cx.run_until_parked();crate::test_support::draw(cx);
+    let state=view.read_with(cx,|view,_|view.state.clone());
+    state.update(cx,|state,cx|{state.list.scroll_to(gpui::ListOffset{item_ix:300,offset_in_item:px(0.)});cx.notify();});
+    crate::test_support::draw(cx);
+    let before=state.read_with(cx,|state,_|state.list.bounds_for_item(300).unwrap().size.height);
+    view.update(cx,|view,cx|{view.width=px(200.);cx.notify();});
+    crate::test_support::draw(cx);
+    state.read_with(cx,|state,_|{
+        assert_eq!(state.list.logical_scroll_top().item_ix,300);
+        assert!(state.list.bounds_for_item(300).unwrap().size.height>before);
+        assert!(state.cache.len()<100,"Body layout must retain virtual rendering");
+        assert_eq!(state.list.viewport_bounds().size.width,px(800.));
+    });
+    state.update(cx,|state,cx|{state.list.scroll_to_end();cx.notify();});crate::test_support::draw(cx);
+    state.read_with(cx,|state,_|{
+        let end=state.regions.borrow().iter().map(|r|r.geometry.element.bottom()).max().unwrap();
+        assert_eq!(end,state.list.viewport_bounds().bottom()-px(20.));
+    });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn body_layout_applies_once_to_static_nested_lists_tables_and_code(cx: &mut gpui::TestAppContext) {
+    struct Document { state: Entity<TextViewState> }
+    impl Render for Document {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(800.)).child(TextView::new(&self.state)
+                .body_style(StyleRefinement::default().max_w(px(400.)).mx_auto().px(px(24.)).py(px(20.))))
+        }
+    }
+    let source="Paragraph\n\n- Parent\n  - Child\n    - Grandchild\n\n| Name | Value |\n| --- | --- |\n| One | Two |\n\n```rust\nlet ready = true;\n```";
+    let (view,cx)=cx.add_window_view(|_,cx|Document{state:cx.new(|cx|TextViewState::markdown(source,cx))});
+    crate::test_support::draw(cx);
+    view.read_with(cx,|view,cx|view.state.read_with(cx,|state,_|{
+        let regions=state.regions.borrow();
+        assert_eq!(regions[0].geometry.element.left(),px(224.));
+        assert_eq!(regions[0].geometry.element.top(),px(20.));
+        assert!(regions.len()>=8,"Native paragraph, nested leaves and table cells must remain registered");
+        for region in regions.iter(){assert!(region.geometry.element.left()>=px(224.));assert!(region.geometry.element.right()<=px(576.));}
+        assert_eq!(state.source,source);
+        assert!(state.cache.values().any(|entry|entry.code.is_some()));
     }));
 }
